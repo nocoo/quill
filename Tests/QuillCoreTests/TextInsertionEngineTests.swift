@@ -1,0 +1,282 @@
+import QuillCore
+import Testing
+
+final class FakeInsertionBackend: TextInsertionBackend, @unchecked Sendable {
+    var generation: UInt64 = 1
+    var snapshot: TargetIdentitySnapshot
+    var axOutcome: AXWriteOutcome = .notInserted
+    var modifiersCleared = true
+    var pasteboard: PasteboardSnapshot
+    var events: [String] = []
+    var onBeforePasteKeyDown: (() -> Void)?
+    var onAfterCommandDown: (() -> Void)?
+    var heldReasons: [String] = []
+    var nextChangeCount = 10
+
+    init(
+        snapshot: TargetIdentitySnapshot,
+        pasteboard: PasteboardSnapshot = .init(byteCount: 1, text: "A", changeCount: 1)
+    ) {
+        self.snapshot = snapshot
+        self.pasteboard = pasteboard
+    }
+
+    func currentGeneration() -> UInt64 { generation }
+    func liveSnapshot() -> TargetIdentitySnapshot { snapshot }
+
+    func performAXReplace(text: String, originalUnits: [UInt16], range: CheckedRange) -> AXWriteOutcome {
+        events.append("ax:\(text)")
+        return axOutcome
+    }
+
+    func waitForModifiersClear(timeoutMs: Int) -> Bool { modifiersCleared }
+    func readPasteboard() -> PasteboardSnapshot { pasteboard }
+
+    func writeTransientPasteboard(text: String, sessionUUID: String) -> Int {
+        nextChangeCount += 1
+        pasteboard = PasteboardSnapshot(
+            byteCount: text.utf8.count,
+            text: text,
+            changeCount: nextChangeCount,
+            sessionUUID: sessionUUID
+        )
+        events.append("pbWrite:\(text)")
+        return nextChangeCount
+    }
+
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) {
+        pasteboard = snapshot
+        events.append("pbRestore:\(snapshot.text ?? "")")
+    }
+
+    func beforePasteKeyDown() {
+        onBeforePasteKeyDown?()
+    }
+
+    func postCommandDown() -> Bool {
+        events.append("cmdDown")
+        onAfterCommandDown?()
+        return true
+    }
+
+    func postVKeyPress() -> Bool {
+        events.append("vPress")
+        return true
+    }
+
+    func postCommandUp() {
+        events.append("cmdUp")
+    }
+
+    func holdFallbackText(_ text: String, reason: String) {
+        heldReasons.append(reason)
+    }
+}
+
+@Suite("TextInsertionEngine")
+struct TextInsertionEngineTests {
+    private static func makeSnapshot(
+        pid: Int32 = 42,
+        window: String? = "w1",
+        element: String? = "e1",
+        securityBlocked: Bool = false,
+        trusted: Bool = true,
+        postEvent: Bool = true,
+        observation: AXObservationState = .opaqueUnsupported
+    ) -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: 1,
+            pid: pid,
+            windowToken: window,
+            elementToken: element,
+            securityBlocked: securityBlocked,
+            accessibilityTrusted: trusted,
+            postEventAccess: postEvent,
+            axObservation: observation
+        )
+    }
+
+    @Test("UTF16RangeValidator rejects sentinels, negatives, overflows, split surrogates, and mismatches")
+    func utf16RangeValidation() {
+        let emojiUnits = Array("A😀B".utf16)
+        #expect(UTF16RangeValidator.validate(location: -1, length: 1, units: emojiUnits, requireNonEmpty: true) == nil)
+        #expect(UTF16RangeValidator.validate(location: 0, length: -1, units: emojiUnits, requireNonEmpty: false) == nil)
+        #expect(UTF16RangeValidator.validate(location: Int.max, length: 1, units: emojiUnits, requireNonEmpty: true)
+            == nil)
+        #expect(UTF16RangeValidator.validate(location: 2, length: 1, units: emojiUnits, requireNonEmpty: true) == nil)
+        #expect(UTF16RangeValidator.validate(location: 1, length: 1, units: emojiUnits, requireNonEmpty: true) == nil)
+        #expect(UTF16RangeValidator.validate(location: 1, length: 0, units: emojiUnits, requireNonEmpty: true) == nil)
+        #expect(UTF16RangeValidator.validateRangeOnly(location: Int.max, length: 1) == nil)
+        #expect(UTF16RangeValidator.validateRangeOnly(location: 1, length: 2)?.end == 3)
+
+        let valid = UTF16RangeValidator.validate(location: 1, length: 2, units: emojiUnits, requireNonEmpty: true)
+        #expect(valid != nil)
+        if let valid {
+            #expect(UTF16RangeValidator.sliceEquals(units: emojiUnits, range: valid, expected: "😀"))
+            #expect(!UTF16RangeValidator.sliceEquals(units: emojiUnits, range: valid, expected: "B"))
+        }
+    }
+
+    @Test("same-field drift, nil identity, and command AX failure never fall through to Channel B paste")
+    func deniesDriftAndBlocksCommandFallback() {
+        let units = Array("hello world".utf16)
+        let range = CheckedRange(location: 0, length: 5)
+        let captured = Self.makeSnapshot(
+            observation: .observedText(fullUnits: units, checkedRange: range, supportsDirectAXWrite: true)
+        )
+        let backend = FakeInsertionBackend(snapshot: captured)
+        backend.snapshot = Self.makeSnapshot(
+            observation: .observedText(
+                fullUnits: units,
+                checkedRange: CheckedRange(location: 6, length: 5),
+                supportsDirectAXWrite: true
+            )
+        )
+        let engine = TextInsertionEngine()
+        let drifted = engine.insert(text: "X", captured: captured, mode: .dictation, backend: backend)
+        #expect(drifted == .deniedNoWrite(.targetSnapshotDrifted))
+        #expect(!backend.events.contains("vPress"))
+
+        let nilTarget = Self.makeSnapshot(window: nil, element: nil)
+        let nilBackend = FakeInsertionBackend(snapshot: nilTarget)
+        #expect(engine.insert(text: "X", captured: nilTarget, mode: .dictation, backend: nilBackend) ==
+            .deniedNoWrite(.unknownTarget))
+
+        let cmdBackend = FakeInsertionBackend(snapshot: captured)
+        cmdBackend.axOutcome = .notInserted
+        let cmdOutcome = engine.insert(
+            text: "Translated",
+            captured: captured,
+            mode: .command(expectedSelectedText: "hello"),
+            backend: cmdBackend
+        )
+        #expect(cmdOutcome == .heldClipboardCommandPreview)
+        #expect(!cmdBackend.events.contains("vPress"))
+    }
+
+    @Test("beforePasteKeyDown catches late field switch, Esc, security block, and pairs Command-up")
+    func beforePasteKeyDownFinalGate() {
+        let captured = Self.makeSnapshot()
+        let engine = TextInsertionEngine()
+
+        let fieldBackend = FakeInsertionBackend(snapshot: captured)
+        fieldBackend.onBeforePasteKeyDown = { fieldBackend.snapshot = Self.makeSnapshot(element: "e2") }
+        #expect(engine.insert(text: "T1", captured: captured, mode: .dictation, backend: fieldBackend) ==
+            .deniedNoWrite(.targetFocusChanged))
+        #expect(!fieldBackend.events.contains("vPress"))
+
+        let secBackend = FakeInsertionBackend(snapshot: captured)
+        secBackend.onBeforePasteKeyDown = { secBackend.snapshot = Self.makeSnapshot(securityBlocked: true) }
+        #expect(engine.insert(text: "T1", captured: captured, mode: .dictation, backend: secBackend) ==
+            .deniedNoWrite(.securityBlocked))
+        #expect(!secBackend.events.contains("vPress"))
+
+        let escAfterDown = FakeInsertionBackend(snapshot: captured)
+        escAfterDown.onAfterCommandDown = { escAfterDown.generation = 2 }
+        #expect(engine.insert(text: "T1", captured: captured, mode: .dictation, backend: escAfterDown) ==
+            .deniedNoWrite(.cancelled))
+        #expect(escAfterDown.events.contains("cmdDown"))
+        #expect(escAfterDown.events.contains("cmdUp"))
+        #expect(!escAfterDown.events.contains("vPress"))
+    }
+
+    private final class UUIDSequence: @unchecked Sendable {
+        private var index = 0
+        func next() -> String {
+            index += 1
+            return "uuid-\(index)"
+        }
+    }
+
+    @Test("pasteboard ownership handoff preserves user copy B across sessions and 25ms window")
+    func pasteboardOwnershipSafety() {
+        let captured = Self.makeSnapshot()
+        let seq = UUIDSequence()
+        let coordinator = PasteboardTransactionCoordinator()
+        let engine = TextInsertionEngine(pasteboardCoordinator: coordinator) { seq.next() }
+        let backend = FakeInsertionBackend(
+            snapshot: captured,
+            pasteboard: PasteboardSnapshot(byteCount: 1, text: "A", changeCount: 1)
+        )
+        var pendingRestore: (@Sendable () -> Void)?
+        let r1 = engine.insert(
+            text: "T1",
+            captured: captured,
+            mode: .dictation,
+            backend: backend,
+            settleDelay: {},
+            scheduleRestore: { pendingRestore = $0 }
+        )
+        #expect(r1 == .pastedHID)
+
+        backend.pasteboard = PasteboardSnapshot(byteCount: 1, text: "B", changeCount: 99)
+        var pendingRestore2: (@Sendable () -> Void)?
+        let r2 = engine.insert(
+            text: "T2",
+            captured: captured,
+            mode: .dictation,
+            backend: backend,
+            settleDelay: {},
+            scheduleRestore: { pendingRestore2 = $0 }
+        )
+        #expect(r2 == .pastedHID)
+        pendingRestore?()
+        pendingRestore2?()
+        #expect(backend.pasteboard.text == "B")
+
+        let raceBackend = FakeInsertionBackend(
+            snapshot: captured,
+            pasteboard: PasteboardSnapshot(byteCount: 1, text: "A", changeCount: 1)
+        )
+        raceBackend.onBeforePasteKeyDown = {
+            raceBackend.pasteboard = PasteboardSnapshot(byteCount: 1, text: "B", changeCount: 200)
+        }
+        let r3 = engine.insert(text: "T3", captured: captured, mode: .dictation, backend: raceBackend)
+        #expect(r3 == .abortedClipboardOverwritten)
+        #expect(!raceBackend.events.contains("vPress"))
+        #expect(raceBackend.pasteboard.text == "B")
+    }
+
+    @Test("dictation AX branches, oversized clipboard, and held modifiers")
+    func dictationBranchesAndGuards() {
+        let units = Array("abc".utf16)
+        let range = CheckedRange(location: 3, length: 0)
+        let axSnap = Self.makeSnapshot(
+            observation: .observedText(fullUnits: units, checkedRange: range, supportsDirectAXWrite: true)
+        )
+        let engine = TextInsertionEngine()
+
+        let okAX = FakeInsertionBackend(snapshot: axSnap)
+        okAX.axOutcome = .inserted
+        #expect(engine.insert(text: "hi", captured: axSnap, mode: .dictation, backend: okAX) == .insertedAX)
+
+        let unverifiedAX = FakeInsertionBackend(snapshot: axSnap)
+        unverifiedAX.axOutcome = .unverified
+        #expect(engine.insert(text: "hi", captured: axSnap, mode: .dictation, backend: unverifiedAX) ==
+            .heldOnClipboardUnverified)
+        #expect(!unverifiedAX.events.contains("vPress"))
+
+        let fallbackAX = FakeInsertionBackend(snapshot: axSnap)
+        fallbackAX.axOutcome = .notInserted
+        #expect(engine.insert(text: "hi", captured: axSnap, mode: .dictation, backend: fallbackAX) == .pastedHID)
+
+        let opaque = Self.makeSnapshot()
+        let heldMods = FakeInsertionBackend(snapshot: opaque)
+        heldMods.modifiersCleared = false
+        #expect(engine.insert(text: "hi", captured: opaque, mode: .dictation, backend: heldMods) ==
+            .abortedModifiersHeld)
+
+        let hugePB = FakeInsertionBackend(
+            snapshot: opaque,
+            pasteboard: PasteboardSnapshot(byteCount: 20_000_000, text: nil, changeCount: 7)
+        )
+        #expect(engine.insert(text: "hi", captured: opaque, mode: .dictation, backend: hugePB) ==
+            .heldHistoryOversizedClipboard)
+        #expect(hugePB.pasteboard.changeCount == 7)
+
+        let noPostSnap = Self.makeSnapshot(postEvent: false)
+        let noPost = FakeInsertionBackend(snapshot: noPostSnap)
+        #expect(engine.insert(text: "hi", captured: noPostSnap, mode: .dictation, backend: noPost) ==
+            .deniedNoWrite(.permissionMissing))
+    }
+}
