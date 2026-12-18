@@ -1,6 +1,6 @@
 # 01 · 项目概述、竞品调研与总体架构
 
-> 状态：`v0.1-draft`（2026-12-19，第一期架构设计与开发基线）
+> 状态：`v0.2-reviewed`（2026-12-19，第一期架构设计与开发基线）
 
 ---
 
@@ -50,7 +50,7 @@
 
 | 技术维度 | `freeflow` (`zachlatta/freeflow`) | `speaky` (`bedriyan/speaky`) | `yap` (`frigade/yap`) | **Quill 吸收精华与改进决策** |
 | --- | --- | --- | --- | --- |
-| **构建体系与依赖体积** | **优**：零第三方依赖，纯 `Info.plist` + 命令行构建。<br>**劣**：使用 `Makefile` + 裸 `swiftc` 全量拼接编译，用 Ruby 脚本从 `AppState.swift` 抠代码生成测试 Harness，无模块隔离与覆盖率统计。 | **劣**：依赖 `XcodeGen` (`project.yml`) + `xcodebuild`，引入 `SwiftWhisper`、`FluidAudio`、`DynamicNotchKit`、`KeyboardShortcuts`、`Sparkle` 5 个重型依赖，构建慢、体积庞大。 | **劣**：依赖 `XcodeGen` + `xcodebuild`，引入 `KeyboardShortcuts`，锁死 macOS 26 本地 `SpeechAnalyzer`。 | **纯 SwiftPM (`Package.swift`) + Swift 6**：零第三方依赖、零 Xcode、模块化分 Target（`ObjCAudioExceptionBridge` / `QuillCore` / `QuillApp` / `QuillCLI`），原生支持 `swift test --enable-code-coverage`。 |
+| **构建体系与依赖体积** | **优**：零第三方依赖，纯 `Info.plist` + 命令行构建。<br>**劣**：使用 `Makefile` + 裸 `swiftc` 全量拼接编译，用 Ruby 脚本从 `AppState.swift` 抠代码生成测试 Harness，无模块隔离与覆盖率统计。 | **劣**：依赖 `XcodeGen` (`project.yml`) + `xcodebuild`，引入 `SwiftWhisper`、`FluidAudio`、`DynamicNotchKit`、`KeyboardShortcuts`、`Sparkle` 5 个重型依赖，构建慢、体积庞大。 | **劣**：依赖 `XcodeGen` + `xcodebuild`，引入 `KeyboardShortcuts`，锁死 macOS 26 本地 `SpeechAnalyzer`。 | **纯 SwiftPM (`Package.swift`) + Swift 6**：零第三方依赖、零 Xcode、五生产 Target 解耦（`ObjCAudioExceptionBridge` / `QuillCore` / `QuillPlatform` / `QuillApp` / `QuillCLI`），原生支持 `swift test --enable-code-coverage`。 |
 | **灵动岛 / HUD 交互与空转控制** | **优**：原生 `NSPanel`（`.screenSaver`、`.nonactivatingPanel`），用 `auxiliaryTopLeftArea`/`RightArea` 算出刘海双翼（`WingedRecordingView`）；**关键经验**：收起时执行 `panel.contentView = nil; panel.close()`，彻底阻断隐藏态 SwiftUI 永久动画刷 GPU。<br>**劣**：仅底部单圆角（无顶部贴边凹耳过渡），不支持流式文字自然展开。 | **劣**：依赖第三方 `DynamicNotchKit`，固定尺寸琥珀色条 + 多张大体积 PNG 吉祥物帧动画，缺乏物理形变与实时草稿展示。 | **劣**：底部居中悬浮窗 `HUDPanel`（`visible.minY + 96`），非刘海灵动岛方案；但其切换尺寸前先 `layoutSubtreeIfNeeded()` 再读 `fittingSize` 避免了首帧尺寸跳变。 | **自研零依赖 `NotchIslandController`**：融合 `freeflow` 刘海几何 + `contentView = nil` 零空转销毁 + 自绘**顶部凹耳连续曲率 `NotchIslandShape`** + 120Hz 物理弹簧多态形变（双翼声波态 ↔ 流式草稿展开托盘 ↔ 极光收敛态）。 |
 | **全局快捷键与会话状态机** | **优**：`DictationShortcutSessionController` 极其优雅地统一了 **Hold（按住说）**、**Toggle（单击启停）** 与 **Double-Tap Latch（短按 300ms 内双击转免提锁定）**，并处理 `tapDisabledByTimeout` 自愈。<br>**劣**：`.cgSessionEventTap` 全天候拦截所有按键。 | **中**：`KeyboardShortcuts` + `NSEvent` 修饰键监听；无法在系统前吞掉 `F5`/听写麦克风键。 | **优**：按需挂载策略——无特殊键不装 Tap；`FunctionKeyMonitor` 在 `.cghidEventTap` 头部吞掉 `F5`/176 防止弹出系统自带听写；`ModifierHotkeyMonitor` 精确区分左右修饰键与 `fn`，监听期间有其他按键/鼠标点击即判定为组合键不误触；`EscapeMonitor` 仅在录音期间挂载。 | **融合 `freeflow` 会话状态机 + `yap` 按需最小拦截策略**：完整支持单修饰键（`Fn`、右 `⌥`、右 `⌘`）、`F5`/听写键拦截与组合键，统一支持按住说、双击锁定免提、组合键指令模式与录音态按需 `Esc` 取消。 |
 | **音频采集与蓝牙保护** | **中**：设计了复杂的 `BluetoothMicWarmup` 后台保活状态机，但开启后台蓝牙输入预热会占用音频输入通道。 | **优**：`AudioControlService` 支持录音期间通过 CoreAudio 静音系统外放。<br>**劣**：每次录音写临时 WAV 文件到磁盘；切换默认输出设备时恢复易改错设备。 | **教科书级实现**：① `stop()` 时直接丢弃 `AVAudioEngine` 实例，彻底释放 HAL 输入单元，**根治 AirPods 卡在 HFP 通话渣音质与橙点常亮**；② 20 行 ObjC `ExceptionCatcher` 捕获设备切换瞬间 `installTap`/`start` 抛出的 ObjC `NSException`；③ `installTap(format: nil)` + `AudioDownmix.toMono` 兼容回声消除多声道流。 | **全面采纳 `yap` 即用即毁引擎 + ObjC 异常桥接 + 实时线程无锁 SPSC 环形缓冲 + 预留 44B WAV 头零拷贝内存缓冲**（默认不劫持全局系统输出静音，消除异常退出锁死静音风险）。 |
@@ -129,22 +129,22 @@ sequenceDiagram
     end
 
     U->>S: 松开快捷键 (t = release)
-    S->>A: 停止并销毁 AVAudioEngine (立即释放蓝牙/麦克风句柄)
+    S->>A: finishCapture(): 停 Tap 归还硬件 -> 封口排空 SPSC 环与重采样尾片
     S->>I: 收敛为极光流光态 (refining)
-    par 双擎收口与高精校准
-        S->>RT: input_audio_buffer.commit + EOS Drain (备选兜底稿)
-        S->>B25: 内存封装 44B WAV Header -> POST /mai/speechtotext/... (携热词 phraseList)
+    par 双擎收口与高精校准 (通过前置静音门控后)
+        S->>RT: 尾片 append + 单次 commit + 四态账本排空
+        S->>B25: 原地回填 44B WAV Header -> POST /mai/speechtotext/... (携热词 phraseList)
     end
-    B25-->>S: 返回 MAI-2.5 高精定稿 (失败/超时则瞬切 RT 定稿)
+    B25-->>S: 返回 MAI-2.5 高精定稿 (失败/超时按双擎矩阵回退 RT 定稿)
 
-    S->>S: L0 本地清洗 (中英间距规范 + 静音幻觉过滤 + 词典替换, < 1ms)
+    S->>S: L0 本地清洗 (中英间距规范 + 词典替换, < 1ms)
     opt 已启用快速 LLM 纠错
         S->>LLM: 静态前缀 System Prompt + 轻量窗口上下文 + 热词 + 初稿
-        LLM-->>S: 去口糊/自我纠错后净稿 (防指令执行校验通过；否则 0ms 回退初稿)
+        LLM-->>S: 去口糊/自我纠错后净稿 (防指令执行校验通过；否则听写态回退初稿 / 命令态零写中止)
     end
 
-    S->>X: 注入目标光标 (原生 AX 直写回读校验 -> 失败回退 4 步瞬态 HID ⌘V)
-    X-->>S: 注入结果 (inserted / pasted / blockedBySecureInput)
+    S->>X: 先判写入授权 (世代/安全门/同元素/选区快照未变) -> 再选通道 A (AX 直写回读) 或通道 B (beforePasteKeyDown 全量复核 + HID ⌘V)
+    X-->>S: 注入结果 (inserted / pasted / deniedNoWrite)
     S->>I: 120ms 微确认回缩入刘海 -> 卸载视图树 (contentView = nil)
 ```
 

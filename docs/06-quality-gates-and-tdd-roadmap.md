@@ -1,6 +1,6 @@
 # 06 · 无 Xcode 工程结构、`base-ci` 质量槽位与 TDD 路线图
 
-> 状态：`v0.1-draft`（2026-12-19，对齐 `system1-quality` 与 `nocoo/base-ci v2026.26` `@88a1b548af2b2243e4e5a6b0e9f083868a2f746f`）
+> 状态：`v0.2-reviewed`（2026-12-19，对齐 `system1-quality` 与 `nocoo/base-ci v2026.26` `@88a1b548af2b2243e4e5a6b0e9f083868a2f746f`）
 
 ---
 
@@ -34,18 +34,18 @@ quill/
 │   │   │   └── ScreenGeometryModels.swift     # 刘海与多屏 Quartz/AppKit 纯值几何描述符
 │   │   ├── Gateway/
 │   │   │   ├── LarkyEndpointResolver.swift    # URL 归一化、双 /mai 路由拼接、反 SSRF 与掩码
-│   │   │   ├── MaiRealtimeStreamClient.swift  # MAI-2-RT WS 状态机、多 item_id 隔离与 RealtimeCommitLedger
+│   │   │   ├── MaiRealtimeStreamClient.swift  # MAI-2-RT 四态节点 (含 completedEmpty) + 单次票据账本 + partial 挽救
 │   │   │   ├── MaiFastBatchClient.swift       # MAI-2.5 Multipart 请求拼装与避坑参数契约
-│   │   │   └── DualEngineCoordinator.swift    # 前置静音门控 + rtOnly/batchOnly/hybrid 全状态单次提交仲裁器
+│   │   │   └── DualEngineCoordinator.swift    # 排空后静音门控 + rtOnly/batchOnly/hybrid (区分 complete/partial) 仲裁
 │   │   ├── PostProcessing/
 │   │   │   ├── TextNormalizer.swift           # L0 中英间距规范化、RT 外层弯引号剥离、口癖剥离与词典替换
-│   │   │   ├── IntentModeResolver.swift       # M4 超限选区前置拒止 (8000字) + 听写/只读翻译/原地改写路由
+│   │   │   ├── IntentModeResolver.swift       # M4 超限拒止 (8000字) + 无 AX 零剪贴板读取 + 显式剪贴板指令隔离
 │   │   │   ├── FastLLMPolisher.swift          # L1 XML 实体转义 + Magpie group/coding 纠错与选区变换
-│   │   │   └── OutputSafetyGuard.swift        # 防吞字护栏 + 听写膨胀拦截 vs 命令态失败零写 (.commandAbortedNoWrite)
+│   │   │   └── OutputSafetyGuard.swift        # 防吞字护栏 + 听写膨胀拦截 vs 命令态失败/partial 零写 (.commandAbortedNoWrite)
 │   │   ├── Audio/
-│   │   │   ├── AudioRingBuffer.swift          # 预分配固定容量无锁 SPSC 实时音频采样环 (含世代帧头)
+│   │   │   ├── AudioRingBuffer.swift          # 预分配无锁 SPSC 环 (满环丢新帧不动未读槽、finish 封口排空 vs abort 作废)
 │   │   │   ├── AudioDownmixer.swift           # 多声道安全折叠为单声道 Float32
-│   │   │   ├── LinearPCMResampler.swift       # 任意采样率 -> 16kHz Int16LE 连续相位重采样 (支持切率相位重置)
+│   │   │   ├── LinearPCMResampler.swift       # 任意采样率 -> 16kHz Int16LE 连续相位重采样 (按 engineEpoch 边界切率)
 │   │   │   ├── PCMBufferAccumulator.swift     # 头部预留 44B 偏移的零拷贝音频缓冲与有效语音门控
 │   │   │   ├── WAVEncoder.swift               # 原地回填 44 字节确定性 RIFF/WAVE 头
 │   │   │   └── SpeechSpectrumAnalyzer.swift   # 78 行 vDSP.FFT 7 频段 (+2.2dB/band 倾斜) 与 400ms 死麦检测
@@ -53,8 +53,8 @@ quill/
 │   │   │   ├── PermissionsStateMachine.swift  # M1 五维权限/能力精细化建模、零盲弹引导与后台对账状态机
 │   │   │   ├── DemoMockEngine.swift           # M1 纯本地演示流式字幕节拍器与固定短语输出引擎
 │   │   │   ├── ShortcutSessionController.swift# Hold / Toggle / 双击锁定 / 指令组合键升级 / Esc 状态机
-│   │   │   ├── SelectedTextExtractor.swift    # M4 零猜测四态选区模型 (none / verifiedEditable / readOnly / unsupported)
-│   │   │   ├── TextInsertionEngine.swift      # 前置安全门 + 焦点失配零写入保护 + AX 回读 + 串行剪贴板事务决策
+│   │   │   ├── SelectedTextExtractor.swift    # M4 四重证明选区模型 (文本与 UTF-16 range 子串对齐 + 零隐式读剪贴板)
+│   │   │   ├── TextInsertionEngine.swift      # 写入授权先于通道选择 + beforePasteKeyDown 终检 + 当前所有权剪贴板交接
 │   │   │   ├── NotchGeometryResolver.swift    # screens[0] 原点坐标翻转 + 刘海双翼与外接屏胶囊 Frame 解算
 │   │   │   └── DictationSessionCoordinator.swift # 按里程碑注入 Composition Root 的主协调器与 ViewModel 状态源
 │   │   └── CLI/
@@ -110,14 +110,14 @@ quill/
 
 | 协议名称 | 生产适配器归属 | 测试替身（`QuillCoreTests` / `QuillIntegrationTests`） |
 | --- | --- | --- |
-| `AudioCaptureProviding` | `QuillApp` (`AVAudioCaptureAdapter` + SPSC 环 + `ObjCAudioExceptionBridge`) | `SyntheticAudioFeeder`：喂入 48kHz/16kHz 正弦波、400ms 零帧死麦、0Hz 过渡超时及录制中途采样率切换世代帧 |
-| `RealtimeWebSocketClient` | `QuillPlatform` (`EphemeralNetworkAdapter`) | `ScriptedRealtimeSocket`（L1 模拟握手前松键、反序完成、空 item） / 本地回环真实 WS Server（L3） |
+| `AudioCaptureProviding` | `QuillApp` (`AVAudioCaptureAdapter` + SPSC 环 + `ObjCAudioExceptionBridge`) | `SyntheticAudioFeeder`：支持暂停消费者入队带唯一标记尾帧验证 `finishCapture` 完整排空 vs `abortCapture` 零提交、满环丢新帧零混帧、400ms 死麦及采样率热切换世代边界 |
+| `RealtimeWebSocketClient` | `QuillPlatform` (`EphemeralNetworkAdapter`) | `ScriptedRealtimeSocket`（L1 模拟握手前松键、主段+已完成空辅助段 `completedEmpty` 零等待收口、确认 `delta` 缺 `completed` 截止时间挽救 `partial`） / 回环真实 WS Server（L3） |
 | `HTTPTransport` | `QuillPlatform` (`EphemeralNetworkAdapter`) | `MockHTTPTransport`（模拟 2.5 JSON、400、403 `ip_not_allowed`、HTTP 200 内嵌 error、302 拒跳） / 回环 HTTP Server（L3） |
 | `PermissionsProviding` | `QuillApp` (`PermissionsAdapter`) | `MockPermissionsProvider`：独立模拟麦克风、AX 信任、PostEvent 权限及 HID->Session Tap 降级状态翻转 |
-| `TextInsertionBackend` | `QuillApp` (`AXPasteboardAdapter`) | `FakeInsertionBackend`：模拟前置 `SecurityGate` 阻断、等待期间切窗/切焦点 `targetMismatch` 零写入、只读网页选区、连续两次 500ms 粘贴所有权交接 |
+| `TextInsertionBackend` | `QuillApp` (`AXPasteboardAdapter`) | `FakeInsertionBackend`：注入 `beforePasteKeyDown` 钩子模拟投递前同窗切字段/同框移选区/安全态翻转/`Esc`/已发 `Command-down` 配对释放，以及 `A->T1->B->T2` 与 `25ms` 内外部复制 `B` 的剪贴板所有权竞争 |
 | `ScreenGeometryProviding` | `QuillApp` (`NSScreenGeometryAdapter`) | 注入主副屏不同缩放比、负坐标副屏（按 `screens[0]` Y 轴翻转）、录音中拔出外接屏 Fixture |
 | `SecretStoring` | `QuillPlatform` (`LarkyCredentialStore`, 按 `origin` 绑定) | `InMemorySecretStore`（`QUILL_TEST_MODE=1` 下哨兵验证零真实 Keychain 与零 `quill.env` 访问） |
-| `ClockProviding` | `ContinuousClock` | `ManualTestClock`：零等待瞬时推进 `280ms` 双击窗口、`450ms` EOS Drain、`500ms` 剪贴板恢复与生产默认 **`5,000ms`**（`4,999ms`/`5,000ms` 边界）LLM 超时 |
+| `ClockProviding` | `ContinuousClock` | `ManualTestClock`：零等待瞬时推进 `280ms` 双击窗口、`2,000ms` RT 截止时间挽救、`500ms` 剪贴板恢复与生产默认 **`5,000ms`**（`4,999ms`/`5,000ms` 边界）LLM 超时 |
 
 ---
 
@@ -188,12 +188,15 @@ quill/
 
 > **产品目标**：不含任何真实 Larky / LLM 网络调用，使用纯本地演示数据，但**完整跑通启动 `Quill.app`、系统权限引导、全局快捷键触发、120Hz 灵动岛顶级动效展示、松键将固定演示话语无感插入当前任意应用光标**的全流程，并在首期一次性卡死资源占用、二进制体积与 `base-ci` 12 槽位门禁。
 
-- **TDD 先行测试（Red → Green）**：
-  1. `ObjCAudioExceptionBridgeTests` & `AudioRingBufferTests`：实测捕获故意抛出的 ObjC `NSException`；验证无锁 SPSC 环满环丢帧不阻塞、跨世代迟到帧过滤；
+- **TDD 先行规划测试（Red → Green，开发期逐项实现验收）**：
+  1. `ObjCAudioExceptionBridgeTests` & `AudioRingBufferTests`：实测捕获故意抛出的 ObjC `NSException`；**暂停消费者、入队带唯一标记的尾帧、调用 `finishCapture()` 再恢复消费者，断言最终输出包含该尾标记且仅一次；同序列改调 `abortCapture()`（`Esc`）断言零冲刷零提交**；满环压入新帧断言丢新帧计数递增且消费者既有未读槽位零混帧污染；
   2. `QuillPathsTests` & `FileLockAndAtomicStoreTests`：`QUILL_TEST_MODE=1` 沙箱隔离、`quill.lock` 并发写不丢数据、损坏 JSON 自愈；
   3. `PermissionsStateMachineTests` & `ShortcutSessionControllerTests`：五维能力建模（含 HID->Session Tap 降级、拒绝权限仍可菜单手动触发）、Hold/双击免提/单修饰键防组合冲突/`Esc` 全真值表；
   4. `NotchGeometryResolverTests` & `SpeechSpectrumAnalyzerTests`：`screens[0]` 原点坐标翻转、7 频段 `vDSP` 频谱倾斜与 `400ms` 死麦零信号检测；
-  5. `DemoMockEngineTests` & `TextInsertionEngineTests`：前置 `SecurityGate` 阻断零读取、**等待期间切窗/切控件 `targetMismatch` 零写入断言**、两次 500ms 内连续粘贴所有权交接。
+  5. `DemoMockEngineTests` & `TextInsertionEngineTests`：
+     - **授权先于能力选择反例**：同窗口原生输入框内等待期间换选区/改文本（`targetSnapshotDrifted`）、无非空元素身份（拒绝 `nil == nil`）、文本与 UTF-16 `range` 不对应，断言全部阻断在 `.denied` 终态（绝不落入通道 B 发 `V`）；
+     - **`beforePasteKeyDown` 最终窗口反例**：以 `FakeInsertionBackend` 在 `beforePasteKeyDown` 前切同窗另一字段、同字段换选区、打开安全输入态及触发 `Esc`，断言不发 `V`、不改任一文档（若钩子置于已投递 `Command-down` 之后取消，断言仅发出配对 `Command-up` 收尾）；
+     - **剪贴板实时所有权反例**：验证 `A -> T1 -> 用户复制 B -> 500ms 内 T2` 最终剪贴板严格为 **`B`**；验证 `写入 T1 -> 25ms 内用户复制 B -> 投递点` 断言**零粘贴投递且剪贴板保持 `B`**。
 - **里程碑能力隔离与 CI 范围（绝不透支 M2/M3 命令）**：
   - M1 Composition Root **不挂载任何云端网络 Transport**（使用 `RejectingNetworkTransportSpy` 断言 M1 全流程网络请求次数严格为 `0`）；
   - M1 `L3` 验证本地存储锁与无痕清理；M1 `L4`（`scripts/test-e2e.sh`）针对 `B1` `quill` 二进制验证 `--version`、`--skill`、`demo --json`、`config` 与 `doctor --strict`（含退出码 `0`、`1`、`4`、`5`）；
@@ -208,15 +211,15 @@ quill/
 - **TDD 先行测试（Red → Green）**：
   1. `LarkyEndpointResolverTests` & `LarkyCredentialChainTests`：双 `/mai/mai/v1/realtime?intent=transcription` 路径归一化、反 SSRF 校验、Keychain → 环境变量 → `~/.config/larky/keys/quill.env` 解析与密钥掩码；
   2. `AudioDownmixerTests` & `LinearPCMResamplerTests`：多声道下混、`48kHz`/`44.1kHz` → `16kHz Int16LE` 跨帧连续相位重采样；
-  3. `MaiRealtimeStreamClientTests`：早期未就绪音频帧预缓冲（防吞首字）、多 `item_id` 状态隔离（乱序空 `.completed` 不冲掉主语音）、词边界安全 `dedupeHypothesis`、`15s` 连续语音强制分段、`input_audio_buffer_commit_empty` 静默容错、活动感知 EOS Drain 及 `403 ip_not_allowed` 结构化错误提取；
+  3. `MaiRealtimeStreamClientTests`：早期未就绪音频帧预缓冲（防吞首字）、四态 `RealtimeItemPhase` 隔离、单次票据 `CommitTicket` 幂等结算、词边界安全 `dedupeHypothesis`、`15s` 连续语音强制分段、`input_audio_buffer_commit_empty` 单次消票及 `403 ip_not_allowed` 结构化错误提取；
   4. `TextNormalizerTests`（L0 基础层）：`normalizeCjkSpacing` 中英排版空白规范化与静音判空短路；
   5. `QuillIntegrationTests`（`L3`）：启动本地回环真实 WebSocket Mock Larky 服务器，验证建连、流式分片推送、实时字幕流与异常断连恢复。
 - **工程与界面实现**：
-  - 实现 `URLSessionNetworkAdapter` WebSocket 通道，接入 `DictationSessionCoordinator` 驱动灵动岛实时草稿托盘（已确认 `deltas` 亮白 + 假设尾部 `intermediate` 半透明）；
+  - 实现 `EphemeralNetworkAdapter` WebSocket 通道，接入 `DictationSessionCoordinator` 驱动灵动岛实时草稿托盘（已确认 `deltas` 亮白 + 假设尾部 `intermediate` 半透明）；
   - 设置页上线「Larky 网关配置」与「测试连接」按钮（展示实时握手延迟与双栈 IPv6 白名单诊断提示），同步上线 `quill probe` 与 `quill doctor` CLI。
 - **M2 验收标准（Exit Criteria）**：
   1. **严格单通道隔离**：M2 Composition Root 仅启用 `MAI-2-RT` WebSocket（断言 Batch 2.5 与 LLM 调用次数恒为 `0`，断网不暗走 Batch）；
-  2. **握手前松键与尾音账本闭环**：虚拟时钟覆盖 `< 900ms` 握手完成前松键、不足 `40ms` 尾片冲刷、已发 `commit` 未出首 `delta` 排空及 `Esc` 取消零残影上屏；热连接松键排空 **P50 `< 500 ms`**；
+  2. **四态票据账本与尾音排空闭环**：虚拟时钟验证 ① `< 900ms` 握手前松键与 `finishCapture()` SPSC 尾帧 + `< 40ms` 重采样尾片不丢尾字；② **「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`」在 `0ms` 立即收敛，无需耗尽 `2,000ms` 截止时间**；③ 纯连接静默绝不把 `.pending` 判为完成，到达 `2,000ms` 截止时间时「已确认 `delta` + 未确认 `intermediate` + 缺 `.completed`」严格按音频顺序保留已完成段与确认 `delta`（剔除 `intermediate`）并标 `.partial`（绝不谎报完整成功）；热连接松键排空 **P50 `< 500 ms`**；
   3. `L3` 回环 WS 桩与 `L4` `quill probe`（退出码 `0`/`2`/`3`）全绿。
 
 ---
@@ -228,7 +231,7 @@ quill/
 - **TDD 先行测试（Red → Green）**：
   1. `PCMBufferAccumulatorTests` & `WAVEncoderTests`：内存零拷贝前置 44 字节确定性 RIFF/WAVE 头字节级校验（拒绝 `0xFFFFFFFF` 流式假头）；
   2. `MaiFastBatchClientTests`：Multipart 组装、省略 `locales` 激活 65 语种中英混说、禁用 `maxSpeakers`、`phraseList.phrases` 万词热词注入与禁 3xx 重定向；
-  3. `DualEngineCoordinatorTests`：`rtOnly`、`batchOnly`、`hybrid (Streaming + Batch)` 三种模式编排——验证 `hybrid` 下预算窗口内优先采纳 `2.5` 高精稿、`2.5` 超时/5xx 时 **0ms 无缝回退** RT 定稿、RT 断连时由 `2.5` 内存 WAV 独立兜底；
+  3. `DualEngineCoordinatorTests`：`rtOnly`、`batchOnly`、`hybrid (Streaming + Batch)` 三种模式编排——验证 `hybrid` 下预算窗口内优先采纳 `2.5` 高精稿、`2.5` 超时/5xx 时 **0ms 无缝回退** RT 完整定稿、RT 仅产出 `.partial` 时不提前截断 `2.5`（放宽至 `10s` 等 `2.5` 完整 WAV 拯救整句，仅双败时听写态诚实保留 `.partial`）、RT 断连时由 `2.5` 内存 WAV 独立兜底；
   4. `FastLLMPolisherTests` & `OutputSafetyGuardTests`：本机 Magpie `http://127.0.0.1:3425/v1`（`group/coding`，`reasoning: {"effort": "low"}`）静态前缀请求组装、口糊与自我纠正清洗、HTTP 200 内嵌 error 检查、**防指令执行字数膨胀/套话拦截**、Magpie 未启动/超时 **0ms 回退 ASR 原稿**；
   5. `QuillE2ETests`（`L4`）：驱动 `B1` 编译出的 `quill` 二进制完成 `transcribe <wav>` 与 `polish <text>` 端到端检验。
 - **工程与界面实现**：
@@ -245,11 +248,12 @@ quill/
 
 - **TDD 先行测试（Red → Green）**：
   1. `SelectedTextExtractorTests`：
-     - 覆盖 `none`（AX 明确零长选区，绝不探测）、`verifiedEditable`（可编辑控件确切选区与 range）、`verifiedReadOnly`（只读网页选区只译入剪贴板不发 `⌘V`）、`unsupportedByAX`（无 AX 编辑器不盲发 `⌘C` 误复制整行，仅在专用指令键下显式消费用户已复制剪贴板并输出预览/剪贴板）；
+     - 覆盖 `none`（AX 明确零长选区，绝不探测）、四重证明 `verifiedEditable`（验证仅有可编辑角色、无元素身份、或文本与 UTF-16 `range` 在 `AXValue` 中不对应时**拒绝授权原地替换**）、`verifiedReadOnly`（只读网页选区只译入剪贴板不发 `⌘V`）；
+     - **`.unsupportedByAX` 私密哨兵剪贴板零泄露测试**：在假剪贴板写入合成私密哨兵文本且目标为 `.unsupportedByAX` 时，只按通用语音指令热键（`Fn + ⌃`）断言**剪贴板读取数 = `0`、模型请求数 = `0`、文档写入数 = `0`**（且不降级为覆盖式听写）；仅在显式触发独立「剪贴板语音指令」并确认 `(快照, 目的端)` 后才发送该指定快照，且结果**零自动写文档**；
      - 安全禁区与超限前置拒止断言：`SecurityGate` 锁定时零读取；`7,999` / `8,000` / `8,001` 字及组合 Emoji 边界测试，断言 `> 8,000` 字（或 `> 16,000` UTF-16 / `> 32 KB`）时**零模型调用、零文档写入**（绝不截断后覆盖原文）；
   2. `IntentModeResolverTests` & `CommandTransformationTests`：
-     - 无选区说 `"帮我翻译这段话"` 恒输出字面句子；
-     - **命令态失败零写断言**：LLM 禁用、远端未授权上下文、200 内嵌 error、网络失败、空输出、超时（`4,999ms`/`5,000ms`）或等待中焦点/选区漂移，100% 归入 `.commandAbortedNoWrite`（绝不把命令句贴回覆盖原文）。
+     - 无选区按普通主快捷键说 `"帮我翻译这段话"` 恒输出字面句子（零剪贴板读取）；
+     - **命令态失败、截断指令与无 AX 写保证全路径零误写断言**：**ASR 产出 `.partial` 不完整语音指令**、LLM 禁用、远端未授权上下文、200 内嵌 error、网络失败、空输出、超时（`4,999ms`/`5,000ms`）或等待中焦点/选区漂移，100% 归入 `.commandAbortedNoWrite`（零文档写入）；当通道 A AX 原地写入返回 `.notInserted` / `.unverified` 时，**严禁退回全局 `⌘V`**，仅交付剪贴板与预览卡片。
 - **工程与界面实现**：
   - 落地 `SelectedTextExtractor` 与写前选区一致性二次重验；灵动岛上线 `✦ 已选 N 字 · 语音指令` / `✦ 已选 N 字 · 译后复制` 上下文胶囊；设置页补充非回环远端 LLM 上下文授权开关与 `package-dmg.sh`。
 - **M4 验收标准（Exit Criteria）**：

@@ -12,9 +12,9 @@
 
 | 编号 | 主题 | 状态 | 核心内容摘要 |
 | --- | --- | --- | --- |
-| [01](./01-overview-and-architecture.md) | 项目概述、竞品调研与总体架构 | `v0.1-draft` | 核心痛点、5 条不可违背的设计原则与非目标、`typeless` 三个开源参考项目（`freeflow`/`speaky`/`yap`）7 维源码级对比、四层解耦架构、Swift 6 零依赖 ADR 与体积/内存/延迟量化预算 |
-| [02](./02-cloud-asr-and-llm-pipeline.md) | Larky 云端双擎识别与快速 LLM 纠错协议 | `v0.1-draft` | Larky 单 Key 鉴权与路由解析、`MAI-Transcribe-2-RT` 多 `item_id` 流式状态机、`MAI-Transcribe-2.5` 内存 WAV 批处理与避坑契约、双擎竞速互备编排、本机 Magpie `group/coding` 去口糊与选中文字指令翻译（M4）契约 |
-| [03](./03-audio-hotkey-and-insertion.md) | 音频采集、全局快捷键与安全光标注入 | `v0.2-reviewed` | 实时音频无锁 SPSC 环 + 7 频段 `vDSP` 频谱与死麦检测、前置 `SecurityGate`、**焦点失配零写入保护**、串行剪贴板事务、五维权限建模（M1）与四态零猜测可证明选区提取（M4） |
+| [01](./01-overview-and-architecture.md) | 项目概述、竞品调研与总体架构 | `v0.2-reviewed` | 核心痛点、5 条不可违背的设计原则与非目标、`typeless` 三个开源参考项目（`freeflow`/`speaky`/`yap`）7 维源码级对比、五 Target 解耦架构、Swift 6 零依赖 ADR 与体积/内存/延迟量化预算 |
+| [02](./02-cloud-asr-and-llm-pipeline.md) | Larky 云端双擎识别与快速 LLM 纠错协议 | `v0.2-reviewed` | Larky 单 Key 鉴权与路由解析、`MAI-Transcribe-2-RT` 四态提交账本（区分 `completedEmpty` 与 `partial`）、`MAI-Transcribe-2.5` 内存 WAV 与双擎仲裁、本机 Magpie 去口糊及 M4 零隐式剪贴板读取契约 |
+| [03](./03-audio-hotkey-and-insertion.md) | 音频采集、全局快捷键与安全光标注入 | `v0.2-reviewed` | 无锁 SPSC 环（`finish` 封口排空 vs `abort` 即刻作废、满环丢新帧）、前置写入授权与能力选择分离、`beforePasteKeyDown` 全量复核、剪贴板当前所有权交接校验与四态可证明选区提取（M4） |
 | [04](./04-dynamic-island-and-ui-design.md) | 灵动岛动效架构、视觉质感与原生界面设计 | `v0.2-reviewed` | GitHub 18 库无 Xcode 选型决议、520×168 固定画布零 `setFrame` 抖动宿主、自相交钳位凹耳与渐显接触阴影、非对称开合动力学、无 `.metallib` `BeamClock` 极光边与 `mountGeneration` 零空转销毁 |
 | [05](./05-storage-security-and-cli.md) | 本地存储、密钥安全与 `quill` 诊断 CLI 协议 | `v0.2-reviewed` | `QUILL_TEST_MODE=1` 全链路硬隔离、`quill.lock` 完整 RMW 锁与无痕备份清理、`Ephemeral` 网络零缓存落盘、按 `origin` 绑定密钥及 `quill` CLI 完整命令与退出码 `0–5` |
 | [06](./06-quality-gates-and-tdd-roadmap.md) | 无 Xcode 工程结构、`base-ci` 质量槽位与 TDD 路线图 | `v0.2-reviewed` | 五生产 Target（含共享 `QuillPlatform`）、Protocol DI 边界、`base-ci v2026.26`（9 required + 2 skipped + Z1、独立黑盒 `L4` 零重编、`P1` `Info.plist` 强校验）及 **M1–M4 产品里程碑 TDD 计划** |

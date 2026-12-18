@@ -1,6 +1,6 @@
 # 03 · 音频采集、全局快捷键状态机与无感光标注入
 
-> 状态：`v0.1-draft`（2026-12-19，覆盖本地硬件交互与跨应用文本注入契约）
+> 状态：`v0.2-reviewed`（2026-12-19，覆盖本地硬件交互与跨应用文本注入契约）
 
 ---
 
@@ -33,10 +33,13 @@ CoreAudio 的 `AVAudioEngine.inputNode.installTap` 回调运行在**硬实时音
    ```
    所有 `installTap`、`prepare()`、`start()` 均在单一串行控制队列上经 `QuillCatchObjCException` 包裹调用；遇到过渡态 `format.sampleRate <= 0 || format.channelCount == 0` 跳过挂载，若 `0 Hz` 超过 `600 ms` 未收到后续恢复通知则主动终止采集并在灵动岛提示音频设备异常（绝不留半死状态）。
 
-2. **实时回调「五零」铁律与世代隔离无锁 SPSC 环形缓冲（`AudioRingBuffer`）**：
+2. **实时回调「五零」铁律、满环丢新帧与 `finish` / `abort` 双路径世代排空契约（`AudioRingBuffer`）**：
    - `installTap(onBus: 0, bufferSize: 1024, format: nil)` 回调标记为 `nonisolated`，**严禁在回调内加锁、严禁堆内存扩容（`Data.append`）、严禁文件/网络 I/O、严禁 `OSLog`、严禁创建 `Task` 或执行 Swift Actor Hop，且严禁将系统借用的 `AVAudioPCMBuffer` 引用逃逸出回调**；
-   - 回调内唯一允许的操作：向会话启动时预分配好的固定容量**单生产者单消费者无锁环形缓冲（SPSC Ring Buffer，基于原子读写游标）**按值拷贝有效 `Float32` 样本，并打上 `(sessionEpoch: UInt64, engineEpoch: UInt64, sampleRate: Double, channelCount: UInt16)` 帧头（环满时原子递增 `droppedFrames` 计数丢弃最旧/溢出帧，绝不阻塞实时线程）；
-   - 控制面执行热切换重建或 `stop()` 时，先递增 `engineEpoch` / `sessionEpoch` 并移除 Tap 停机，确认无并发生产者后再回收或复用缓冲，旧世代迟到帧在消费端一律丢弃。
+   - 回调内唯一允许的操作：向预分配固定容量**单生产者单消费者无锁环形缓冲（SPSC Ring Buffer，生产者独占 `writeSeq`、消费者独占 `readSeq`）**按值拷贝有效 `Float32` 样本，并打上 `(seq: UInt64, sessionEpoch: UInt64, engineEpoch: UInt64, sampleRate: Double, channelCount: UInt16)` 帧头；**当环满（`writeSeq - readSeq == capacity`）时，严格丢弃最新到达帧并原子递增 `droppedNewFrames`（Drop-Newest）**，**绝不触碰或覆写消费者持有的未读槽位**，从根源杜绝混帧撕裂读取；
+   - **严格区分 `finishCapture()`（正常松键封口排空）与 `abortCapture()`（`Esc` 即刻作废）**：
+     1. **`finishCapture()`（正常松键 / 点击停止按钮）**：先在串行音频控制队列上执行 `removeTap(onBus: 0)` → `engine.stop()` → `engine = nil`（归还蓝牙/麦克风硬件并确保最后一个在途实时回调已退出），**保持当前 `sessionEpoch` 有效**并记录该世代最后已发布序号 `sealedWriteSeq = ring.writeSeq`；随后等待非实时消费者将 SPSC 环按序排空至 `readSeq == sealedWriteSeq` → 调用 `LinearPCMResampler.flushTail()` 冲刷不足 `40ms` 的尾数样本 → 执行前置静音判定、原地冻结 44B WAV 头并发起最终 RT `append + commit` → **仅在消费者确认排空完成后**，才推进 `sessionEpoch` 并重置/回收缓冲内存（绝不因提前作废 `sessionEpoch` 丢掉松键前最后一个音节）；
+     2. **`abortCapture()`（按下 `Esc` 或单修饰键组合冲突放弃）**：立即原子递增 `sessionEpoch`（及 `sessionGeneration`）作废当前世代，在串行控制队列停机释放 `engine = nil`，消费者看到旧 `sessionEpoch` 立即丢弃环内所有剩余未读帧，保证**零尾片冲刷、零 RT `commit`、零 Batch 上传、零上屏**；
+     3. **录制中设备热切换（`engineEpoch` 演进）**：旧引擎在串行控制队列 `removeTap` + `stop()` 后挂载递增 `engineEpoch` 的新引擎；**已入环的前一 `engineEpoch` 有效样本仍属同一 `sessionEpoch` 绝不丢弃**，消费者按 FIFO 序号先按旧 `sampleRate` 消费并冲刷完旧 `engineEpoch` 边界，再平滑重置 `LinearPCMResampler` 插值相位切入新 `sampleRate`。
 
 ### 1.3 非实时消费管线：下混、重采样、7 频段 `vDSP` 频谱与死麦检测
 
@@ -110,62 +113,84 @@ stateDiagram-v2
 
 ### 3.1 前置统一安全门与目标身份绑定快照（`TargetIdentitySnapshot`）
 
-在用户**按下快捷键的 `t = 0ms`**，必须**先执行安全门判定，再执行最小化读取**（写前必须二次重验安全门与目标身份）：
+在用户**按下快捷键的 `t = 0ms`**，必须**先执行安全门判定，再执行最小化读取**（所有等待结束后、实际写入前必须全量重验）：
 
 1. **第一步 · 统一安全门（`SecurityGate` — 支配一切读取与写入）**：
    - 检查全局 `IsSecureEventInputEnabled()`（反查 `kCGSSecureInputPID` 持有者名称），并在已获 AX 信任时仅读取当前焦点元素的 `kAXRoleAttribute` 与 `kAXSubroleAttribute`；
-   - **只要全局 `SecureInput` 为真，或焦点元素 `subrole == "AXSecureTextField"`**：立即标记会话 `securityBlocked = true`——**严禁读取 `AXValue` / `AXSelectedText`、严禁采集窗口上下文发往任何网关、严禁落盘历史记录**；本次会话若继续口述，结束后**绝不执行通道 A 或通道 B 写入**，仅在灵动岛提示安全输入已锁定并提供显式按钮/快捷键供用户主动决定是否复制到剪贴板。
-2. **第二步 · 目标身份快照（`TargetIdentitySnapshot`）**：
-   安全门放行后，记录不可伪造的写入目标绑定元组：
-   - `capturedPID: pid_t`、`bundleIdentifier`、`appName`；
-   - `capturedWindowIdentity`（`AXWindow` 引用 + 窗口标题/屏幕 Bounds，无 AX 时取 `CGWindowList` 前景窗口号）；
-   - `capturedElementIdentity`（焦点 `AXUIElement` 引用、`role`/`subrole`、可编辑性 `isValueSettable`、选中范围 `capturedUTF16Range: NSRange?` 及区间校验摘要）。
+   - **只要全局 `SecureInput` 为真，或焦点元素 `subrole == "AXSecureTextField"`**：立即标记会话 `securityBlocked = true`——**严禁读取 `AXValue` / `AXSelectedText`、严禁采集窗口上下文发往任何网关、严禁落盘历史记录**；本次会话若继续口述，结束后**绝不执行通道 A 或通道 B 写入**，仅在灵动岛提示安全输入已锁定并提供显式操作供用户自行决定是否复制。
+2. **第二步 · 禁止 `nil == nil` 伪证明的目标身份快照（`TargetIdentitySnapshot`）**：
+   安全门放行且 `AXIsProcessTrusted()` 为真时，采集不可伪造的目标绑定元组：
+   - `capturedGeneration: UInt64`、`capturedPID: pid_t`、`bundleIdentifier`、`appName`；
+   - `capturedWindow: AXUIElement` 与 `capturedElement: AXUIElement`（**两者均必须非空**；若焦点窗口或 `kAXFocusedUIElementAttribute` 无法取得非空引用，直接归类为 `.unknownTarget`，**严禁把两个缺失的可选值 `nil == nil` 当作「仍处同一元素/同一范围」的相等证明**）；
+   - `axObservation: AXObservationState`（显式区分「无 AX 文本能力的非透明宿主控件」与「具备可观测 AX 文本快照的标准控件」）：
+     - **`.observedText(fullValueUTF16: String, selectedUTF16Range: NSRange, supportsDirectAXWrite: Bool)`**：可读到完整 `AXValue` 与合法 UTF-16 `AXSelectedTextRange`（`NSMaxRange(range) <= fullValueUTF16.utf16.count`；其中 `supportsDirectAXWrite` 要求非 `AXWebArea`、非 `AXSecureTextField` 且 `AXIsAttributeSettable(kAXValueAttribute)` 为真）；
+     - **`.observedRangeOnly(selectedUTF16Range: NSRange)`**：仅暴露合法 `AXSelectedTextRange` 但不暴露完整 `AXValue`（`supportsDirectAXWrite = false`）；
+     - **`.opaqueUnsupported`**：目标控件对 `AXSelectedTextRange` 与 `AXValue` 均明确返回 `attributeUnsupported`（如 Electron/Web 画布、终端视图，`supportsDirectAXWrite = false`）；
+     - **`.unreadableOrInconsistent`**：读取报错或 `range` 越界于 `AXValue`（视为目标不可证明，写前一律拒写）。
 
-### 3.2 严格区分「同目标无 AX」与「焦点失配」的零误写决策链
+### 3.2 先判「写入授权」再做「能力通道选择」的零误写契约
 
 > [!CAUTION]
-> **零误写最高铁律（防止写坏其他窗口文档）**：全局合成 `⌘V` 永远作用于投递瞬间的系统当前焦点，且不存在跨进程原子 CAS。因此在云端识别或 LLM 翻译等待期间，一旦检测到用户**切换了前台 App、切换了同 App 内的窗口、切换了焦点输入控件，或可观测的原选区/文本范围已发生漂移**，必须判定为 **`targetMismatch`（目标失配）**——**严禁调用 `targetApp.activate()` 强行抢回焦点盲贴，也严禁向新焦点投递 `⌘V`**！必须保证失配目标收到**零写入**。
+> **写入授权先于能力选择铁律**：必须先把 **`cancelled` / `securityBlocked` / `permissionMissing` / `unknownTarget` / `targetFocusChanged` / `targetSnapshotDrifted`** 判定为**绝对不可进入通道 B（`⌘V`）的零写终态**！尤其是当标准原生输入框在识别等待期间被用户移动了光标或另选了一段文字时（同一 PID、同一窗口、同一 `AXUIElement`，但 `AXValue` 或 `selectedUTF16Range` 已变），其性质是 **`targetSnapshotDrifted`（目标快照失配 → 终态零写入）**，**绝不能误入「不支持 AX 写 → 回退通道 B 粘贴」分支覆盖用户新选区**！
 
-拿到待上屏文本 `finalText`（核对 `sessionGeneration` 未被 `Esc` 作废，且重查 `SecurityGate` 仍未锁定）后，按以下决策链执行：
+#### 阶段一：写入授权判定表（`authorizeWrite` — 在能力选择前及通道 B `beforePasteKeyDown` 同步执行）
+
+| 检查项（按序短路） | 判定不通过条件 | 授权结论与终态动作（**全部禁止进入通道 A 与通道 B**） |
+| --- | --- | --- |
+| **1. 会话世代** | `currentGeneration != capturedGeneration`（已按 `Esc` 取消） | `.denied(.cancelled)`：零按键投递、零剪贴板触碰、零写入 |
+| **2. 实时安全门** | `IsSecureEventInputEnabled()` 或当前焦点 `subrole == "AXSecureTextField"` | `.denied(.securityBlocked)`：零写入、不落历史，灵动岛提示安全输入已锁定 |
+| **3. 注入权限** | `!AXIsProcessTrusted()` 或（需走通道 B 时 `!CGPreflightPostEventAccess()`） | `.denied(.permissionMissing)`：不投递按键，按需提示权限 |
+| **4. 身份完整性** | 捕获态或当前态缺失非空 `window` / `element`，或 `axObservation == .unreadableOrInconsistent` | `.denied(.unknownTarget)`：拒绝 `nil == nil` 盲贴，结果留存历史/剪贴板备查 |
+| **5. 焦点一致性** | `livePID != capturedPID` 或 `!CFEqual(liveWindow, capturedWindow)` 或 `!CFEqual(liveElement, capturedElement)` | `.denied(.targetFocusChanged)`：切应用/切窗/同窗换输入框，**零写入、不抢焦点**，提示按 `⌥⌘V` 粘贴 |
+| **6. 可观测快照一致性** | • 捕获为 `.observedText(v0, r0, _)`，当前无法读到相同 `(v0, r0)`；<br>• 捕获为 `.observedRangeOnly(r0)`，当前无法读到相同 `r0`；<br>• 捕获为 `.opaqueUnsupported`，当前却出现了可观测文本/选区 | `.denied(.targetSnapshotDrifted)`：**同控件内选区移动或正文已变 → 终态零写入**（绝不落入通道 B！） |
+| **7. M4 命令态附加证明** | `mode == .command` 时，不满足 `.observedText(v0, r0, supportsDirectAXWrite: true)` 或 `r0.length == 0` 或 `slice(v0.utf16, r0) != expectedSelectedText.utf16` | `.denied(.commandReplacementUnprovable)`：**命令态严禁回退全局 `⌘V`**，保持原文档零改动，译文/结果写入剪贴板并弹灵动岛预览 |
+
+仅当上述 7 项全部通过时，`authorizeWrite` 才放行进入阶段二能力选择：
+- **`mode == .command`（M4 原地指令替换）** → 唯一授权动作 **`.authorizedCommandAXOnly`**（**仅允许执行通道 A**）；
+- **`mode == .dictation` 且 `supportsDirectAXWrite == true`** → **`.authorizedDictationAXPreferred`**（优先通道 A；仅在通道 A 明确未写入且二次核验 `(v0, r0)` 仍丝毫未变时才可转通道 B）；
+- **`mode == .dictation` 且 `supportsDirectAXWrite == false`**（已确认同一非空 `element` 且快照观测态未漂移的 Electron/Web/终端控件） → **`.authorizedDictationPasteChannelB`**（进入通道 B）。
 
 ```mermaid
 flowchart TD
-    Start["待上屏净稿 finalText"] --> ReCheckSec{"重查 SecurityGate\n(SecureInput / AXSecureTextField)?"}
-    ReCheckSec -->|"已锁定"| SecBlock["零写入 · 不落历史\n灵动岛提示安全输入锁定 (可按 ⌥⌘V 主动复制)"]
-    ReCheckSec -->|"安全放行"| CheckPerm{"AXIsProcessTrusted()\n& PostEventAccess?"}
-    CheckPerm -->|"未授权"| PermFallback["写入瞬态剪贴板 + 灵动岛提示需辅助功能权限"]
+    Start["待上屏净稿 finalText"] --> Auth{"阶段一: authorizeWrite\n(世代 / 安全门 / 权限 / 非空 CFEqual 元素 / 快照未漂移)"}
+    Auth -->|".denied (cancelled / securityBlocked)"| ZeroSec["终态零写入 · 禁入通道 A/B"]
+    Auth -->|".denied (unknown / focusChanged / snapshotDrifted)"| ZeroDrift["终态零写入 · 禁入通道 A/B · 不抢焦点\n暂存历史或剪贴板 · 提示按 ⌥⌘V 粘贴"]
+    Auth -->|".denied (commandReplacementUnprovable)"| CmdPreview["命令态零文档写入 · 禁退回 ⌘V\n结果写入剪贴板 + 灵动岛预览提示"]
 
-    CheckPerm -->|"已授权"| VerifyFocus{"实时重验目标身份:\n同一 PID + 同一窗口 + 同一焦点元素?"}
-    VerifyFocus -->|"否 (等待期间用户已切走焦点)"| DriftSafe["targetMismatch: 零按键投递 · 不抢焦点\n结果暂存历史/剪贴板 · 灵动岛提示: 焦点已切换，按 ⌥⌘V 粘贴"]
+    Auth -->|".authorizedCommandAXOnly (M4)"| CmdAX["通道 A (命令态唯一写入路径):\nAX 原地替换 verifiedRange + UTF-16 回读校验"]
+    CmdAX -->|".inserted"| DoneAX["光标置于替换末尾 · 完成"]
+    CmdAX -->|".notInserted 或 .unverified"| CmdPreview
 
-    VerifyFocus -->|"是 (仍处原目标)"| CheckMode{"会话意图模式?"}
-    CheckMode -->|"M4 Command Mode (替换选区)"| VerifyRange{"原选区仍为 verifiedEditable\n且 UTF-16 Range 与原文完全未变?"}
-    VerifyRange -->|"否 (只读或选区已漂移)"| CmdSafe["零按键投递 · 保留原文档不改\n译文/结果写入剪贴板 + 灵动岛提示已复制"]
-    VerifyRange -->|"是"| TryAXOrPaste
+    Auth -->|".authorizedDictationAXPreferred"| DictAX["通道 A (原生控件零剪贴板直写):\nAX 写入 + UTF-16 回读校验"]
+    DictAX -->|".inserted"| DoneAX
+    DictAX -->|".unverified"| UnverifiedHold["暂存剪贴板备查 · 禁发 ⌘V 防双贴"]
+    DictAX -->|".notInserted (且回读 v0/r0 确认未变)"| ChannelB
 
-    CheckMode -->|"Dictation Mode (普通听写)"| TryAXOrPaste{"支持标准 AX 写\n且非 AXWebArea 且快照一致?"}
-    TryAXOrPaste -->|"是 (原生标准控件)"| TryAX["通道 A: AX 原地替换范围 + UTF-16 回读校验"]
-    TryAX -->|"classifyWrite == .inserted"| DoneAX["光标移至插入末尾 · 完成 (零剪贴板触碰)"]
-    TryAX -->|"classifyWrite == .unverified"| UnverifiedHold["写入剪贴板备查 · 禁发 ⌘V 防双贴"]
-    TryAX -->|"classifyWrite == .notInserted"| ChannelB
-
-    TryAXOrPaste -->|"否 (同目标 Electron/Web/终端)"| ChannelB["通道 B: 串行剪贴板事务 + 修饰键净空校验\n+ 4 步私有源自标 HID ⌘V + 500ms 守卫恢复"]
+    Auth -->|".authorizedDictationPasteChannelB\n(同目标无 AX 直写能力控件)"| ChannelB["通道 B: 400ms 修饰键净空 -> 剪贴板当前所有权交接\n-> 25ms 静置 -> beforePasteKeyDown 全量复核 -> 4步 HID ⌘V"]
 ```
 
-#### 通道 A：原生控件零剪贴板 AX 直写 + UTF-16 回读校验
-- 仅对同一焦点 `AXTextField`、`AXTextArea`、`AXComboBox`（排除 `AXSecureTextField` 与 `AXWebArea`）且当前 `AXValue`、`AXSelectedTextRange` 与快照 UTF-16 完全一致时执行；
-- 回读 `observedValue.utf16 == expectedValue.utf16` 判 `.inserted`；未变且写入返回失败判 `.notInserted` 转入通道 B；回读模糊判 `.unverified` 则**严禁补发 `⌘V`**。
+#### 阶段二 · 通道 A：原生控件零剪贴板 AX 直写 + UTF-16 回读校验
+- 仅对阶段一已授权且具备 `.observedText(v0, r0, supportsDirectAXWrite: true)` 的同一焦点元素执行；
+- 回读 `observedValue.utf16 == expectedValue.utf16` 判 `.inserted`；回读确认文本与 `r0` 均丝毫未改且 API 返回失败判 `.notInserted`（**仅普通听写态**可继续走通道 B，**M4 命令态**直接转剪贴板/预览零文档写入）；回读模糊判 `.unverified` 则**严禁补发 `⌘V`**。
 
-#### 通道 B：串行剪贴板事务协调器（`PasteboardTransactionCoordinator`）+ 4 步自标 HID `⌘V`
-1. **严格物理修饰键净空守卫（超时即中止合成，绝不串键）**：
-   轮询物理修饰键状态（上限 `400ms`）。**若 `400ms` 到期用户仍按着物理 `⌘`/`⌥`/`⌃`/`⇧`，立即放弃投递合成 `⌘V`**（改为留存剪贴板并提示「检测到按键未松开 · 已复制」），杜绝残余修饰键与 `⌘V` 合成为 `⌥⌘V` / `⇧⌘V` 触发目标应用未知快捷键。
-2. **串行剪贴板所有权事务与体积上限**：
-   - 全局由 `@MainActor PasteboardTransactionCoordinator` 串行管理恢复栈：若用户原有剪贴板总字节 `> 16 MB`（如刚复制了大视频/大图片），为守住 `< 45 MB` 内存峰值红线，不强行克隆大快照，直接提示或等待；若两次听写在 `500ms` 恢复窗口内连续发生，第二次会话继承第一次保存的**真实用户原始快照**（而非把第一次的临时听写词当作原剪贴板恢复）；
-   - 写入 `finalText` 并附带 `org.nspasteboard.TransientType`、`org.nspasteboard.AutoGeneratedType` 与 `com.nocoo.quill.session = <sessionUUID>`，记录 `expectedChangeCount`，等待 `25ms` 后**最后一次重验前台 PID 与窗口仍未切换**。
-3. **成对释放保证的 4 步私有源 HID `⌘V`**：
-   - 预构建全部 4 个 `CGEvent`（私有源 `.privateState` + `eventSourceUserData = 0x5155494C4C` + `maskCommand | 0x0000_0008` `NX_DEVICELCMDKEYMASK`）；
-   - 一旦投递了 `Command keyDown`，通过不可取消收尾逻辑保证无论中途发生何种取消，最终必定投递 `flags = []` 的 `Command keyUp`，绝不把系统留在虚拟 Command 卡死态。
-4. **500ms 双重守卫恢复**：仅当 `pasteboard.changeCount == expectedChangeCount && sessionUUID 匹配`（且无更新一代 Quill 粘贴事务接管）时恢复用户原始快照。
+#### 阶段二 · 通道 B：当前所有权校验剪贴板事务（`PasteboardTransactionCoordinator`）+ `beforePasteKeyDown` 终检 + 4 步自标 HID `⌘V`
+> 注：`@MainActor` 仅能串行化 Quill 进程自身，无法阻止用户在其他应用中随时按下 `⌘C` 改写 `NSPasteboard.general`，因此必须在**接管前、投递粘贴前、500ms 恢复前**三个边界全部校验 `(changeCount, sessionUUID)` 实时所有权。
+
+1. **严格物理修饰键净空守卫（上限 `400ms`，超时即中止合成）**：
+   轮询物理修饰键状态；若 `400ms` 到期用户仍按着物理 `⌘`/`⌥`/`⌃`/`⇧`，立即放弃投递合成按键（0 按键发出），避免残余修饰键串成 `⌥⌘V` / `⇧⌘V`。
+2. **剪贴板当前所有权交接与大剪贴板保护**：
+   - **接管前所有权校验（根治 500ms 内覆盖用户新复制内容 `B`）**：若存在上一笔尚未到 `500ms` 恢复时刻的 Quill 事务 `S1`，**仅当 `S1` 此刻仍真实拥有系统剪贴板（`pasteboard.changeCount == S1.expectedChangeCount && pasteboard.string(forType: quillSessionType) == S1.uuid`）时**，新事务 `S2` 才继承 `S1.originalUserSnapshot`；若其间用户或外部应用已复制了新内容 `B`（`changeCount` 已变或 `sessionUUID` 不匹配），立即退役 `S1`（不再恢复过期的 `A`），并以当前剪贴板 `B` 作为 `S2` 的新原始快照！
+   - **`16 MB` 内存红线与不毁数据原则**：若当前用户剪贴板总字节 `> 16 MB`，既不克隆大快照（守住 `< 45 MB` 内存峰值红线），也**绝不覆写用户的大剪贴板**——直接跳过通道 B 粘贴，将本次识别文本存入 Quill 历史/菜单并在灵动岛提示手动复制。
+   - **写入临时事务载荷**：写入 `finalText` 并附带 `org.nspasteboard.TransientType`、`org.nspasteboard.AutoGeneratedType` 与 `com.nocoo.quill.session = S.uuid`，记录 `S.expectedChangeCount`，静置等待 `25ms`。
+3. **`beforePasteKeyDown` 投递前同步全量门控（所有等待结束后、发出 `Command keyDown` 前最后一刻）**：
+   在 `@MainActor` 上同步执行（与下方 `CGEvent.post` 之间**零 `await` 挂起点**）：
+   - **重跑完整 `authorizeWrite`**（重查 `sessionGeneration` 未被 `Esc` 取消、实时 `SecurityGate` 未锁定、同一 PID、非空 `CFEqual` 同一窗口与同一焦点元素，以及所有可观测 `AXValue` / `selectedUTF16Range` 未变——精准拦截 `400ms + 25ms` 等待窗口内的同窗口切输入框、同框换选区、切入密码框或按 `Esc`）；
+   - **重查本事务仍拥有剪贴板**：核对 `pasteboard.changeCount == S.expectedChangeCount && pasteboard.string(forType: quillSessionType) == S.uuid`——若这 `25ms` 内用户刚复制了 `B`，**立即中止（不发 `V`，避免把 `B` 误贴进文档），并退役本事务跳过恢复（避免事后把 `B` 回滚抹掉）**！
+4. **成对释放保证的 4 步私有源 HID `⌘V` 与系统边界诚实声明**：
+   - 预构建 4 个 `CGEvent`（私有源 `.privateState` + `eventSourceUserData = 0x5155494C4C` + `maskCommand | 0x0000_0008` `NX_DEVICELCMDKEYMASK`）；
+   - 一旦发出了第 1 步 `Command keyDown`，不可取消收尾块保证最终必发配对的 `flags = []` `Command keyUp`（若在测试注入钩子或中断点发现 `Command keyDown` 后会话被取消，则跳过 `V keyDown/keyUp`，仅发 `Command keyUp` 干净释放修饰键）；
+   - **跨进程边界声明**：macOS 全局 HID 事件投递与目标进程事件消费之间无操作系统级跨进程事务锁；Quill 通过 `beforePasteKeyDown` 同步全量复核关闭所有主动等待窗口内的确定性竞态，不以单次 PID 查询谎称跨进程内核原子性。
+5. **500ms 双重守卫恢复**：计时器到期时再次核对 `pasteboard.changeCount == S.expectedChangeCount && pasteboard.string(forType: quillSessionType) == S.uuid`（且未被合法继承接管），满足才恢复 `S.originalUserSnapshot`。
 
 ---
 
@@ -194,24 +219,31 @@ flowchart TD
 
 ```swift
 public enum SelectionSnapshot: Sendable, Equatable {
-    case none                                                // 明确无选区 (如 AX range.length == 0 或安全门阻断)
-    case verifiedEditable(text: String, utf16Range: NSRange) // 已证明在可编辑控件内存在确切选区，允许写前重验后原地替换
-    case verifiedReadOnly(text: String)                      // 已证明存在只读选区 (如 Safari 网页正文)，允许翻译但结果只进剪贴板/预览
-    case unsupportedByAX                                     // 目标应用不暴露 AX 选区 (如部分自绘编辑器)，禁止盲猜替换
+    case none                                                                        // 明确无选区 (如 AX range.length == 0 或安全门阻断)
+    case verifiedEditable(fullValueUTF16: String, text: String, utf16Range: NSRange) // 已四重证明可写选区 (非空元素 + Value可写 + UTF-16范围合法 + 子串精确等于text)
+    case verifiedReadOnly(text: String)                                              // 已证明存在只读选区 (如 Safari 网页正文)，允许翻译但结果只进剪贴板/预览
+    case unsupportedByAX                                                             // 目标应用不暴露可验证 AX 选区，严禁盲发 ⌘C 或隐式读系统剪贴板
 }
 ```
 
-### 5.1 提取与安全降级规则
+### 5.1 四重选区证明与零隐式剪贴板读取契约
 
-1. **前置安全门与零副作用 AX 提取（`< 2 ms`，唯一自动提取路径）**：
-   - `SecurityGate` 锁定时直接返回 `.none`；
-   - 读取焦点元素 `kAXSelectedTextRangeAttribute` 与 `kAXSelectedTextAttribute`：
-     - 若可读到 `range` 且 `range.length == 0` → 确定性返回 **`.none`**；
-     - 若读到非空文本且 `range.length > 0`：检查控件可写性（`AXIsAttributeSettable(kAXValueAttribute)` 或可编辑角色），可写则返回 **`.verifiedEditable(text, range)`**，只读（如浏览器阅读文章、PDF 预览）则返回 **`.verifiedReadOnly(text)`**；
-     - 若目标应用返回 `kAXErrorAttributeUnsupported` / 无焦点子元素 → 返回 **`.unsupportedByAX`**（**绝不自动合成 `⌘C`**）。
-2. **针对 `.unsupportedByAX` 编辑器的显式安全交互（零误删保障）**：
-   - 普通主快捷键下视为无自动选区，按正常听写插入光标；
-   - 当用户按下**专用指令快捷键（如 `Fn + ⌃`）**且处于 `.unsupportedByAX` 时：不盲发 `⌘C` 也不盲覆盖编辑器，支持用户**先手动 `⌘C` 复制待处理片段再按指令键**（读取当前剪贴板文本作为只读 `<selected_text>` 输入），LLM 翻译/改写完成后将结果**呈现于灵动岛结果卡片并写入剪贴板（提示「已生成 · 按 ⌘V 替换」）**，把最终粘贴确认权 100% 留给用户，彻底杜绝无选区证明下的文档损坏。
+1. **前置安全门与四重校验 AX 提取（`< 2 ms`，唯一自动提取路径）**：
+   - `SecurityGate` 锁定时直接返回 `.none`；若焦点 `AXUIElement` 缺失（`nil`）则返回 `.unsupportedByAX`；
+   - 读取焦点元素 `kAXSelectedTextRangeAttribute`、`kAXSelectedTextAttribute` 与 `kAXValueAttribute`：
+     - 若可读到合法 `range` 且 `range.length == 0` → 确定性返回 **`.none`**；
+     - **`.verifiedEditable` 的四重充分必要条件**（仅有可编辑角色，或分别读到非空 `selectedText` 与正长度 `range` 但未与 `AXValue` 对齐，均**不足以**授权原地替换！）：
+       ① 焦点 `AXUIElement` 非空且非 `AXWebArea` / `AXSecureTextField`；
+       ② `AXUIElementIsAttributeSettable(element, kAXValueAttribute) == true`；
+       ③ 读到完整 `fullValue` 且 `range.length > 0`、`NSMaxRange(range) <= fullValue.utf16.count`；
+       ④ **范围与原文精确对应证明**：按 UTF-16 切片 `String(decoding: Array(fullValue.utf16)[range.location ..< NSMaxRange(range)], as: UTF16.self)` 与非空 `selectedText` **逐 UTF-16 单元完全相等**。
+       四条全部满足才返回 **`.verifiedEditable(fullValue, selectedText, range)`**；
+     - 若读到非空 `selectedText` 但控件不可写（如 Safari 只读网页、PDF）或无法读取完整可写 `AXValue` 做范围对应证明 → 降级返回 **`.verifiedReadOnly(selectedText)`**（可翻译/总结，结果只进剪贴板与预览，绝不原地写入）；
+     - 若目标应用返回 `kAXErrorAttributeUnsupported` 或文本与 `range` 自相矛盾 → 返回 **`.unsupportedByAX`**（**绝不自动合成 `⌘C`**）。
+2. **`.unsupportedByAX` 下的零隐式剪贴板泄露铁律与显式独立操作**：
+   - **普通主听写快捷键**：视为无选区，走普通 Dictation Mode，**零剪贴板读取**；
+   - **通用语音指令快捷键（如 `Fn + ⌃`）**：在 `.unsupportedByAX`（或 `.none`）下**立即拒止——剪贴板读取数 = `0`、模型请求数 = `0`、文档写入数 = `0`，且绝不降级成覆盖式听写**（防止用户以为会读取屏幕划选文本，实际却把系统剪贴板上一次残留的私密便笺暗中上传给模型）；灵动岛直接提示「当前应用不支持读取选区 · 请从菜单启用显式剪贴板指令」；
+   - **语义独立的显式「对当前剪贴板执行语音指令」操作**：仅当用户从菜单栏显式点击「对当前剪贴板执行语音指令…」（或在本地输入面板手动粘贴后确认）时，先经 `SecurityGate`、8,000 字上限与远端目的端授权检查，在界面展示当前剪贴板摘要及**确切发送目的端（`<llmOrigin> · <model>`）**；用户明确确认后才将该时刻绑定的快照发往该指定目的端，完成后仅在预览卡片展示并按需写入剪贴板，**绝不向任何文档自动写入**。
 3. **超长选区拒止与取消不变性**：
    - 任何路径下 `text` 超过 `8,000` Unicode 标量 / `16,000` UTF-16 单元 / `32 KB` UTF-8 字节时，在请求 LLM 前直接拒止并提示分段选择（零模型调用、零写入）；
-   - 途中按 `Esc` 或任何模型失败，原选区保持 100% 未修改状态。
+   - 途中按 `Esc`、ASR 产出 `.partial` 不完整指令或任何模型失败，原选区保持 100% 未修改状态。
