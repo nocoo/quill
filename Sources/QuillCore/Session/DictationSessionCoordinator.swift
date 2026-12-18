@@ -188,6 +188,8 @@ public final class DictationSessionCoordinator {
     private let snapshotProvider: @Sendable () -> TargetIdentitySnapshot
     private let insertionBackend: any TextInsertionBackend
     private let geometryProvider: @Sendable () -> IslandVisualGeometry?
+    private let pasteSettleDelay: @Sendable () -> Void
+    private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     private var capturedSnapshot: TargetIdentitySnapshot?
     private var activeDemoEngine: DemoMockEngine?
@@ -200,7 +202,9 @@ public final class DictationSessionCoordinator {
         insertionBackend: any TextInsertionBackend,
         configProvider: @escaping @Sendable () -> QuillConfig,
         snapshotProvider: @escaping @Sendable () -> TargetIdentitySnapshot,
-        geometryProvider: @escaping @Sendable () -> IslandVisualGeometry?
+        geometryProvider: @escaping @Sendable () -> IslandVisualGeometry?,
+        pasteSettleDelay: @escaping @Sendable () -> Void = {},
+        restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) {
         self.islandVM = islandVM
         self.networkGuard = networkGuard
@@ -209,6 +213,8 @@ public final class DictationSessionCoordinator {
         self.snapshotProvider = snapshotProvider
         self.insertionBackend = insertionBackend
         self.geometryProvider = geometryProvider
+        self.pasteSettleDelay = pasteSettleDelay
+        self.restoreScheduler = restoreScheduler
     }
 
     public var currentShortcutState: ShortcutSessionState {
@@ -255,7 +261,9 @@ public final class DictationSessionCoordinator {
             text: text,
             captured: captured,
             mode: .dictation,
-            backend: insertionBackend
+            backend: insertionBackend,
+            settleDelay: pasteSettleDelay,
+            scheduleRestore: restoreScheduler
         )
         lastOutcome = outcome
         activeDemoEngine = nil

@@ -1,0 +1,58 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+import Foundation
+import QuillCore
+
+@MainActor
+final class PermissionsAdapter {
+    private var lastHotkeyBackend: HotkeyBackendStatus = .unavailable
+
+    func updateHotkeyBackend(_ status: HotkeyBackendStatus) {
+        lastHotkeyBackend = status
+    }
+
+    func snapshot() -> PermissionsSnapshot {
+        let micStatus: MicAuthorization = switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: .authorized
+        case .denied: .denied
+        case .restricted: .restricted
+        default: .notDetermined
+        }
+        return PermissionsSnapshot(
+            microphone: micStatus,
+            accessibilityTrusted: AXIsProcessTrusted(),
+            postEventAccess: CGPreflightPostEventAccess(),
+            hotkeyBackend: lastHotkeyBackend,
+            attribution: .appGUI
+        )
+    }
+
+    func requestMicrophoneAccess(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        AVCaptureDevice.requestAccess(for: .audio) { granted in
+            Task { @MainActor in
+                completion(granted)
+            }
+        }
+    }
+
+    func promptAccessibilityTrust() {
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    func openPrivacyPane(_ action: PermissionAction) {
+        let urlString: String
+        switch action {
+        case .openMicrophoneSettings:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        case .openAccessibilitySettings:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        default:
+            return
+        }
+        if let url = URL(string: urlString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
