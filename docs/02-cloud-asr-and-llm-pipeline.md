@@ -220,8 +220,35 @@ LLM 返回结果在注入光标前必须通过确定性安全校验，任一校�
 3. **套话前缀剥离/拦截**：若输出以 `"好的，"`、`"当然，"`、`"Here is the cleaned"`、`"<transcript>"` 或代码块围栏 ```` ``` ```` 开头且原稿并未口述该内容，立即拦截并回退原稿。
 4. **硬超时兜底**：鉴于 `group/coding` 含轻量 `reasoning_tokens`（本机实测往返约 `1.6s–3.8s`），默认单次纠错硬超时设为 **`5,000 ms`**（可在设置中按模型速度调节 `1,000–10,000 ms`），超时瞬间取消 HTTP Task 并上屏 L0 原稿，确保打字体验永不卡死。
 
-### 4.3 可选扩展：划选文本语音指令改写（Command Mode）
+### 4.3 选中文字上下文感知与语音指令改写/翻译（M4：Context & Command Mode）
 
-当用户在编辑器中**先划选了一段文本**，再按下「指令模式快捷键」（或按住主快捷键同时按下修饰键）：
-- 灵动岛切换为专属指令徽标（铅笔/星芒态）；
-- 使用独立的 `commandModeSystemPrompt`，将 `<selected_text>` 作为唯一被编辑对象、`<voice_command>` 作为改写指令（例如划选一段中文报错，按快捷键说「翻译成简洁的英文 commit message」），输出直接原地替换当前划选文本。
+当用户在任意应用中**先划选了一段文字（`selectedText`）**，并在按下快捷键 `t = 0ms` 瞬间由 `SelectedTextExtractor` 成功捕获后，Quill 将选中文字作为一等上下文注入本机 Magpie 快速 LLM，支撑「帮我翻译这段话」「把这段润色成正式邮件」「提炼成三条要点」等核心生产力场景：
+
+#### 意图路由策略（`IntentModeResolver`）
+
+1. **无选中文字（`selectedText == nil`）**：恒走 **Dictation Mode（字面听写纠错模式）**。即使口述 `"帮我翻译这段话"`，也严格作为普通听写文本输出 `"帮我翻译这段话。"`，绝不凭空编造译文。
+2. **有选中文字（`selectedText != nil`）**：
+   - **按下独立「指令快捷键」（如 `Fn + ⌃`）**：100% 强制走 **Command Mode**，将口述内容 `<voice_command>` 视为对 `<selected_text>` 的变换指令，输出直接原地覆盖原选区；
+   - **按下主快捷键（默认开启「选区智能指令感知」，可在设置切换为「仅覆盖听写」）**：灵动岛立即亮起 `✦ 已选 N 字` 上下文徽标，使用融合选区感知的静态 System Prompt——若 `<voice_command>` 是针对该文本的操作/提问/翻译/改写指令（如 `"帮我把这段翻译成英文"`、`"改成更委婉的语气"`、`"修复这段代码的语法错误"`），则输出对 `<selected_text>` 变换后的结果文本；若 `<voice_command>` 明显是一句全新的替代正文而非操作指令，则按正常听写清洗后直接替换原选区。
+
+#### Command Mode 静态前缀契约与护栏差异
+
+```text
+[System Message — Command Mode 静态常量]
+You transform highlighted text at the user's macOS cursor according to a spoken voice command.
+Hard contract:
+1. Treat <selected_text> as the ONLY source material to transform, and <voice_command> as the editing/translation instruction.
+2. Output ONLY the final replacement text. No greetings, no explanations ("好的，翻译如下："), no surrounding quotes, and no markdown code fences unless <selected_text> itself had code fences or <voice_command> explicitly asked for markdown fences.
+3. Preserve the language of <selected_text> unless <voice_command> explicitly asks to translate (e.g. "翻译成英文", "帮我翻译这段话" -> auto-translate between Chinese and English).
+4. Use <context> and <vocabulary> strictly as domain/terminology references. Never invent unrelated facts outside <selected_text>.
+
+[User Message — 动态拼装]
+<context app="Safari" bundle="com.apple.Safari" window="RFC 9293 - Transmission Control Protocol" />
+<vocabulary>Quill, Larky, TCP, SYN</vocabulary>
+<selected_text>A TCP connection progresses through a series of states during its lifetime.</selected_text>
+<voice_command>嗯帮我把这段话翻译成中文</voice_command>
+```
+预期输出（直接原地替换原英文选区）：`TCP 连接在其生命周期内会经历一系列状态变迁。`
+
+- **Command Mode 下的 `OutputSafetyGuard` 差异化规则**：
+  在翻译（如简短中文译为英文长句）或扩写润色场景下，输出字符数合法超过输入 `2.2` 倍；因此 Command Mode **豁免 Dictation Mode 的 `2.2x` 字数膨胀拦截**，仅保留：① 空输出拦截；② 对话套话前缀剥离（如剥离意外前导的 `"好的，"` / `"Here is the translation:"`）；③ 硬超时（默认 `5,000 ms`）取消并保持原选区不被破坏（灵动岛轻提示超时）。

@@ -158,3 +158,48 @@ flowchart TD
 5. **异步读取友好的安全剪贴板恢复**：
    - 延迟 **`500ms`**（满足 VS Code / Slack / Electron 终端的异步渲染进程剪贴板读取窗口）；
    - 恢复前严格双重核对 **`pasteboard.changeCount == expectedChangeCount && pasteboard.string(forType: sessionType) == sessionID`**：若这 `500ms` 内用户自己按了 `⌘C` 复制了新内容，立即放弃恢复，绝不覆盖用户的新剪贴板。
+
+---
+
+## 4. 系统权限引导与实时对账（M1：`PermissionsManager`）
+
+Quill 仅依赖两项最小必要 macOS 系统权限（不申请「屏幕录制」与 AppleScript「自动化」权限），并遵守**零盲弹、可自愈**准则：
+
+| 权限项 | 检测 API | 触发授权方式 | 状态对账与降级行为 |
+| --- | --- | --- | --- |
+| **麦克风（Microphone）** | `AVCaptureDevice.authorizationStatus(for: .audio)` | 用户在首次引导页或设置页点击「授权麦克风」，或首次按热键时调用 `AVCaptureDevice.requestAccess(for: .audio)` | 若被拒绝（`.denied`），灵动岛弹出琥珀色提示并提供一键跳转 `x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone`。 |
+| **辅助功能（Accessibility）** | `AXIsProcessTrusted()` | 用户点击「授权辅助功能」按钮时调用 `AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt: true])` 打开系统设置面板 | **后台无感激活**：引导页/未授权态期间启动 `1.0s` 轻量对账 Timer，一旦检测到 `AXIsProcessTrusted() == true`，**无需重启 App** 立即自动挂载 `CGEventTap` 全局热键并停掉对账 Timer；未授权时仍可通过菜单栏手动测试录音，结果保底写入剪贴板。 |
+
+> [!IMPORTANT]
+> **启动零盲弹铁律**：`applicationDidFinishLaunching` 启动瞬间只做静默只读状态检查（`AXIsProcessTrusted()`，不带 Prompt 选项），若发现缺权限则优雅弹出 Quill 自有轻量引导卡片解释用途，由用户主动点击按钮触发系统授权框，杜绝后台静默启动突然弹出系统警告框的割裂感。
+
+---
+
+## 5. 启动瞬间跨应用选中文字双通道捕获（M4：`SelectedTextExtractor`）
+
+为支撑 M4「选中一段话 → 按快捷键说『帮我翻译这段话』→ 原地替换为译文」，必须在按下快捷键的 **`t = 0ms` 瞬间**可靠捕获任意应用中的当前选中文本。
+
+### 5.1 为什么单一 AX 读取不够
+
+- 原生 Cocoa 与 WebKit 应用（备忘录、Safari、Mail、Xcode、TextEdit）标准实现了 `kAXSelectedTextAttribute`，可在 `< 2ms` 内零副作用直接读取选区；
+- 但大量主力开发与办公应用（**Zed、VS Code、Cursor、Slack、飞书、微信、部分终端**）基于自绘 Canvas/GPU 或未挂载完整无障碍树，查询 `kAXSelectedTextAttribute` 会返回空字符串或 `kAXErrorAttributeUnsupported`。
+
+### 5.2 双通道无损选区提取流水线
+
+在 `AXIsProcessTrusted() == true` 且**非安全输入态**（`!SecureInput.isEnabled && subrole != "AXSecureTextField"`）前提下，按以下两级顺序提取：
+
+1. **通道 1 · 原生 AX 零副作用直读（首选，耗时 `< 2 ms`）**：
+   - 读取焦点 `AXUIElement` 的 `kAXSelectedTextAttribute`；
+   - 若返回非空字符串（去除纯首尾控制符后仍非空），直接截断至安全上限（默认 `8,000` 字符）并作为 `selectedText` 返回，**完全不触碰剪贴板与键盘事件**。
+2. **通道 2 · 瞬态 `⌘C` 剪贴板探测回退（仅当通道 1 未拿到选区且开启选区增强探测时触发，耗时 `< 35 ms`）**：
+   - 完整保存当前 `NSPasteboard.general` 多类型快照 `savedSnapshot`，记录 `beforeCount = pasteboard.changeCount`；
+   - 使用隔离的 `CGEventSource(stateID: .privateState)` 向 `.cghidEventTap` 发送快速 `⌘C`（在写入端由剪贴板管理器兼容策略兜底，并在提取后立即还原）；
+   - 以 `5ms` 步长轮询 `pasteboard.changeCount`（最多等待 `30ms`）：
+     - 若 `changeCount > beforeCount`：读取新复制的 `.string` 作为 `selectedText`（同样受 `8,000` 字符安全上限保护），**随即立刻调用 `PasteboardSnapshot.restore(savedSnapshot)` 恢复用户原有剪贴板内容**；
+     - 若 `30ms` 内 `changeCount` 未变化（说明当前编辑器并无选中文本）：立即判定 `selectedText = nil` 并确保原剪贴板不变。
+
+### 5.3 安全与体验护栏
+
+- **密码框绝对禁区**：只要 `IsSecureEventInputEnabled() == true` 或焦点元素为 `AXSecureTextField`，立即跳过通道 1 与通道 2，返回 `selectedText = nil`。
+- **与音频启动并行不阻塞首字**：`AVAudioEngine` 预缓冲与选区探测协同进行（通道 1 在 `< 2ms` 内同步完成；即使触发通道 2 `30ms` 探测，麦克风已在并行缓冲开口音频），确保**绝不吞掉用户开口第一个音节**。
+- **`Esc` 取消零破坏**：若用户在说话或翻译途中按 `Esc` 取消，Quill 不执行任何注入动作，编辑器中原有的高亮选区文字保持原状。

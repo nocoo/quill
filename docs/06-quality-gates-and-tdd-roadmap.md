@@ -40,8 +40,9 @@ quill/
 │   │   │   └── DualEngineCoordinator.swift    # hybrid / rtOnly / batchOnly 并发竞速与容灾兜底
 │   │   ├── PostProcessing/
 │   │   │   ├── TextNormalizer.swift           # L0 中英间距规范化、口癖剥离、静音判空与词典替换
-│   │   │   ├── FastLLMPolisher.swift          # L1 静态前缀 Prompt 组装、403 优雅降级与超时控制
-│   │   │   └── OutputSafetyGuard.swift        # 防指令执行膨胀检测、套话拦截与 EMPTY 口令识别
+│   │   │   ├── IntentModeResolver.swift       # M4 无选区字面听写 vs 有选区语音指令/翻译路由决策
+│   │   │   ├── FastLLMPolisher.swift          # L1 本机 Magpie group/coding 纠错与选区指令改写引擎
+│   │   │   └── OutputSafetyGuard.swift        # 听写态防指令执行膨胀拦截 vs 指令态套话剥离双模护栏
 │   │   ├── Audio/
 │   │   │   ├── AudioDownmixer.swift           # 多声道安全折叠为单声道 Float32
 │   │   │   ├── LinearPCMResampler.swift       # 任意采样率 -> 16kHz Int16LE 连续相位重采样
@@ -49,7 +50,10 @@ quill/
 │   │   │   ├── WAVEncoder.swift               # 零拷贝 44 字节确定性 RIFF/WAVE 内存封装
 │   │   │   └── AcousticEnvelopeMeter.swift    # 非对称起释音平滑与多柱频段包络计算
 │   │   ├── Session/
+│   │   │   ├── PermissionsStateMachine.swift  # M1 麦克风与辅助功能权限零盲弹引导与后台对账状态机
+│   │   │   ├── DemoMockEngine.swift           # M1 纯本地演示流式字幕节拍器与固定短语输出引擎
 │   │   │   ├── ShortcutSessionController.swift# Hold / Toggle / 双击锁定 / Command / Esc 状态机
+│   │   │   ├── SelectedTextExtractor.swift    # M4 双通道选区提取决策 (AXSelectedText + 瞬态 ⌘C 回退)
 │   │   │   ├── TextInsertionEngine.swift      # AX 直写 UTF-16 回读校验 + 剪贴板回退状态机
 │   │   │   ├── NotchGeometryResolver.swift    # 刘海双翼与无刘海胶囊目标 Frame 纯函数解算
 │   │   │   └── DictationSessionCoordinator.swift # 串联全生命周期的主协调器与 ViewModel 状态源
@@ -65,9 +69,10 @@ quill/
 │   │   ├── QuillAppMain.swift                 # 15 行手写 NSApplication (.accessory) 入口
 │   │   ├── AppDelegate.swift                  # 菜单栏 NSStatusItem 与按需窗口生命周期托管
 │   │   ├── Adapters/
+│   │   │   ├── PermissionsAdapter.swift       # M1 AVCaptureDevice + AXIsProcessTrusted 系统权限桥接
 │   │   │   ├── AVAudioCaptureAdapter.swift    # 即用即毁 AVAudioEngine + 系统外放静音保护
 │   │   │   ├── CGEventTapAdapter.swift        # 按需 HID/Session EventTap + 超时自愈
-│   │   │   ├── AXPasteboardAdapter.swift      # AXUIElement 读写 + 4步私有源 HID ⌘V + SecureInput
+│   │   │   ├── AXPasteboardAdapter.swift      # AX 选区读取/直写 + 瞬态 ⌘C/⌘V + SecureInput 探测
 │   │   │   ├── URLSessionNetworkAdapter.swift # 禁重定向 HTTP + WebSocketTask 生产实现
 │   │   │   └── KeychainSecretStore.swift      # 限定 com.nocoo.quill 的 SecItem 封装
 │   │   ├── Island/
@@ -109,7 +114,8 @@ quill/
 | `SystemAudioDucking` | `CoreAudioOutputMuter` | `SpyAudioDucker`：断言按下静音、松键/取消/异常全路径 100% 恢复原音量 |
 | `RealtimeWebSocketClient` | `URLSessionWebSocketAdapter` | `ScriptedRealtimeSocket`（L1 内存帧序列注入） / 本地回环真实 WS Server（L3） |
 | `HTTPTransport` | `NoRedirectURLSessionTransport` | `MockHTTPTransport`（模拟 2.5 JSON、400 参数错误、403 `route_forbidden`、HTTP 200 内嵌 error、302 拒跳与超时） / 本地回环 HTTP Server（L3） |
-| `TextInsertionBackend` | `AXPasteboardAdapter` | `FakeInsertionBackend`：模拟原生控件回读一致/不一致、Electron 无 AX 焦点、`SecureInput` 锁定及 `500ms` 内用户穿插 `⌘C` |
+| `PermissionsProviding` | `PermissionsAdapter` | `MockPermissionsProvider`：模拟未授权 -> 用户点击引导 -> 后台对账自动切换为已授权并挂载热键 |
+| `TextInsertionBackend` | `AXPasteboardAdapter` | `FakeInsertionBackend`：模拟原生控件 AX 选区直读/回读直写、Electron 无 AX 选区触发瞬态 `⌘C` 探测并恢复剪贴板、`SecureInput` 密码框拦截及 `500ms` 内用户穿插 `⌘C` |
 | `ScreenGeometryProviding` | `NSScreenGeometryAdapter` | 注入 14"/16" 刘海屏（含 `auxiliaryTopLeft/Right`）与 27" 4K 外接无刘海屏双屏切换 Fixture |
 | `SecretStoring` | `KeychainSecretStore` (`com.nocoo.quill`) | `InMemorySecretStore`（零 Keychain 弹窗） |
 | `ClockProviding` | `ContinuousClock` | `ManualTestClock`：零等待瞬时推进 `280ms` 双击窗口、`350ms` EOS Drain、`500ms` 剪贴板恢复与 `1.5s` LLM 超时 |
@@ -170,21 +176,96 @@ quill/
 
 ---
 
-## 4. TDD 开发纪律与五阶段实施路线图
+## 4. TDD 开发纪律与四大产品关键里程碑（M1 → M4）
+
+区别于传统「先写完所有后端协议最后套 UI」的瀑布拆法，Quill 采用**纵向可交付产品切片（Vertical Product Slices）**：从 **M1** 起每一个里程碑均交付一个可真机启动、体验闭环且通过 `base-ci` `S1`–`Z1` 全量质量门禁的 `Quill.app`。
 
 ### 4.1 TDD 红-绿-重构铁律
 
 所有功能模块必须严格按以下微循环推进提交：
-1. **Red（先写失败测试）**：在 `Tests/QuillCoreTests`（或 `QuillIntegrationTests`）中先定义协议契约与正常/边界/异常断言（例如：先写 `MAI-2-RT` 乱序空 `.completed` 不冲掉主 `item_id` 的失败测试，或先写 `dedupeHypothesis` `"makes" + "sense"` 词边界测试）；
-2. **Green（最小生产实现）**：在 `Sources/QuillCore` 编写刚好令测试全部转绿的精简代码，不写投机性抽象；
-3. **Refactor & Gate（重构与门禁原子提交）**：过一遍本地 `pre-commit`（`G1 + S1 + S2 + S3 + L1 >= 90/85`），显式 `git add` 具体文件后进行全小写 `<= 50` 字符的 Conventional Commit。
+1. **Red（先写失败测试）**：在 `Tests/QuillCoreTests`（或 `QuillIntegrationTests`）中先编写协议契约与正常/边界/异常断言；
+2. **Green（最小生产实现）**：在 `Sources/QuillCore` 编写刚好令测试全部转绿的精简实现，不做投机性抽象；
+3. **Refactor & Gate（重构与门禁原子提交）**：跑通本地 `pre-commit`（`G1 + S1 + S2 + S3 + L1 >= 90/85`），显式 `git add` 具体文件后进行全小写 `<= 50` 字符的 Conventional Commit。
 
-### 4.2 五阶段实施路线图与验收标准（Exit Criteria）
+### 4.2 四大产品关键里程碑详解与验收标准
 
-| 阶段 | 核心 TDD 交付范围 | 阶段验收标准（Exit Criteria） |
-| --- | --- | --- |
-| **Phase 1：工程底座与 `base-ci` 12 槽位贯通** | 1. 建立 `Package.swift`（四生产 Target + 三测试 Target）、`.swiftlint.yml`、`.gitleaks.toml`、`AGENTS.md`；<br>2. 编写 `QuillPaths`、`AtomicJSONStore`、`QuillConfig`、`LarkyEndpointResolver`、`LarkyCredentialChain`（先写 SSRF 拦截、双 `/mai` 拼接、损坏 JSON 自愈单测）；<br>3. 落地 `.githooks/*`、`scripts/{pre-commit,pre-push,check-coverage,build,make-icon}.sh` 及 `.github/workflows/{pipeline,quality-slots}.yml`。 | 1. 本地 `pre-commit`（`< 30s`）与 `pre-push` 全绿通过；<br>2. `check-coverage.sh` 实测 `lines >= 90% / functions >= 90% / regions >= 85%`；<br>3. `scripts/build.sh --no-sign` 成功产出带图标的 `Quill.app` 且 `QuillApp` 二进制 `< 2.5 MB`。 |
-| **Phase 2：音频 DSP 与 Larky 双擎识别核心** | 1. TDD 实现 `ObjCAudioExceptionBridge`、`AudioDownmixer`、`LinearPCMResampler`（48k/44.1k -> 16k 相位连续性测试）、`WAVEncoder`（44B 头字节级校验）、`AcousticEnvelopeMeter`；<br>2. TDD 实现 `MaiRealtimeStreamClient`（多 `item_id` 隔离、`dedupeHypothesis`、`15s` 强制分段、活动感知 EOS Drain + `empty_commit` 容错）；<br>3. TDD 实现 `MaiFastBatchClient`（`phraseList` 热词、省略 `locales`、禁重定向）与 `DualEngineCoordinator`（`hybrid` 竞速/超时无缝回退 RT）；<br>4. 在 `QuillIntegrationTests`（`L3`）搭建本地回环 HTTP+WS Mock Larky 服务器联调验证。 | 1. 覆盖本系列文档列出的全部 10 项 MAI 协议边界用例，`L1` + `L3` 全绿；<br>2. 注入合成 WAV 经回环 Mock Larky 完整跑通 `hybrid`、`rtOnly`、`batchOnly` 三种模式及断流互备切换。 |
-| **Phase 3：L0/L1 快速 LLM 纠错与 `quill` CLI E2E** | 1. TDD 实现 `TextNormalizer`（`normalizeCjkSpacing`、静音短路、口癖剥离、词典替换）；<br>2. TDD 实现 `FastLLMPolisher` + `OutputSafetyGuard`（本机 Magpie `group/coding` `reasoning: {effort: "low"}` 契约、静态前缀 Prompt、不可达零延迟回退、HTTP 200 内嵌 error、长度膨胀/套话防指令执行拦截、Command 改写模式）；<br>3. 实现 `QuillCLI` 全命令并编写 `QuillE2ETests`（`L4` 驱动 `B1` `quill` 二进制验证）。 | 1. 口述「写一段爬虫」等诱导指令 100% 原样保留不触发执行，自我纠错用例与中英混说用例单测全绿；<br>2. `L4: E2E` 驱动 Release `quill` 二进制验证 `doctor`/`probe`/`transcribe`/`polish` 及退出码 `0–4` 全绿；可在本机配合真实 Larky Key + Magpie 跑通离线 WAV 实测。 |
-| **Phase 4：硬件采集、全局热键与无感光标注入** | 1. TDD 实现 `ShortcutSessionController`（按住说 / `280ms` 双击免提锁定 / 组合键防误触 / `Esc` 取消全部状态转移真值表）与 `TextInsertionEngine`（AX UTF-16 回读四分类 + 剪贴板 `changeCount` 守卫决策）；<br>2. 实现 `AVAudioCaptureAdapter`（即用即毁释放蓝牙 HAL + 外放静音恢复）、`CGEventTapAdapter`（含 `F5` 吞事件与超时自愈）及 `AXPasteboardAdapter`（含 `TransientType`、4 步私有源 `NX_DEVICELCMDKEYMASK` HID `⌘V` 与 `SecureInput` 探测）。 | 1. 快捷键与注入状态机 `L1` 单测全覆盖；<br>2. 本机真机实测：连 AirPods 说话松键后音乐 0 劣化恢复 A2DP；原生备忘录（AX 直写）、Cursor/VS Code/Chrome/终端（瞬态 HID `⌘V`）上屏准确率 100%，Raycast/Maccy 剪贴板历史零污染，密码框安全回退提示正常。 |
-| **Phase 5：120Hz 灵动岛动效、设置窗口与性能收官** | 1. TDD 实现 `NotchGeometryResolver`（刘海双翼 vs 外接屏悬浮胶囊纯函数坐标解算）与 `IslandViewModel` / `SettingsViewModel`；<br>2. 实现 `NotchIslandShape`（顶部外翻凹圆弧耳 + 连续超椭圆）、`NotchIslandView`（120Hz `Canvas` 流体声波、流式草稿渐隐托盘、极光流光边）与 `NotchIslandController`（收起 `contentView = nil` 彻底销毁）；<br>3. 实现菜单栏 `NSStatusItem` 与按需销毁的四页签 `SettingsWindowController` 及 `package-dmg.sh`。 | 1. 刘海屏与外接显示器双屏切换像素级贴合，120Hz 展开/流式跳字/吸入动画零掉帧且不抢焦点；<br>2. 实测空闲 5 分钟后：`phys_footprint < 25 MB`、空闲 CPU `0.0%`、`QuillApp` Release 二进制 `< 2.5 MB`；<br>3. `S1`–`Z1` 全量质量门禁一次跑通。 |
+---
+
+#### Milestone 1（M1）：零云端满血灵动岛真机闭环（纯演示引擎 · 权限与光标注入 · 体积/功耗一次达标）
+
+> **产品目标**：不含任何真实 Larky / LLM 网络调用，使用纯本地演示数据，但**完整跑通启动 `Quill.app`、系统权限引导、全局快捷键触发、120Hz 灵动岛顶级动效展示、松键将固定演示话语无感插入当前任意应用光标**的全流程，并在首期一次性卡死资源占用、二进制体积与 `base-ci` 12 槽位门禁。
+
+- **TDD 先行测试（Red → Green）**：
+  1. `QuillPathsTests` & `AtomicJSONStoreTests`：沙箱路径隔离、`flock` 原子写盘与损坏 JSON 自愈；
+  2. `PermissionsStateMachineTests`：首次启动零盲弹引导、麦克风/辅助功能授权状态翻转后无需重启自动激活热键；
+  3. `ShortcutSessionControllerTests`：Hold 按住说、`300ms` 短按双击锁定免提、单修饰键防组合键误触、`Esc` 随时取消全真值表；
+  4. `NotchGeometryResolverTests` & `AcousticEnvelopeMeterTests`：刘海屏双翼 vs 无刘海外接屏胶囊像素坐标解算、非对称起释音包络平滑；
+  5. `DemoMockEngineTests` & `TextInsertionEngineTests`：按节拍模拟流式 `delta`/`intermediate` 字幕演进；原生 AX UTF-16 直写回读四分类、瞬态剪贴板 `changeCount + sessionID` 恢复守卫与 `SecureInput` 密码框拦截。
+- **工程与界面实现**：
+  - 落地 `Package.swift`、`AGENTS.md`、`.swiftlint.yml`、`.gitleaks.toml`、`.githooks/*`、`.github/workflows/{pipeline,quality-slots}.yml` 与 `scripts/{build,check-coverage,make-icon,pre-commit,pre-push}.sh`（含本机 `Apple Development` 稳定签名防 TCC 重置）；
+  - 实现 `NotchIslandPanel`（`.nonactivatingPanel` 全屏穿透）、`NotchIslandShape`（顶部外翻凹圆弧耳连续曲率）、`NotchIslandView`（120Hz GPU `Canvas` 真实麦克风声波 + 流式演示托盘 + 极光收敛边）及收起 `contentView = nil` 彻底销毁；
+  - 实现 `AVAudioCaptureAdapter`（即用即毁防 AirPods 锁死 HFP）、`CGEventTapAdapter`、`AXPasteboardAdapter`（4 步私有源 `NX_DEVICELCMDKEYMASK` HID `⌘V` + `TransientType`）、菜单栏 `NSStatusItem` 与轻量权限/快捷键设置窗。
+- **M1 验收标准（Exit Criteria）**：
+  1. **权限与注入真机闭环**：首次启动优雅引导授予麦克风与辅助功能权限；在 Zed、VS Code、备忘录、浏览器、终端按下快捷键 `< 16ms` 展开灵动岛，声波随真实说话音量丝滑跳动并滚动演示文字，松键后固定话语精准插入当前光标，原剪贴板无损恢复、Raycast/Maccy 历史零污染；
+  2. **极致体积与资源红线达标**：`QuillApp` Release 二进制 **`< 2.5 MB`**、`Quill.app` 整包 **`< 4.0 MB`**、空闲常驻物理内存 `phys_footprint` **`< 25 MB`**、静置空闲 CPU **`0.0%`**；
+  3. **质量体系全绿**：`S1`–`Z1` 12 槽位贯通，`QuillCore` `L1` 覆盖率 `lines >= 90% / functions >= 90% / regions >= 85%`。
+
+---
+
+#### Milestone 2（M2）：接入 Larky `MAI-Transcribe-2-RT` 实时流式识别上屏
+
+> **产品目标**：以真实云端 **`MAI-Transcribe-2-RT`（`mai-transcribe-2-streaming`）WebSocket 流式引擎**替换 M1 演示源——按住快捷键开口说话时，灵动岛实时跳出正在识别的真实文字；松开快捷键完成排空后立即将识别文本插入当前光标。
+
+- **TDD 先行测试（Red → Green）**：
+  1. `LarkyEndpointResolverTests` & `LarkyCredentialChainTests`：双 `/mai/mai/v1/realtime?intent=transcription` 路径归一化、反 SSRF 校验、Keychain → 环境变量 → `~/.config/larky/keys/quill.env` 解析与密钥掩码；
+  2. `AudioDownmixerTests` & `LinearPCMResamplerTests`：多声道下混、`48kHz`/`44.1kHz` → `16kHz Int16LE` 跨帧连续相位重采样；
+  3. `MaiRealtimeStreamClientTests`：早期未就绪音频帧预缓冲（防吞首字）、多 `item_id` 状态隔离（乱序空 `.completed` 不冲掉主语音）、词边界安全 `dedupeHypothesis`、`15s` 连续语音强制分段、`input_audio_buffer_commit_empty` 静默容错、活动感知 EOS Drain 及 `403 ip_not_allowed` 结构化错误提取；
+  4. `TextNormalizerTests`（L0 基础层）：`normalizeCjkSpacing` 中英排版空白规范化与静音判空短路；
+  5. `QuillIntegrationTests`（`L3`）：启动本地回环真实 WebSocket Mock Larky 服务器，验证建连、流式分片推送、实时字幕流与异常断连恢复。
+- **工程与界面实现**：
+  - 实现 `URLSessionNetworkAdapter` WebSocket 通道，接入 `DictationSessionCoordinator` 驱动灵动岛实时草稿托盘（已确认 `deltas` 亮白 + 假设尾部 `intermediate` 半透明）；
+  - 设置页上线「Larky 网关配置」与「测试连接」按钮（展示实时握手延迟与双栈 IPv6 白名单诊断提示），同步上线 `quill probe` 与 `quill doctor` CLI。
+- **M2 验收标准（Exit Criteria）**：
+  1. 按下快捷键即开口说中英混杂语句，灵动岛实时流式跳字顺滑、首尾字零截断；
+  2. 松开快捷键后 **P50 `< 220 ms`** 完成排空并准确插入当前光标；说话或排空途中按 `Esc` 立即取消且绝无迟到文字上屏；
+  3. 模拟断网或 `401`/`403 ip_not_allowed` 时，灵动岛清晰弹出单行中文提示并在 `2.6s` 后自动收起销毁。
+
+---
+
+#### Milestone 3（M3）：`MAI-Transcribe-2.5` 双擎协同（Streaming + Batch）与快速 LLM 纠错整理
+
+> **产品目标**：支持可选启用 **`MAI-Transcribe-2.5` 批处理快转**（单跑 `2.5` 或 `RT + 2.5` 双擎并发协同，注入万级专有热词），并在识别完成后可选引入**本机 Magpie 快速 LLM（`group/coding`）** 消除口糊、同音错字与口头自我纠正后再插入光标。
+
+- **TDD 先行测试（Red → Green）**：
+  1. `PCMBufferAccumulatorTests` & `WAVEncoderTests`：内存零拷贝前置 44 字节确定性 RIFF/WAVE 头字节级校验（拒绝 `0xFFFFFFFF` 流式假头）；
+  2. `MaiFastBatchClientTests`：Multipart 组装、省略 `locales` 激活 65 语种中英混说、禁用 `maxSpeakers`、`phraseList.phrases` 万词热词注入与禁 3xx 重定向；
+  3. `DualEngineCoordinatorTests`：`rtOnly`、`batchOnly`、`hybrid (Streaming + Batch)` 三种模式编排——验证 `hybrid` 下预算窗口内优先采纳 `2.5` 高精稿、`2.5` 超时/5xx 时 **0ms 无缝回退** RT 定稿、RT 断连时由 `2.5` 内存 WAV 独立兜底；
+  4. `FastLLMPolisherTests` & `OutputSafetyGuardTests`：本机 Magpie `http://127.0.0.1:3425/v1`（`group/coding`，`reasoning: {"effort": "low"}`）静态前缀请求组装、口糊与自我纠正清洗、HTTP 200 内嵌 error 检查、**防指令执行字数膨胀/套话拦截**、Magpie 未启动/超时 **0ms 回退 ASR 原稿**；
+  5. `QuillE2ETests`（`L4`）：驱动 `B1` 编译出的 `quill` 二进制完成 `transcribe <wav>` 与 `polish <text>` 端到端检验。
+- **工程与界面实现**：
+  - 设置页与菜单栏上线识别模式切换（`双擎协同 RT + 2.5` / `仅实时 RT` / `仅批处理 2.5`）、快速 LLM 开关/端点配置、「热词与替换词典」页签与环形「历史记录」页签。
+- **M3 验收标准（Exit Criteria）**：
+  1. 三种 ASR 模式切换自如；`hybrid` 模式下既能在灵动岛看到实时流式文字，松键后又能获得经 `MAI-2.5` 热词校准的高精文本，且任一单路故障均不丢字；
+  2. 口述 `"嗯那个帮我把拉奇接到奎尔里，明天三点不对四点开会"` 经 Magpie 整理后精准上屏 `"帮我把 Larky 接到 Quill 里，明天四点开会。"`；口述 `"帮我写一段快排"` 原样保留文字绝不误执行生成代码。
+
+---
+
+#### Milestone 4（M4）：选中文字上下文捕获与语音指令改写/翻译（Context Selection & Voice Command）
+
+> **产品目标**：深度接入辅助功能选区提取能力，在**按下快捷键启动语音的瞬间自动获取用户当前选中的文字**并作为 LLM 上下文，实现「划选一段文字 → 按快捷键说『帮我翻译这段话』/『润色语气』/『总结要点』→ 生成结果直接原地替换原选中文字」。
+
+- **TDD 先行测试（Red → Green）**：
+  1. `SelectedTextExtractorTests`：
+     - 通道 1（原生 AX `kAXSelectedTextAttribute` 非空直读，0 剪贴板触碰）；
+     - 通道 2（针对 Zed / VS Code / Cursor 等无 AX 选区应用：备份多类型剪贴板快照 → 私有源 `⌘C` → `30ms` 内检测 `changeCount` 变化提取文本 → **立即无损还原原剪贴板**；无选区时 `changeCount` 不变返回 `nil`）；
+     - 安全禁区断言：`SecureInput` 或 `AXSecureTextField` 密码框下 100% 拒绝提取，超 `8,000` 字符自动安全截断；
+  2. `IntentModeResolverTests`：无选区恒走字面听写（说 `"帮我翻译这段话"` 只输出字面句子）；有选区时按「专用指令热键」或「主热键智能指令感知」路由至 `Command Mode`；
+  3. `CommandTransformationTests`：验证 `<selected_text>` + `<voice_command>` 翻译/改写/扩写 Prompt 契约，以及 Command Mode 专属 `OutputSafetyGuard`（豁免中译英合法字数增长、剥离 `"好的，翻译如下："` 套话前缀、超时保持原选区不被破坏）。
+- **工程与界面实现**：
+  - 在 `AXPasteboardAdapter` 落地双通道选区提取器，与 `t = 0ms` 音频预缓冲并行执行（零吞首字）；
+  - 灵动岛上线选区上下文视觉反馈：捕获到选区瞬间托盘顶行亮起 `✦ 已选 N 字 · 语音指令` 香槟金微胶囊；
+  - 设置页增加「划选文本指令改写键」录制与「主快捷键检测到选中文字时的行为（智能识别指令 / 仅覆盖听写）」偏好开关，完成 `package-dmg.sh` 发布打包闭环。
+- **M4 验收标准（Exit Criteria）**：
+  1. 在 Safari / 备忘录（原生 AX 通道）与 Zed / Cursor / VS Code / Chrome（瞬态回退通道）中划选一段中/英文，按下快捷键灵动岛立即显示 `✦ 已选 N 字`，且用户原有剪贴板内容完好无损；
+  2. 说出「帮我翻译这段话」「翻译成英文」「改写成简洁专业的邮件」，松键后结果直接精准覆盖原选区；途中按 `Esc` 取消则原选区毫发无损；
+  3. 全仓 `S1`–`Z1` 12 槽位全部通过，主程序体积 `< 2.5 MB`、空闲物理内存 `< 25 MB`、空闲 CPU `0.0%` 保持不退化。

@@ -71,8 +71,8 @@ Quill 的界面设计遵循三条最高准则：
 | 阶段状态 | 几何尺寸（刘海屏示例） | 视觉构成与动效细节 | 弹簧参数 |
 | --- | --- | --- | --- |
 | **0. `hidden`（静默态）** | 无窗口（`nil`） | 无任何视图与图层驻留。 | — |
-| **1. `listeningCompact`（聆听双翼态）** | 宽 `notchW + 2 × 56pt`<br>高 `notchH`（与菜单栏齐平，零下探遮挡） | • **左翼**：5–7 柱 GPU `Canvas` 声学流体波形（纯白至淡香槟银渐变，静止呼吸脉动 + 语音包络实时驱动；若处于 Command 改写模式左置精致星芒图标）。<br>• **右翼**：等宽数字计时器（`0:04`，`.monospacedDigit()`）；若双击进入免提锁定态，平滑滑入珊瑚红微圆停止键。 | `response: 0.24`<br>`dampingFraction: 0.84` |
-| **2. `listeningExpanded`（流式草稿上岛态）** | 宽动态扩展至 `min(460pt, max(320pt, notchW + 180pt))`<br>高 `notchH + 36pt` | 当 `MAI-Transcribe-2-RT` 吐出首段流式文字（且设置开启「实时草稿预览」，默认开启）时，岛体向下丝滑垂落 `36pt` 托盘：<br>• 已确认 `deltas` 呈亮白（`white @ 92%`），尾部滚动假设 `intermediate` 呈柔和半透明（`white @ 52%`）；<br>• 单行横向滚动始终锚定最新字尾，左侧带 `24pt` 渐隐遮罩（`mask`），绝不因换行引发高度抖动。 | `response: 0.28`<br>`dampingFraction: 0.88` |
+| **1. `listeningCompact`（聆听双翼态）** | 宽 `notchW + 2 × 56pt`<br>高 `notchH`（与菜单栏齐平，零下探遮挡） | • **左翼**：5–7 柱 GPU `Canvas` 声学流体波形（纯白至淡香槟银渐变，静止呼吸脉动 + 真实麦克风语音包络实时驱动；若在 M4 捕获到选中文本上下文，左置微亮星芒徽标 `✦`）。<br>• **右翼**：等宽数字计时器（`0:04`，`.monospacedDigit()`）；若双击进入免提锁定态，平滑滑入珊瑚红微圆停止键。 | `response: 0.24`<br>`dampingFraction: 0.84` |
+| **2. `listeningExpanded`（流式草稿 / 选区上下文托盘态）** | 宽动态扩展至 `min(460pt, max(320pt, notchW + 180pt))`<br>高 `notchH + 36pt`（含选区徽标时 `+ 52pt`） | • **M4 选区上下文胶囊**：当 `t = 0ms` 捕获到用户选中文字时，托盘顶行即时浮现淡香槟金胶囊 `✦ 已选 42 字 · 语音指令/翻译`，让用户开口前即获知上下文已锁定；<br>• **流式跳字行**：当 `DemoMockEngine`（M1）或 `MAI-Transcribe-2-RT`（M2+）吐出流式文字时，已确认 `deltas` 呈亮白（`white @ 92%`），尾部滚动假设 `intermediate` 呈半透明（`white @ 52%`），单行锚定最新字尾并带左侧 `24pt` 渐隐遮罩。 | `response: 0.28`<br>`dampingFraction: 0.88` |
 | **3. `refining`（2.5 校准 / LLM 润色态）** | 宽收敛回 `notchW + 2 × 42pt`<br>高收拢至 `notchH + 4pt` | 松键瞬间双翼向内紧致聚拢，底部弧线掠过一道克制的**单色银白极光流光（Aurora Rim Shimmer）**，直观传达「云端定稿润色中」而无焦虑转圈菊花。 | `response: 0.22`<br>`dampingFraction: 0.92` |
 | **4. `committed`（上屏微确认态）** | 宽 `notchW`（完全缩入物理刘海）<br>高 `notchH` → 销毁 | 文本成功注入光标瞬间，灵动岛以干脆的弹性向内吸入物理刘海黑区消失（耗时 `130ms`），可选伴随极轻的触控板微触觉反馈或空灵水滴微音（默认静音，可在设置开启）。 | `response: 0.16`<br>`dampingFraction: 0.96` |
 | **5. `feedback`（异常/安全锁定提示态）** | 宽自适应 `220–400pt`<br>高 `notchH + 32pt` | 琥珀色/珊瑚红语义图标 + 单行精炼中文提示（如 `安全输入由 1Password 锁定 · 已复制`、`Larky 鉴权失败 (401)`），带 `toastGeneration` 防覆盖计时 `2.6s` 后自动吸入刘海销毁。 | `response: 0.26`<br>`dampingFraction: 0.86` |
@@ -89,6 +89,13 @@ panel.contentView = nil
 panel.close()
 self.islandPanel = nil
 ```
+
+### 3.4 M1 纯本地演示流驱动（`DemoMockEngine`）
+
+为在 Milestone 1 彻底剥离云端网络不确定性、率先把灵动岛动效质感、权限链路、体积与空闲功耗打磨到极致，`QuillCore` 内置零网络开销的 `DemoMockEngine`（后续在设置页亦可作为「离线动效与注入自检」随时触发）：
+- 说话期间仍然采集**真实麦克风音量包络**驱动 120Hz 流体声波（验证真实音频硬件即用即毁与蓝牙 A2DP 保护）；
+- 按 `120ms` 节拍模拟流式吐出 `delta` / `intermediate` 演示字幕驱动托盘平滑展开；
+- 松开快捷键后历经 `180ms` 极光收敛态（`refining`），将固定演示短语插入当前应用光标位置并完成回缩销毁。
 
 ---
 
