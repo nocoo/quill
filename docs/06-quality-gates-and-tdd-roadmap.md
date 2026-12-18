@@ -10,7 +10,7 @@
 
 ```text
 quill/
-├── Package.swift                      # 定义 4 个生产 Target + 3 个分层测试 Target
+├── Package.swift                      # 定义 5 个生产 Target (含共享 QuillPlatform) + 2 个 Swift 测试 Target
 ├── AGENTS.md                          # 仓库级工程约束、质量命令与测试隔离红线
 ├── Retrospective.md                   # 踩坑与事故复盘台账
 ├── .swiftlint.yml                     # strict 零警告静态检查规则
@@ -20,85 +20,85 @@ quill/
 │   └── pre-push                       # 转发 scripts/pre-push.sh
 ├── .github/workflows/
 │   ├── pipeline.yml                   # 唯一工作流入口 (PR 并发自取消 + 调用 quality-slots)
-│   └── quality-slots.yml              # S1..Z1 标准 12 槽位编排 (base-ci v2026.26)
+│   └── quality-slots.yml              # S1..Z1 标准 12 槽位编排 (base-ci v2026.26, 全 40 位 SHA)
 ├── docs/                              # 本系列编号架构与 TDD 指导文档 (01..06 + README.md)
 ├── Sources/
-│   ├── ObjCAudioExceptionBridge/      # C/ObjC 薄桥接：捕获 AVAudioEngine 热切换 NSException
+│   ├── ObjCAudioExceptionBridge/      # C/ObjC 薄桥接：捕获 AVAudioEngine 热切换 NSException (纳入 L1 覆盖率)
 │   │   ├── include/ObjCAudioExceptionBridge.h
 │   │   └── ObjCAudioExceptionBridge.m
-│   ├── QuillCore/                     # 核心库 (纯 Foundation/Darwin/CoreGraphics, >=90% 覆盖率分母)
+│   ├── QuillCore/                     # 纯逻辑与状态机库 (Foundation/Observation/Accelerate, 零 I/O, >=90% 覆盖率)
 │   │   ├── Models/
 │   │   │   ├── QuillVersion.swift             # 单一版本号事实源
-│   │   │   ├── QuillConfig.swift              # 配置、双擎模式、快捷键模型
-│   │   │   ├── TranscriptModels.swift         # 流式 delta/intermediate/final 与历史条目模型
-│   │   │   └── ScreenGeometryModels.swift     # 刘海与屏幕纯值几何描述符
+│   │   │   ├── QuillConfig.swift              # 配置、双擎模式、默认超时常量 (5000ms) 与快捷键模型
+│   │   │   ├── TranscriptModels.swift         # 流式 delta/intermediate/final、SelectionSnapshot 与历史模型
+│   │   │   └── ScreenGeometryModels.swift     # 刘海与多屏 Quartz/AppKit 纯值几何描述符
 │   │   ├── Gateway/
 │   │   │   ├── LarkyEndpointResolver.swift    # URL 归一化、双 /mai 路由拼接、反 SSRF 与掩码
-│   │   │   ├── LarkyCredentialChain.swift     # Keychain -> Env -> ~/.config/larky/keys/quill.env
-│   │   │   ├── MaiRealtimeStreamClient.swift  # MAI-2-RT WS 状态机、多 item_id 隔离与 EOS Drain
-│   │   │   ├── MaiFastBatchClient.swift       # MAI-2.5 Multipart WAV 上传与避坑参数契约
-│   │   │   └── DualEngineCoordinator.swift    # hybrid / rtOnly / batchOnly 并发竞速与容灾兜底
+│   │   │   ├── MaiRealtimeStreamClient.swift  # MAI-2-RT WS 状态机、多 item_id 隔离与 RealtimeCommitLedger
+│   │   │   ├── MaiFastBatchClient.swift       # MAI-2.5 Multipart 请求拼装与避坑参数契约
+│   │   │   └── DualEngineCoordinator.swift    # 前置静音门控 + rtOnly/batchOnly/hybrid 全状态单次提交仲裁器
 │   │   ├── PostProcessing/
-│   │   │   ├── TextNormalizer.swift           # L0 中英间距规范化、口癖剥离、静音判空与词典替换
-│   │   │   ├── IntentModeResolver.swift       # M4 无选区字面听写 vs 有选区语音指令/翻译路由决策
-│   │   │   ├── FastLLMPolisher.swift          # L1 本机 Magpie group/coding 纠错与选区指令改写引擎
-│   │   │   └── OutputSafetyGuard.swift        # 听写态防指令执行膨胀拦截 vs 指令态套话剥离双模护栏
+│   │   │   ├── TextNormalizer.swift           # L0 中英间距规范化、RT 外层弯引号剥离、口癖剥离与词典替换
+│   │   │   ├── IntentModeResolver.swift       # M4 超限选区前置拒止 (8000字) + 听写/只读翻译/原地改写路由
+│   │   │   ├── FastLLMPolisher.swift          # L1 XML 实体转义 + Magpie group/coding 纠错与选区变换
+│   │   │   └── OutputSafetyGuard.swift        # 防吞字护栏 + 听写膨胀拦截 vs 命令态失败零写 (.commandAbortedNoWrite)
 │   │   ├── Audio/
+│   │   │   ├── AudioRingBuffer.swift          # 预分配固定容量无锁 SPSC 实时音频采样环 (含世代帧头)
 │   │   │   ├── AudioDownmixer.swift           # 多声道安全折叠为单声道 Float32
-│   │   │   ├── LinearPCMResampler.swift       # 任意采样率 -> 16kHz Int16LE 连续相位重采样
-│   │   │   ├── PCMBufferAccumulator.swift     # 内存音频缓冲与静音 RMS 分段器
-│   │   │   ├── WAVEncoder.swift               # 零拷贝 44 字节确定性 RIFF/WAVE 内存封装
-│   │   │   └── AcousticEnvelopeMeter.swift    # 非对称起释音平滑与多柱频段包络计算
+│   │   │   ├── LinearPCMResampler.swift       # 任意采样率 -> 16kHz Int16LE 连续相位重采样 (支持切率相位重置)
+│   │   │   ├── PCMBufferAccumulator.swift     # 头部预留 44B 偏移的零拷贝音频缓冲与有效语音门控
+│   │   │   ├── WAVEncoder.swift               # 原地回填 44 字节确定性 RIFF/WAVE 头
+│   │   │   └── SpeechSpectrumAnalyzer.swift   # 78 行 vDSP.FFT 7 频段 (+2.2dB/band 倾斜) 与 400ms 死麦检测
 │   │   ├── Session/
-│   │   │   ├── PermissionsStateMachine.swift  # M1 麦克风与辅助功能权限零盲弹引导与后台对账状态机
+│   │   │   ├── PermissionsStateMachine.swift  # M1 五维权限/能力精细化建模、零盲弹引导与后台对账状态机
 │   │   │   ├── DemoMockEngine.swift           # M1 纯本地演示流式字幕节拍器与固定短语输出引擎
-│   │   │   ├── ShortcutSessionController.swift# Hold / Toggle / 双击锁定 / Command / Esc 状态机
-│   │   │   ├── SelectedTextExtractor.swift    # M4 双通道选区提取决策 (AXSelectedText + 瞬态 ⌘C 回退)
-│   │   │   ├── TextInsertionEngine.swift      # AX 直写 UTF-16 回读校验 + 剪贴板回退状态机
-│   │   │   ├── NotchGeometryResolver.swift    # 刘海双翼与无刘海胶囊目标 Frame 纯函数解算
-│   │   │   └── DictationSessionCoordinator.swift # 串联全生命周期的主协调器与 ViewModel 状态源
-│   │   ├── Storage/
-│   │   │   ├── QuillPaths.swift               # --config-dir / QUILL_CONFIG_DIR 沙箱路径解析
-│   │   │   ├── AtomicJSONStore.swift          # flock + 写临时文件原子重命名 + 损坏自愈备份
-│   │   │   └── VocabularyAndHistoryStore.swift# 万词热词表、替换词典与环形历史管理
+│   │   │   ├── ShortcutSessionController.swift# Hold / Toggle / 双击锁定 / 指令组合键升级 / Esc 状态机
+│   │   │   ├── SelectedTextExtractor.swift    # M4 零猜测四态选区模型 (none / verifiedEditable / readOnly / unsupported)
+│   │   │   ├── TextInsertionEngine.swift      # 前置安全门 + 焦点失配零写入保护 + AX 回读 + 串行剪贴板事务决策
+│   │   │   ├── NotchGeometryResolver.swift    # screens[0] 原点坐标翻转 + 刘海双翼与外接屏胶囊 Frame 解算
+│   │   │   └── DictationSessionCoordinator.swift # 按里程碑注入 Composition Root 的主协调器与 ViewModel 状态源
 │   │   └── CLI/
-│   │       ├── CLICommandParser.swift         # 命令行参数解析与路由 (纳入 L1 单测)
-│   │       ├── CLIRunner.swift                # doctor / probe / transcribe / polish / config 执行器
-│   │       └── EmbeddedSkillManual.swift      # quill --skill 静态嵌入文档 (覆盖率显式排除)
-│   ├── QuillApp/                      # macOS 原生薄壳 (executable: QuillApp, 覆盖率显式排除)
+│   │       ├── CLICommandSpec.swift           # 单一命令规格源 (驱动 parser、--skill、help 与退出码 0-5)
+│   │       ├── CLIRunner.swift                # demo / doctor / config / probe / transcribe / polish 执行器
+│   │       └── EmbeddedSkillManual.swift      # quill --skill 编译期文本渲染模板 (薄静态文本例外)
+│   ├── QuillPlatform/                 # GUI 与 CLI 共享无头平台适配器库 (无 AppKit, 纳入覆盖率分母!)
+│   │   ├── QuillPaths.swift                   # --config-dir / QUILL_CONFIG_DIR 与 QUILL_TEST_MODE 沙箱守卫
+│   │   ├── FileLockAndAtomicStore.swift       # quill.lock 排他锁包裹完整 Read-Modify-Write 与无痕备份清理
+│   │   ├── EphemeralNetworkAdapter.swift      # URLSessionConfiguration.ephemeral 禁缓存/禁重定向 HTTP + WS
+│   │   ├── LarkyCredentialStore.swift         # 按 gatewayOrigin 绑定 Keychain + .env 解析 + 测试态硬隔离
+│   │   └── WAVFileReader.swift                # 标准 RIFF chunk 解析器 (兼容 FLLR 填充块的离线 WAV 读取)
+│   ├── QuillApp/                      # macOS GUI 薄宿主壳 (executable: QuillApp, 仅链接 AppKit/SwiftUI/硬件)
 │   │   ├── QuillAppMain.swift                 # 15 行手写 NSApplication (.accessory) 入口
 │   │   ├── AppDelegate.swift                  # 菜单栏 NSStatusItem 与按需窗口生命周期托管
 │   │   ├── Adapters/
-│   │   │   ├── PermissionsAdapter.swift       # M1 AVCaptureDevice + AXIsProcessTrusted 系统权限桥接
-│   │   │   ├── AVAudioCaptureAdapter.swift    # 即用即毁 AVAudioEngine + 系统外放静音保护
-│   │   │   ├── CGEventTapAdapter.swift        # 按需 HID/Session EventTap + 超时自愈
-│   │   │   ├── AXPasteboardAdapter.swift      # AX 选区读取/直写 + 瞬态 ⌘C/⌘V + SecureInput 探测
-│   │   │   ├── URLSessionNetworkAdapter.swift # 禁重定向 HTTP + WebSocketTask 生产实现
-│   │   │   └── KeychainSecretStore.swift      # 限定 com.nocoo.quill 的 SecItem 封装
+│   │   │   ├── PermissionsAdapter.swift       # AVCaptureDevice + AXIsProcessTrusted + EventAccess 桥接
+│   │   │   ├── AVAudioCaptureAdapter.swift    # 实时 Tap -> 无锁 SPSC 环 + 串行控制面即用即毁引擎
+│   │   │   ├── CGEventTapAdapter.swift        # 自产事件魔数过滤 (0x5155494C4C) + HID/Session 降级与自愈
+│   │   │   └── AXPasteboardAdapter.swift      # SecurityGate + 焦点重验 + AX 读写 + 成对释放 4 步 HID ⌘V
 │   │   ├── Island/
-│   │   │   ├── NotchIslandPanel.swift         # .nonactivatingPanel 全屏穿透宿主
-│   │   │   ├── NotchIslandController.swift    # 五态弹簧驱动与收起 contentView=nil 彻底销毁
-│   │   │   ├── NotchIslandShape.swift         # 顶部外翻凹圆弧耳 + 底部连续超椭圆矢量轮廓
-│   │   │   └── NotchIslandView.swift          # 120Hz Canvas 流体声波、流式草稿托盘与极光边
-│   │   └── Settings/
-│   │       ├── SettingsWindowController.swift # 按需创建、关闭即置 nil 释放视图树
-│   │       └── SettingsRootView.swift         # 四页签偏好设置 SwiftUI 声明式视图
-│   └── QuillCLI/                      # 伴生 CLI 极薄入口 (executable: quill)
-│       └── main.swift                         # 仅调用 QuillCore.CLIRunner 并以 exitCode 退出
-│   └── QuillApp/Resources/
-│       ├── Info.plist                         # CFBundleExecutable=QuillApp, LSUIElement=true
-│       └── QuillApp.entitlements              # app-sandbox=false, audio-input=true (Hardened Runtime)
+│   │   │   ├── NotchIslandPanel.swift         # 520×168 固定画布 + constrainFrameRect 覆写 + PassThroughHostingView
+│   │   │   ├── NotchIslandController.swift    # 屏幕/Space 变更重定位 + 非对称动力学 + mountGeneration 销毁守卫
+│   │   │   ├── NotchIslandShape.swift         # 自相交钳位 addQuadCurve 凹耳 + 渐显接触阴影轮廓
+│   │   │   └── NotchIslandView.swift          # 7 柱 vDSP 频谱、55ms 错峰草稿托盘与 BeamClock 极光边
+│   │   ├── Settings/
+│   │   │   ├── SettingsWindowController.swift # 按需创建、关闭即置 nil 释放视图树
+│   │   │   └── SettingsRootView.swift         # 四页签偏好设置 SwiftUI 声明式视图
+│   │   └── Resources/
+│   │       ├── Info.plist                     # 必含非空 NSMicrophoneUsageDescription, CFBundleExecutable=QuillApp
+│   │       └── QuillApp.entitlements          # app-sandbox=false, com.apple.security.device.audio-input=true
+│   └── QuillCLI/                      # 伴生 CLI 极薄入口 (executable: quill, 依赖 QuillCore + QuillPlatform)
+│       └── main.swift                         # 仅调用 CLIRunner 并以 exitCode (0-5) 退出 (零 AppKit 链接)
 ├── Tests/
-│   ├── QuillCoreTests/                # L1 单元测试 (全内存 Mock, 零网络/零音频硬件/零 TCC)
-│   ├── QuillIntegrationTests/         # L3 集成测试 (真实本地回环 HTTP+WS Mock Larky 桩 + 文件锁)
-│   └── QuillE2ETests/                 # L4 端到端测试 (黑盒驱动 B1 编译出的 quill 二进制)
+│   ├── QuillCoreTests/                # L1 单元测试 (覆盖 QuillCore + QuillPlatform 纯逻辑 + ObjC 异常桥)
+│   └── QuillIntegrationTests/         # L3 集成测试 (真实回环 HTTP+WS Mock Larky 桩 + Ephemeral 网络 + flock 并发)
 └── scripts/
     ├── setup-hooks.sh                 # 配置 core.hooksPath=.githooks
     ├── pre-commit.sh                  # G1 暂存扫描 + Git index 快照内 S1/S2/S3/L1(90/85)
     ├── pre-push.sh                    # 目标 OID 快照内 G1 + B1 + L3 + L4 + P1
-    ├── check-coverage.sh              # 解析 llvm-cov JSON 强校验 lines>=90%, functions>=90%, regions>=85%
+    ├── test-e2e.sh                    # L4 独立黑盒脚本：仅消费 B1 归档解压的 quill 二进制 (零 SwiftPM 重编)
+    ├── check-coverage.sh              # 汇总逐文件 covered/count 强校验 lines>=90%, functions>=90%, regions>=85%
     ├── make-icon.swift                # CoreGraphics 纯代码矢量生成 AppIcon.icns 与菜单栏模板图标
-    ├── build.sh                       # 组装 Quill.app (--prebuilt-dir 复用 B1, -Osize, 内外双层签名)
+    ├── build.sh                       # 组装 Quill.app (--prebuilt-dir 复用 B1, Plist 强校验, 三档签名)
     └── package-dmg.sh                 # 打包发布 DMG 与 SHA256 校验和
 ```
 
@@ -108,17 +108,16 @@ quill/
 
 `QuillCore` 严禁直接触碰麦克风硬件、系统全局剪贴板、系统 Keychain、真实外网或 `Thread.sleep`。所有外部边界均通过 `Sendable` 协议注入：
 
-| 协议名称 | 生产适配器（`QuillApp` / 系统层） | 测试替身（`QuillCoreTests` / `QuillIntegrationTests`） |
+| 协议名称 | 生产适配器归属 | 测试替身（`QuillCoreTests` / `QuillIntegrationTests`） |
 | --- | --- | --- |
-| `AudioCaptureProviding` | `AVAudioCaptureAdapter` + `ObjCAudioExceptionBridge` | `SyntheticAudioFeeder`：按帧喂入 48kHz/16kHz 正弦波、静音帧，模拟录音中途设备采样率跳变与启动抛错 |
-| `SystemAudioDucking` | `CoreAudioOutputMuter` | `SpyAudioDucker`：断言按下静音、松键/取消/异常全路径 100% 恢复原音量 |
-| `RealtimeWebSocketClient` | `URLSessionWebSocketAdapter` | `ScriptedRealtimeSocket`（L1 内存帧序列注入） / 本地回环真实 WS Server（L3） |
-| `HTTPTransport` | `NoRedirectURLSessionTransport` | `MockHTTPTransport`（模拟 2.5 JSON、400 参数错误、403 `route_forbidden`、HTTP 200 内嵌 error、302 拒跳与超时） / 本地回环 HTTP Server（L3） |
-| `PermissionsProviding` | `PermissionsAdapter` | `MockPermissionsProvider`：模拟未授权 -> 用户点击引导 -> 后台对账自动切换为已授权并挂载热键 |
-| `TextInsertionBackend` | `AXPasteboardAdapter` | `FakeInsertionBackend`：模拟原生控件 AX 选区直读/回读直写、Electron 无 AX 选区触发瞬态 `⌘C` 探测并恢复剪贴板、`SecureInput` 密码框拦截及 `500ms` 内用户穿插 `⌘C` |
-| `ScreenGeometryProviding` | `NSScreenGeometryAdapter` | 注入 14"/16" 刘海屏（含 `auxiliaryTopLeft/Right`）与 27" 4K 外接无刘海屏双屏切换 Fixture |
-| `SecretStoring` | `KeychainSecretStore` (`com.nocoo.quill`) | `InMemorySecretStore`（零 Keychain 弹窗） |
-| `ClockProviding` | `ContinuousClock` | `ManualTestClock`：零等待瞬时推进 `280ms` 双击窗口、`350ms` EOS Drain、`500ms` 剪贴板恢复与 `1.5s` LLM 超时 |
+| `AudioCaptureProviding` | `QuillApp` (`AVAudioCaptureAdapter` + SPSC 环 + `ObjCAudioExceptionBridge`) | `SyntheticAudioFeeder`：喂入 48kHz/16kHz 正弦波、400ms 零帧死麦、0Hz 过渡超时及录制中途采样率切换世代帧 |
+| `RealtimeWebSocketClient` | `QuillPlatform` (`EphemeralNetworkAdapter`) | `ScriptedRealtimeSocket`（L1 模拟握手前松键、反序完成、空 item） / 本地回环真实 WS Server（L3） |
+| `HTTPTransport` | `QuillPlatform` (`EphemeralNetworkAdapter`) | `MockHTTPTransport`（模拟 2.5 JSON、400、403 `ip_not_allowed`、HTTP 200 内嵌 error、302 拒跳） / 回环 HTTP Server（L3） |
+| `PermissionsProviding` | `QuillApp` (`PermissionsAdapter`) | `MockPermissionsProvider`：独立模拟麦克风、AX 信任、PostEvent 权限及 HID->Session Tap 降级状态翻转 |
+| `TextInsertionBackend` | `QuillApp` (`AXPasteboardAdapter`) | `FakeInsertionBackend`：模拟前置 `SecurityGate` 阻断、等待期间切窗/切焦点 `targetMismatch` 零写入、只读网页选区、连续两次 500ms 粘贴所有权交接 |
+| `ScreenGeometryProviding` | `QuillApp` (`NSScreenGeometryAdapter`) | 注入主副屏不同缩放比、负坐标副屏（按 `screens[0]` Y 轴翻转）、录音中拔出外接屏 Fixture |
+| `SecretStoring` | `QuillPlatform` (`LarkyCredentialStore`, 按 `origin` 绑定) | `InMemorySecretStore`（`QUILL_TEST_MODE=1` 下哨兵验证零真实 Keychain 与零 `quill.env` 访问） |
+| `ClockProviding` | `ContinuousClock` | `ManualTestClock`：零等待瞬时推进 `280ms` 双击窗口、`450ms` EOS Drain、`500ms` 剪贴板恢复与生产默认 **`5,000ms`**（`4,999ms`/`5,000ms` 边界）LLM 超时 |
 
 ---
 
@@ -129,50 +128,44 @@ quill/
 ### 3.1 工作流拓扑（`pipeline.yml` + `quality-slots.yml`）
 
 - **`.github/workflows/pipeline.yml`**：唯一入口（`name: Pipeline`），监听 `push (main)`、`pull_request`、`workflow_dispatch`，配置 PR 并发自取消（`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`），仅包含 `quality` 作业调用 `./.github/workflows/quality-slots.yml`（纯本地 macOS 工具无自动线上 CD 部署）。
-- **`.github/workflows/quality-slots.yml`**：按 `S1` → `Z1` 单调递增顺序声明全部 12 个槽位；所有 `macos-26` 编译作业先执行 Git 提交 `mtime` 还原脚本再挂载 `actions/cache@v6.1.0` 缓存 `.build`，确保 SwiftPM 增量编译真正命中。
+- **`.github/workflows/quality-slots.yml`**：按 `S1` → `Z1` 单调递增顺序声明全部 12 个槽位；**所有外部 `uses:`（含 `actions/checkout`、`actions/cache`、`actions/upload-artifact`、`actions/download-artifact` 与 `nocoo/base-ci` 动作）一律钉死 40 位完整 hex commit SHA**（严禁写 `@v6.1.0` 等可变 tag，确保 `S3: Workflow` 严格通过）；所有 `macos-26` 编译作业先执行 Git 提交 `mtime` 还原脚本再恢复 `.build` 缓存。
 
 ### 3.2 12 槽位职责、命令与去重边界表
 
 | 槽位 | 作业 ID 与显示名 | Runner | 执行命令与严格约束 | 本地 Hook 阶段 |
 | --- | --- | --- | --- | --- |
-| **S1** | `s1-typecheck`<br>`S1: Types` | `macos-26` | `swift build -Xswiftc -warnings-as-errors`（开启 Swift 6 严格并发零警告类型检查） | `pre-commit` |
+| **S1** | `s1-typecheck`<br>`S1: Types` | `macos-26` | `swift build --build-tests -Xswiftc -warnings-as-errors`（覆盖全部生产与测试 Target 的 Swift 6 严格并发零警告编译诊断，不产出发布归档） | `pre-commit` |
 | **S2** | `s2-lint`<br>`S2: Lint` | `macos-26` | 缓存并 SHA256 校验官方 `SwiftLint 0.65.1`，执行 `swiftlint lint --strict`（0 error、0 warning） | `pre-commit` |
 | **S3** | `s3-workflow-lint`<br>`S3: Workflow` | `ubuntu-latest` | `nocoo/base-ci/.github/actions/lint-workflows@88a1b548af2b2243e4e5a6b0e9f083868a2f746f`（`actionlint` + 外部 Action 强制 40 位 SHA 校验） | `pre-commit` |
 | **G1** | `g1-secret-scan`<br>`G1: Secrets` | `ubuntu-latest` | `fetch-depth: 1` + `nocoo/base-ci/.github/actions/scan-secrets@88a1b548af2b2243e4e5a6b0e9f083868a2f746f`（`gitleaks --redact`） | `pre-commit` (staged)<br>`pre-push` (tree) |
-| **G2** | `g2-dependency-vulnerabilities`<br>`G2: Dependencies` | `ubuntu-latest` | `if: ${{ vars.ENABLE_G2 == 'true' }}` → `skipped`（零第三方依赖，登记入 Z1 `skipped-jobs`） | `N/A` |
-| **B1** | `b1-build`<br>`S1` 后并行<br>`B1: Build` | `macos-26` | `swift build -c release -Xswiftc -Osize -Xlinker -dead_strip`，提取 `QuillApp` 与 `quill` 至 `b1-bins/`，`strip -x` 裁剪符号并校验二进制体积 `< 2.5 MB`，上传 `b1-release-bins` Artifact | `pre-push` |
-| **L1** | `l1-unit-tests`<br>`L1: Unit` | `macos-26` | `swift test --enable-code-coverage --filter QuillCoreTests` + `bash scripts/check-coverage.sh`（**严禁保留任何 hook 自检探针作业**） | `pre-commit` |
-| **L2** | `l2-runtime`<br>`L2: Runtime` | `ubuntu-latest` | `if: ${{ vars.ENABLE_L2 == 'true' }}` → `skipped`（非 Cloudflare Worker 项目，登记入 Z1 `skipped-jobs`） | `N/A` |
-| **L3** | `l3-integration`<br>`L3: Integration` | `macos-26` | `swift test --filter QuillIntegrationTests`：启动真实本地 `127.0.0.1` 随机端口 Mock Larky 服务器（含真实 HTTP Multipart 解析、WebSocket 双向流、302 拦截、`/models` 纠错与临时目录 `flock` 并发读写） | `pre-push` |
-| **L4** | `l4-e2e`<br>`L4: E2E` | `macos-26` | `needs: [b1-build]`，`download-artifact` 获取 `b1-bins/quill`（**禁止重编**），运行 `QUILL_BIN="${PWD}/b1-bins/quill" swift test --filter QuillE2ETests`：驱动真实 CLI 二进制跑通 `--skill`、`config`、`vocab`、`probe` 与合成 WAV `transcribe` 完整用户旅程及退出码 `0–4` | `pre-push` |
-| **P1** | `p1-package-check`<br>`P1: Package` | `macos-26` | `needs: [b1-build]`，`download-artifact` 获取 `b1-bins`，运行 `bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign`（**禁止重编**），校验 `Quill.app` 目录结构、`Info.plist` 字段、`.icns` 生成、总包体积 `< 4.0 MB` 及 `Quill.app/Contents/MacOS/quill --version` 启动冒烟 | `pre-push` |
-| **Z1** | `z1-gate`<br>`Z1: Gate` | `ubuntu-latest` | `if: always()`，**零 `actions/checkout`**，调用 `nocoo/base-ci/.github/actions/z1-gate@88a1b548af2b2243e4e5a6b0e9f083868a2f746f` 核验全部 10 个必需槽位 `success` + 同一 `tested-sha`，以及 `G2`/`L2` 预期 `skipped` | 退出码汇总 |
+| **G2** | `g2-dependency-vulnerabilities`<br>`G2: Dependencies` | `ubuntu-latest` | 固定 `if: false`（零第三方依赖无锁文件，显式登记入 Z1 `skipped-jobs`；若未来引入任何锁文件须同步移除跳过并接入 `scan-dependencies`） | `N/A` |
+| **B1** | `b1-build`<br>`B1: Build` | `macos-26` | 唯一生产发布构建源：`swift build -c release -Xswiftc -Osize -Xlinker -dead_strip`，`strip -x` 裁剪 `QuillApp` 与 `quill`，校验 `QuillApp < 2,500,000 B`，**打包为保留 Unix `+x` 权限位的 `b1-release-bins.tar` 与 `SHA256SUMS`** 并上传 `b1-release-bins` Artifact | `pre-push` |
+| **L1** | `l1-unit-tests`<br>`L1: Unit` | `macos-26` | `QUILL_TEST_MODE=1 swift test --enable-code-coverage --filter QuillCoreTests` + `bash scripts/check-coverage.sh`（严禁保留任何 hook 自检探针作业） | `pre-commit` |
+| **L2** | `l2-runtime`<br>`L2: Runtime` | `ubuntu-latest` | 固定 `if: false` → `skipped`（非 Cloudflare Worker 项目，显式登记入 Z1 `skipped-jobs`） | `N/A` |
+| **L3** | `l3-integration`<br>`L3: Integration` | `macos-26` | `QUILL_TEST_MODE=1 swift test --filter QuillIntegrationTests`：测试 `QuillPlatform` 真实 `flock` 并发读写、Ephemeral 无落盘缓存及按里程碑演进的本地 `127.0.0.1` 随机端口 Mock Larky/Magpie 契约 | `pre-push` |
+| **L4** | `l4-e2e`<br>`L4: E2E` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包 `b1-release-bins.tar` 并核验 `SHA256SUMS`，**直接运行独立黑盒脚本 `QUILL_TEST_MODE=1 bash scripts/test-e2e.sh "${PWD}/b1-bins/quill"`（绝不调用 `swift test` 或 `swift build`，确保 100% 零重编且仅消费 B1 真实二进制）**，覆盖当前里程碑已交付 CLI 旅程与退出码 `0–5` | `pre-push` |
+| **P1** | `p1-package-check`<br>`P1: Package` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包并校验同一份 `b1-release-bins.tar`，运行 `bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign`，对组装后的 `Quill.app/Contents/Info.plist` 执行 `plutil -lint` 与 `PlistBuddy` 强断言（**必含非空 `NSMicrophoneUsageDescription`、`CFBundleIdentifier == com.nocoo.quill`、`CFBundleExecutable == QuillApp`、`LSMinimumSystemVersion == 14.0`**）、校验整包 `< 4,000,000 B` 及 `Quill.app/Contents/MacOS/quill --version` 冒烟 | `pre-push` |
+| **Z1** | `z1-gate`<br>`Z1: Gate` | `ubuntu-latest` | `if: always()`，`needs` 上游全部 **11** 个槽位，**零 `actions/checkout`**，调用 `nocoo/base-ci/.github/actions/z1-gate@88a1b548af2b2243e4e5a6b0e9f083868a2f746f` 核验 **9 个必需槽位**（`S1`/`S2`/`S3`/`G1`/`B1`/`L1`/`L3`/`L4`/`P1`）全部 `success` 且 `tested-sha == github.sha`，以及 **2 个跳过槽位**（`G2`/`L2`）预期 `skipped`（`9 + 2 + Z1 = 12` 槽位） | 退出码汇总 |
 
-### 3.3 `L1` 覆盖率门禁与反膨胀红线（`scripts/check-coverage.sh`）
+### 3.3 `L1` 覆盖率分母锁死与反膨胀红线（`scripts/check-coverage.sh`）
 
-针对 Swift `llvm-cov` JSON 报告（`swift test --show-codecov-path`），按 `system1-quality` **`90 / 85` 务实门槛**同时强制校验三项指标：
+针对 Swift `llvm-cov` JSON 报告（`swift test --show-codecov-path`），按逐文件 `covered / count` 求和（绝不取文件百分比算术平均；报告缺失、分母为 0 或测试数为 0 立即失败），强制校验：
 - **行覆盖率（`lines`）`>= 90%`**
 - **函数覆盖率（`functions`）`>= 90%`**
-- **区域/分支覆盖率（`regions`）`>= 85%`**
+- **区域覆盖率（`regions`）`>= 85%`**（注：Swift 前端在 LLVM 中不导出 C 风格 `branches` 计数，此处如实将 `llvm-cov` `regions` 作为控制流分支代理指标；同时 **`ObjCAudioExceptionBridge` 纳入覆盖率分母**，通过 `L1` 显式注入抛出 `NSException` 的单测覆盖 `@try/@catch` 双路径！）
 
-**显式排除清单（每项均写入脚本注释与 `AGENTS.md`）**：
-1. `/Sources/QuillApp/`：薄 AppKit/SwiftUI 视图宿主与系统硬件胶水（由 `B1`/`P1` 编译打包及本机交互验收覆盖）；
-2. `/Sources/QuillCLI/main.swift`：仅数行的进程入口（由 `L4: E2E` 子进程真实调用覆盖）；
-3. `/Sources/QuillCore/CLI/EmbeddedSkillManual.swift`：纯静态编译期文档字符串常量；
-4. `/Tests/` 与 `/.build/`：测试代码与构建产物。
+**逐文件锁死显式排除清单（禁止整目录藏匿业务逻辑）**：
+- `QuillCore` 与 **`QuillPlatform` 全部纳入覆盖率分母**（任何网络重定向判定、凭证隔离、锁内无痕清理都必须在分母内受测，禁止挪入 `QuillApp` 逃避覆盖率）；
+- 仅允许排除：`Sources/QuillApp/**`（纯 AppKit/SwiftUI 窗口宿主与硬件薄桥接，且其中的状态决策必须委托给 `QuillCore`）、`Sources/QuillCLI/main.swift`（`<= 15` 行入口，由 `L4` 覆盖）、`Sources/QuillCore/CLI/EmbeddedSkillManual.swift`（纯静态手册文本）、`Tests/**` 与 `.build/**`。
 
-**反膨胀红线**：严禁排除任何 `QuillCore` 业务文件凑数；严禁编写 `*-branches.swift` / `*CoverageTests.swift` 等无业务语义的刷数补丁测试。
+### 3.4 无 Xcode `.app` 组装与三档明确签名 Profile（`scripts/build.sh`）
 
-### 3.4 无 Xcode `.app` 组装与三档签名规范（`scripts/build.sh`）
-
-1. **矢量图标自动构建**：`swift scripts/make-icon.swift` 使用 `CoreGraphics` 现场绘制高精度 `AppIcon.iconset` 并由系统 `iconutil -c icns` 生成 `AppIcon.icns`，零外部设计软件或 Xcode Asset Catalog（`actool`）依赖。
-2. **内外双层有序签名**：
-   - 先单独签内嵌 CLI：`codesign --force --options runtime --identifier "com.nocoo.quill.cli" --sign "$ID" Quill.app/Contents/MacOS/quill`；
-   - 再带 Entitlements 签外层应用包：`codesign --force --options runtime --identifier "com.nocoo.quill" --entitlements QuillApp.entitlements --sign "$ID" Quill.app`；
-   - 最后执行 `codesign --verify --deep --strict Quill.app`。
-3. **保护本地 TCC 权限的开发签名策略**：
-   - 本地日常构建自动通过 `security find-identity -v -p codesigning` 按名称匹配本机 `Apple Development` 证书进行稳定签名（严禁硬编码证书 SHA，且在常规本地构建时不静默退回 `-` ad-hoc 签名，避免每次重编后 macOS 判定二进制身份变更而要求重新勾选「辅助功能」与「麦克风」权限）；
-   - CI `P1` 显式传入 `--no-sign`，绝不触碰任何证书或 Keychain。
+1. **矢量图标与主包 `Info.plist` 组装**：`swift scripts/make-icon.swift` + `iconutil -c icns` 生成 `AppIcon.icns`；将 `Sources/QuillApp/Resources/Info.plist` 拷入 `Quill.app/Contents/Info.plist`（非 SwiftPM 子 `.bundle`），注入 `QuillVersion` 版本号并强制校验非空 `NSMicrophoneUsageDescription`（缺失该键会导致 GUI 首次调用 `requestAccess(for: .audio)` 被 macOS TCC 直接终止进程）。
+2. **内外双层有序签名**：先签内层 `Contents/MacOS/quill`（`com.nocoo.quill.cli`），再带 `QuillApp.entitlements` 签外层 `Quill.app`（`com.nocoo.quill`），最后执行 `codesign --verify --deep --strict` 与 `codesign -dv --entitlements -` 核验。
+3. **三档严格区分的签名 Profile**：
+   - **Profile A · 本机日常开发（保护 TCC 权限稳定）**：显式锁定 Team ID（`93WWLTN9XU`）与 `Apple Development` 身份及固定安装路径（如 `~/Applications/Quill.app`），若匹配到多个歧义身份且未通过 `QUILL_SIGN_IDENTITY` 指定则报错退出（绝不随机取第一个或静默退回 `-` ad-hoc）；
+   - **Profile B · CI 门禁构建（`--no-sign`）**：CI `P1` 显式传 `--no-sign`，零私钥/零 Keychain 接触，仅验证包结构、plist 契约、体积与 CLI 二进制冒烟（不将 `--no-sign` 包冒充为 GUI TCC 或公证发行证据）；
+   - **Profile C · 对外公开发行（`Developer ID Application` + 公证）**：仅在哥明确授权发版时使用 `Developer ID Application` + `--timestamp` 签名 → 打包 DMG/ZIP → `xcrun notarytool submit --wait` → `xcrun stapler staple` → `spctl --assess --type execute` 验签。
 
 ---
 
@@ -196,19 +189,15 @@ quill/
 > **产品目标**：不含任何真实 Larky / LLM 网络调用，使用纯本地演示数据，但**完整跑通启动 `Quill.app`、系统权限引导、全局快捷键触发、120Hz 灵动岛顶级动效展示、松键将固定演示话语无感插入当前任意应用光标**的全流程，并在首期一次性卡死资源占用、二进制体积与 `base-ci` 12 槽位门禁。
 
 - **TDD 先行测试（Red → Green）**：
-  1. `QuillPathsTests` & `AtomicJSONStoreTests`：沙箱路径隔离、`flock` 原子写盘与损坏 JSON 自愈；
-  2. `PermissionsStateMachineTests`：首次启动零盲弹引导、麦克风/辅助功能授权状态翻转后无需重启自动激活热键；
-  3. `ShortcutSessionControllerTests`：Hold 按住说、`300ms` 短按双击锁定免提、单修饰键防组合键误触、`Esc` 随时取消全真值表；
-  4. `NotchGeometryResolverTests` & `AcousticEnvelopeMeterTests`：刘海屏双翼 vs 无刘海外接屏胶囊像素坐标解算、非对称起释音包络平滑；
-  5. `DemoMockEngineTests` & `TextInsertionEngineTests`：按节拍模拟流式 `delta`/`intermediate` 字幕演进；原生 AX UTF-16 直写回读四分类、瞬态剪贴板 `changeCount + sessionID` 恢复守卫与 `SecureInput` 密码框拦截。
-- **工程与界面实现**：
-  - 落地 `Package.swift`、`AGENTS.md`、`.swiftlint.yml`、`.gitleaks.toml`、`.githooks/*`、`.github/workflows/{pipeline,quality-slots}.yml` 与 `scripts/{build,check-coverage,make-icon,pre-commit,pre-push}.sh`（含本机 `Apple Development` 稳定签名防 TCC 重置）；
-  - 实现 `NotchIslandPanel`（`.nonactivatingPanel` 全屏穿透）、`NotchIslandShape`（顶部外翻凹圆弧耳连续曲率）、`NotchIslandView`（120Hz GPU `Canvas` 真实麦克风声波 + 流式演示托盘 + 极光收敛边）及收起 `contentView = nil` 彻底销毁；
-  - 实现 `AVAudioCaptureAdapter`（即用即毁防 AirPods 锁死 HFP）、`CGEventTapAdapter`、`AXPasteboardAdapter`（4 步私有源 `NX_DEVICELCMDKEYMASK` HID `⌘V` + `TransientType`）、菜单栏 `NSStatusItem` 与轻量权限/快捷键设置窗。
-- **M1 验收标准（Exit Criteria）**：
-  1. **权限与注入真机闭环**：首次启动优雅引导授予麦克风与辅助功能权限；在 Zed、VS Code、备忘录、浏览器、终端按下快捷键 `< 16ms` 展开灵动岛，声波随真实说话音量丝滑跳动并滚动演示文字，松键后固定话语精准插入当前光标，原剪贴板无损恢复、Raycast/Maccy 历史零污染；
-  2. **极致体积与资源红线达标**：`QuillApp` Release 二进制 **`< 2.5 MB`**、`Quill.app` 整包 **`< 4.0 MB`**、空闲常驻物理内存 `phys_footprint` **`< 25 MB`**、静置空闲 CPU **`0.0%`**；
-  3. **质量体系全绿**：`S1`–`Z1` 12 槽位贯通，`QuillCore` `L1` 覆盖率 `lines >= 90% / functions >= 90% / regions >= 85%`。
+  1. `ObjCAudioExceptionBridgeTests` & `AudioRingBufferTests`：实测捕获故意抛出的 ObjC `NSException`；验证无锁 SPSC 环满环丢帧不阻塞、跨世代迟到帧过滤；
+  2. `QuillPathsTests` & `FileLockAndAtomicStoreTests`：`QUILL_TEST_MODE=1` 沙箱隔离、`quill.lock` 并发写不丢数据、损坏 JSON 自愈；
+  3. `PermissionsStateMachineTests` & `ShortcutSessionControllerTests`：五维能力建模（含 HID->Session Tap 降级、拒绝权限仍可菜单手动触发）、Hold/双击免提/单修饰键防组合冲突/`Esc` 全真值表；
+  4. `NotchGeometryResolverTests` & `SpeechSpectrumAnalyzerTests`：`screens[0]` 原点坐标翻转、7 频段 `vDSP` 频谱倾斜与 `400ms` 死麦零信号检测；
+  5. `DemoMockEngineTests` & `TextInsertionEngineTests`：前置 `SecurityGate` 阻断零读取、**等待期间切窗/切控件 `targetMismatch` 零写入断言**、两次 500ms 内连续粘贴所有权交接。
+- **里程碑能力隔离与 CI 范围（绝不透支 M2/M3 命令）**：
+  - M1 Composition Root **不挂载任何云端网络 Transport**（使用 `RejectingNetworkTransportSpy` 断言 M1 全流程网络请求次数严格为 `0`）；
+  - M1 `L3` 验证本地存储锁与无痕清理；M1 `L4`（`scripts/test-e2e.sh`）针对 `B1` `quill` 二进制验证 `--version`、`--skill`、`demo --json`、`config` 与 `doctor --strict`（含退出码 `0`、`1`、`4`、`5`）；
+  - M1 真机放行：在已签名的 `Quill.app`（非 CLI 冒烟）上验证首次麦克风（`NSMicrophoneUsageDescription` 生效不崩）与辅助功能授权引导、切焦零误写、520×168 静态画布 120Hz 展开与单调吸入无抖动，实测稳态 `phys_footprint < 25 MB`、60s 空闲 CPU `< 0.1%`、`QuillApp < 2.5 MB`。
 
 ---
 
@@ -226,9 +215,9 @@ quill/
   - 实现 `URLSessionNetworkAdapter` WebSocket 通道，接入 `DictationSessionCoordinator` 驱动灵动岛实时草稿托盘（已确认 `deltas` 亮白 + 假设尾部 `intermediate` 半透明）；
   - 设置页上线「Larky 网关配置」与「测试连接」按钮（展示实时握手延迟与双栈 IPv6 白名单诊断提示），同步上线 `quill probe` 与 `quill doctor` CLI。
 - **M2 验收标准（Exit Criteria）**：
-  1. 按下快捷键即开口说中英混杂语句，灵动岛实时流式跳字顺滑、首尾字零截断；
-  2. 松开快捷键后 **P50 `< 220 ms`** 完成排空并准确插入当前光标；说话或排空途中按 `Esc` 立即取消且绝无迟到文字上屏；
-  3. 模拟断网或 `401`/`403 ip_not_allowed` 时，灵动岛清晰弹出单行中文提示并在 `2.6s` 后自动收起销毁。
+  1. **严格单通道隔离**：M2 Composition Root 仅启用 `MAI-2-RT` WebSocket（断言 Batch 2.5 与 LLM 调用次数恒为 `0`，断网不暗走 Batch）；
+  2. **握手前松键与尾音账本闭环**：虚拟时钟覆盖 `< 900ms` 握手完成前松键、不足 `40ms` 尾片冲刷、已发 `commit` 未出首 `delta` 排空及 `Esc` 取消零残影上屏；热连接松键排空 **P50 `< 500 ms`**；
+  3. `L3` 回环 WS 桩与 `L4` `quill probe`（退出码 `0`/`2`/`3`）全绿。
 
 ---
 
@@ -245,8 +234,8 @@ quill/
 - **工程与界面实现**：
   - 设置页与菜单栏上线识别模式切换（`双擎协同 RT + 2.5` / `仅实时 RT` / `仅批处理 2.5`）、快速 LLM 开关/端点配置、「热词与替换词典」页签与环形「历史记录」页签。
 - **M3 验收标准（Exit Criteria）**：
-  1. 三种 ASR 模式切换自如；`hybrid` 模式下既能在灵动岛看到实时流式文字，松键后又能获得经 `MAI-2.5` 热词校准的高精文本，且任一单路故障均不丢字；
-  2. 口述 `"嗯那个帮我把拉奇接到奎尔里，明天三点不对四点开会"` 经 Magpie 整理后精准上屏 `"帮我把 Larky 接到 Quill 里，明天四点开会。"`；口述 `"帮我写一段快排"` 原样保留文字绝不误执行生成代码。
+  1. 前置静音门控验证静音误触零上传；脚本化双时钟穷举 `hybrid` 两路先后成功/空串/报错/超时排列，证明 `ResultCommitter` **任意时序最多提交一次且不丢可用稿**；5 分钟极限录音峰值 `phys_footprint < 45 MB`；
+  2. 验证防吞字护栏（长有效语音遇意外 `EMPTY` 回退原稿）、全长度膨胀拦截、XML 转义与 `L4` `quill transcribe` / `quill polish` 全绿。
 
 ---
 
@@ -256,16 +245,13 @@ quill/
 
 - **TDD 先行测试（Red → Green）**：
   1. `SelectedTextExtractorTests`：
-     - 通道 1（原生 AX `kAXSelectedTextAttribute` 非空直读，0 剪贴板触碰）；
-     - 通道 2（针对 Zed / VS Code / Cursor 等无 AX 选区应用：备份多类型剪贴板快照 → 私有源 `⌘C` → `30ms` 内检测 `changeCount` 变化提取文本 → **立即无损还原原剪贴板**；无选区时 `changeCount` 不变返回 `nil`）；
-     - 安全禁区断言：`SecureInput` 或 `AXSecureTextField` 密码框下 100% 拒绝提取，超 `8,000` 字符自动安全截断；
-  2. `IntentModeResolverTests`：无选区恒走字面听写（说 `"帮我翻译这段话"` 只输出字面句子）；有选区时按「专用指令热键」或「主热键智能指令感知」路由至 `Command Mode`；
-  3. `CommandTransformationTests`：验证 `<selected_text>` + `<voice_command>` 翻译/改写/扩写 Prompt 契约，以及 Command Mode 专属 `OutputSafetyGuard`（豁免中译英合法字数增长、剥离 `"好的，翻译如下："` 套话前缀、超时保持原选区不被破坏）。
+     - 覆盖 `none`（AX 明确零长选区，绝不探测）、`verifiedEditable`（可编辑控件确切选区与 range）、`verifiedReadOnly`（只读网页选区只译入剪贴板不发 `⌘V`）、`unsupportedByAX`（无 AX 编辑器不盲发 `⌘C` 误复制整行，仅在专用指令键下显式消费用户已复制剪贴板并输出预览/剪贴板）；
+     - 安全禁区与超限前置拒止断言：`SecurityGate` 锁定时零读取；`7,999` / `8,000` / `8,001` 字及组合 Emoji 边界测试，断言 `> 8,000` 字（或 `> 16,000` UTF-16 / `> 32 KB`）时**零模型调用、零文档写入**（绝不截断后覆盖原文）；
+  2. `IntentModeResolverTests` & `CommandTransformationTests`：
+     - 无选区说 `"帮我翻译这段话"` 恒输出字面句子；
+     - **命令态失败零写断言**：LLM 禁用、远端未授权上下文、200 内嵌 error、网络失败、空输出、超时（`4,999ms`/`5,000ms`）或等待中焦点/选区漂移，100% 归入 `.commandAbortedNoWrite`（绝不把命令句贴回覆盖原文）。
 - **工程与界面实现**：
-  - 在 `AXPasteboardAdapter` 落地双通道选区提取器，与 `t = 0ms` 音频预缓冲并行执行（零吞首字）；
-  - 灵动岛上线选区上下文视觉反馈：捕获到选区瞬间托盘顶行亮起 `✦ 已选 N 字 · 语音指令` 香槟金微胶囊；
-  - 设置页增加「划选文本指令改写键」录制与「主快捷键检测到选中文字时的行为（智能识别指令 / 仅覆盖听写）」偏好开关，完成 `package-dmg.sh` 发布打包闭环。
+  - 落地 `SelectedTextExtractor` 与写前选区一致性二次重验；灵动岛上线 `✦ 已选 N 字 · 语音指令` / `✦ 已选 N 字 · 译后复制` 上下文胶囊；设置页补充非回环远端 LLM 上下文授权开关与 `package-dmg.sh`。
 - **M4 验收标准（Exit Criteria）**：
-  1. 在 Safari / 备忘录（原生 AX 通道）与 Zed / Cursor / VS Code / Chrome（瞬态回退通道）中划选一段中/英文，按下快捷键灵动岛立即显示 `✦ 已选 N 字`，且用户原有剪贴板内容完好无损；
-  2. 说出「帮我翻译这段话」「翻译成英文」「改写成简洁专业的邮件」，松键后结果直接精准覆盖原选区；途中按 `Esc` 取消则原选区毫发无损；
-  3. 全仓 `S1`–`Z1` 12 槽位全部通过，主程序体积 `< 2.5 MB`、空闲物理内存 `< 25 MB`、空闲 CPU `0.0%` 保持不退化。
+  1. 可编辑 AX 控件（备忘录/原生编辑器/开启 AX 的输入框）选区原地翻译替换准确，选区漂移或切换窗口收到**零写入**；只读网页（Safari）划选翻译自动进剪贴板不误触页面；无 AX 自绘编辑器零整行误删；
+  2. 全仓 `S1`–`Z1`（9 required + 2 skipped + Z1）全部通过，`< 2.5 MB` 二进制、`< 25 MB` 稳态内存与 `< 0.1%` 空闲 CPU 保持不退化。

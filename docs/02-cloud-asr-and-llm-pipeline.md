@@ -18,9 +18,9 @@
 
 Quill 启动及发起请求时按以下确定性顺序解析网关地址与密钥：
 
-1. **应用显式配置**：用户在设置页保存的网关 URL（存于 `config.json`）与 API Key（存于 macOS Keychain `com.nocoo.quill` 服务项）。
-2. **进程环境变量**：`LARKY_MAI_BASE_URL`（或 `LARKY_BASE_URL`）与 `LARKY_API_KEY`（便于 CLI 调试与集成测试注入）。
-3. **本机工作站统一凭证文件回退**：只读解析 `~/.config/larky/keys/quill.env`（兼容读取 `LARKY_MAI_BASE_URL`、`LARKY_BASE_URL`、`LARKY_API_KEY`，要求文件权限 `0600`；在单元测试隔离环境 `QUILL_TEST_MODE=1` 下自动禁用本机回退）。
+1. **应用显式配置**：用户在设置页保存的网关 URL（存于 `config.json`）与**按规范化 `gatewayOrigin` 绑定存储**的 API Key（存于 macOS Keychain `com.nocoo.quill` 服务项，`kSecAttrAccount = "larky::\(gatewayOrigin)"`，切换网关域名时绝不把旧站凭证静默发往新主机）。
+2. **进程环境变量**：`LARKY_MAI_BASE_URL`（或 `LARKY_BASE_URL`）与 `LARKY_API_KEY`（需同时匹配或未设置冲突主机；测试隔离模式 `QUILL_TEST_MODE=1` 下只认测试白名单注入，禁用宿主机环境变量、Keychain 与文件回退）。
+3. **本机工作站统一凭证文件回退**：只读解析 `~/.config/larky/keys/quill.env`（`0600` 权限，成对读取 URL 与 Key；`QUILL_TEST_MODE=1` 下硬性禁用）。
 
 #### URL 归一化与反 SSRF 硬性校验
 
@@ -39,7 +39,7 @@ Quill 启动及发起请求时按以下确定性顺序解析网关地址与密�
 - 仅允许 `https://`（或本机回环 `http://127.0.0.1`、`http://localhost`、`http://[::1]` 用于本地测试桩）；
 - 拒绝任何携带 `username`/`password`、查询串或锚点的 Base URL；
 - 拒绝 `0.0.0.0`、链路本地地址（`169.254.0.0/16`、`fe80::/10`、`::ffff:169.254.0.0/112`）及云元数据主机（`metadata.google.internal`、`fd00:ec2::254`）；
-- 所有 HTTP 请求自定义 `URLSessionTaskDelegate` **禁止自动跟随 3xx 重定向**（等效 `redirect: "manual"`），防止 API Key 随重定向泄露至第三方域名；
+- 所有 HTTP 与 WebSocket 会话强制使用 **`URLSessionConfiguration.ephemeral`**（显式置 `urlCache = nil`、`httpCookieStorage = nil`、`urlCredentialStorage = nil`、仅前台内存 `Data` 请求，严禁使用默认持久 `URLSession.shared` 或磁盘背景上传任务，从根源阻断系统网络层将音频或转录响应落入 `Cache.db`），并自定义 `URLSessionTaskDelegate` **禁止自动跟随 3xx 重定向**；
 - 鉴权仅走请求头 `api-key: <lky_...>`，**严禁**把 Key 拼入 URL Query 参数。
 - **双栈 IPv6 CIDR 白名单避坑**：macOS 访问 Cloudflare 托管的 `larky.hexly.ai` 时默认优先走运营商原生 IPv6 直连（且启用 SLAAC 隐私扩展定期轮换后 64 位接口后缀）。若 Larky 仅放行了 IPv4 会触发 `HTTP 403 {"error":{"code":"ip_not_allowed"}}`；需在 Larky 放行本机 IPv6 `/64` 前缀，且客户端捕获 `403 ip_not_allowed` 时必须在灵动岛与设置自检中直接给出明确中文排障提示。
 
@@ -104,24 +104,25 @@ public struct RealtimeItemState: Sendable, Equatable {
 **词边界安全重叠去重（`dedupeHypothesis`）**：
 在消除 `confirmed` 尾部与 `intermediate` 头部的重叠子串时，必须校验重叠边界两侧不能同时是 ASCII 字母数字（`[A-Za-z0-9]`），防止 `"makes"` + `"sense"` 因单字母 `'s'` 重叠被误裁成 `"makes ense"`；同时单汉字重叠且 `intermediate.count > 1` 时不裁剪，避免跨短语误吞同字。
 
-### 2.4 松键收口（Activity-Based EOS Drain）
+### 2.4 单写者提交账本与松键收口（`RealtimeCommitLedger` + EOS Drain）
 
-用户松开快捷键时，**严禁发完 `commit` 立即关闭 WebSocket**（会截断尾部正在生成的 `.completed` 帧）：
+为彻底根治「冷握手完成前松键（如 `< 900ms` 短句）」或「刚发 `commit` 尚未收到首个 `delta` 时 `hasPendingSpeech == false` 提前关流丢尾字」的竞态，RT 客户端内部由单一 Actor 按采样顺序维护提交账本：
 
-1. 若存在未提交音频，发送 `{"type": "input_audio_buffer.commit"}`。
-2. 收到 `error.code == "input_audio_buffer_commit_empty"`（或消息含 `"buffer is empty"`）时**静默视为缓冲区已排空信号**，绝不报错。
-3. **事件驱动排空等待**：
-   - 当所有含草稿的 `item` 均收到 `.completed`，或收到 `empty_commit` 且无待定草稿时，立即完成排空；
-   - 否则每收到一次服务端流事件重置 `drainQuietMs = 350ms` 静默计时器，总排空上限 `drainMaxMs = 1,500ms`；
-4. 发送正常关闭帧 `closeCode = .normalClosure (1000)`。
+- **账本状态字段**：`appendedBytesTotal`（累计已发 `append` 字节）、`committedBytesTotal`（累计已发 `commit` 覆盖字节）、`inFlightCommits: Int`（每发一次 `commit` `+1`，收到 `input_audio_buffer.committed` 且关联 `conversation.item.added` 走到 `.completed`、或收到针对该次提交的 `input_audio_buffer_commit_empty` 时 `-1`）、`finishRequested: Bool`。
+- **完整松键收口顺序**：
+  1. **握手前松键保护**：若用户松键时 `session.updated` 尚未到达，标记 `finishRequested = true`（不丢弃暂存队列），继续等待 `session.updated`（上限 `handshakeTimeout = 6s`）；一旦就绪立即按序执行步骤 2–4，握手超时则显式标记 RT 失败而非伪装空成功。
+  2. **尾片完整冲刷**：封闭音频写入后，将重采样缓冲中不足 `40ms` 的尾数残片一并作为最后一帧 `input_audio_buffer.append` 发出，更新 `appendedBytesTotal`。
+  3. **精确单次尾提交**：仅当 `appendedBytesTotal > committedBytesTotal` 时发送一次 `{"type": "input_audio_buffer.commit"}` 并令 `inFlightCommits += 1`。
+  4. **账本驱动排空**：等待直至 **`inFlightCommits == 0` 且所有已登记 `item_id` 均进入终态（`finalText != nil`）**（兜底受 `drainQuietMs = 450ms` + 总上限 `drainMaxMs = 2,000ms` 保护；若因硬超时退出且仍有未结项，将结果标记为 `isPartialTruncated = true` 供双擎仲裁器优先等待 2.5 或诚实降级）。
+  5. **有序拼接与正常关流**：严格按 `OrderedItemMap` 中音频产生的先后顺序拼接各 `item.finalText`，最后发送 `closeCode = .normalClosure (1000)`。
 
 ---
 
 ## 3. `MAI-Transcribe-2.5`（高精快转）协议与双擎协同编排
 
-### 3.1 零落盘内存 RIFF WAV 封装（`WAVEncoder`）
+### 3.1 零落盘原地预留 44B 内存 RIFF WAV 封装（`WAVEncoder`）
 
-录音期间积累在内存中的 `16kHz / Mono / Int16LE` 连续字节（例如 `10s` 语音仅 `320,000 B`），在松键瞬间直接在内存中前置标准 **44 字节 RIFF/WAVE 头**（精确写入 `fileSize = 36 + pcmByteCount` 与 `dataChunkSize = pcmByteCount`，严禁使用流式管道常见的 `0xFFFFFFFF` 占位长度），耗时 `< 0.1 ms`，**全程零磁盘写入**。
+`PCMBufferAccumulator` 在录音初始化分配连续内存块时，**预先在头部留出 44 字节偏移槽位**，后续所有 `16kHz / Mono / Int16LE` 采样直接顺序追加在偏移 `44...` 之后。松键瞬间仅需原地回填前 44 字节标准 RIFF/WAVE 头（精确写入 `fileSize = 36 + pcmByteCount` 与 `dataChunkSize = pcmByteCount`，严禁使用 `0xFFFFFFFF` 占位长度），耗时 `< 0.05 ms`，**既无磁盘写入，又避免了最长 5 分钟（`9.6 MB`）录音在封装 WAV 时产生双倍内存拷贝**。
 
 ### 3.2 Multipart 请求契约与实测避坑红线
 
@@ -150,18 +151,34 @@ public struct RealtimeItemState: Sendable, Equatable {
 
 - **响应提取**：优先读取 `combinedPhrases[].text` 拼接，为空时回退读取 `phrases[].text` 拼接。
 
-### 3.3 双擎协同编排策略（`DualEngineCoordinator`）
+### 3.3 双擎协同编排与全时序仲裁矩阵（`DualEngineCoordinator`）
 
-`MAI-Transcribe-2-RT` 擅长**说话中毫秒级流式反馈**（但不支持 `phraseList` 热词偏置，中英混说术语精度略低于 2.5）；`MAI-Transcribe-2.5` 擅长**万词热词偏置、标点/ITN 格式化与中英混说定稿**（但无流式接口）。Quill 提供三种可配置协同模式，默认采用 **`hybrid`（双擎协同）**：
+**前置静音门控（Pre-Upload Speech Gate）**：松开快捷键冻结 `PCMBufferAccumulator` 的第一时间（发起 `MAI-2.5` 上传**之前**），先校验本地累计有效语音帧（`usableSpeechDuration >= 180ms && peakRMS >= silenceFloor`）。若判定为纯静音/误触，立即短路结束会话（取消 RT、**不发起 2.5 与 LLM 网络请求**）。
 
-| 模式 | 说话期间行为 | 松开快捷键后收口策略 | 适用场景 |
+通过静音门控后，按用户所选模式严格隔离网络行为（**`rtOnly` 严禁在后台暗中触发 2.5 批处理上传**，保障 M2 与极速模式的纯粹契约）：
+
+| 模式 | 说话期间网络行为 | 松开快捷键后收口与跨通道隔离契约 | 适用场景 |
 | --- | --- | --- | --- |
-| **`hybrid`（默认推荐）** | 建立 RT WebSocket 实时驱动灵动岛草稿跳字，同时内存累积 PCM16 | **并发发起** ① RT `commit` 排空 与 ② `MAI-Transcribe-2.5` 内存 WAV 上传（基于 `Central US` 实测 `1.4–2.1s` 往返，动态预算设为 `deadline = min(4.5s, 2.0s + audioSec * 0.20)`）：<br>• `2.5` 在预算内成功返回 → **采用 `2.5` 高精文本**（标记 `source = .mai25`）；<br>• `2.5` 超时或 HTTP 报错，且 RT 已有非空结果 → **0ms 无缝回退采用 RT 文本**（标记 `source = .mai2RTFallback`）；<br>• 若说话期间 RT 握手失败或断网 → 等待 `2.5` 完整超时上限（`10s`）独立兜底拯救整段录音。 | 兼顾说话时零延迟视觉反馈、松键后 10,000 热词高精准确率与双通道容灾 |
-| **`rtOnly`（极速流式）** | 建立 RT WebSocket 流式识别 + 内存备份 PCM16 | 仅执行 RT `commit` 排空（通常 `80–180ms` 完成）；**仅当 RT 连接异常或返回空错误时**，自动把内存 WAV 投递给 `MAI-Transcribe-2.5` 补救。 | 极致追求松键即上屏速度的短句高频聊天 |
-| **`batchOnly`（纯 2.5 省流）** | 不建 WebSocket，灵动岛仅渲染 120Hz 声波动画与计时，内存累积 PCM16 | 松键后单次上传内存 WAV 至 `MAI-Transcribe-2.5`。 | 弱网高丢包环境或无需实时草稿预览的用户 |
+| **`rtOnly`（M2 / 极速流式）** | 仅建 RT WebSocket | 仅执行 RT 账本排空；**绝不发起 `MAI-2.5` 上传**。若 RT 断连但已有前序已确认分段，可按需提示并保留已确认片段；完全失败则灵动岛报错收起。 | M2 基线及追求 ~500ms 极速上屏的短句输入 |
+| **`batchOnly`（纯 2.5 高精）** | 零网络请求 | 松键后单次上传内存 WAV 至 `MAI-Transcribe-2.5`（硬超时 `10s`）。 | 弱网长连接不稳或无需实时字幕预览 |
+| **`hybrid`（M3 默认：双擎协同）** | 建立 RT WebSocket 驱动实时字幕 | 并发推进 RT 排空与 `MAI-2.5` 上传，由单一原子 `ResultCommitter` 按下方全状态仲裁表确保**最多提交一次**（动态等待预算 `b25Deadline = min(4.5s, 2.0s + audioSec * 0.20)`）。 | 兼顾说话时实时视觉反馈、万词热词准确率与双路互备 |
 
-**连通性探测（`probeConnection`）避坑**：
-Larky `/mai` 路由仅放行 `["multipart", "websocket"]` 协议，发送普通 `GET /mai` 会直接收到 `403 protocol_not_allowed`。因此设置页「测试连接」统一通过建立 `MAI-Transcribe-2-RT` WebSocket、等待收到 `session.updated` 并正常关闭（1000）来精确测量握手鉴权与往返延迟。
+#### `hybrid` 模式双路完成顺序全状态仲裁表（L1 脚本化双时钟必测）
+
+令每路终态为 `usable(text)`（去空白后非空）、`empty`、`failed`（含超时/断连），`pending` 为仍在途：
+
+| 先到达事件 | 另一路当前状态 | 仲裁器动作（单一赢家消费提交权，迟到回调全部丢弃） |
+| --- | --- | --- |
+| **`2.5` -> `usable(t25)`** | `RT` 为任意态 | **立即胜出提交 `t25`**（取消在途 RT 排空）。 |
+| **`2.5` -> `empty` 或 `failed`** | `RT` 已为 `usable(tRT)` | **立即回退提交 `tRT`**。 |
+| **`2.5` -> `empty` 或 `failed`** | `RT` 仍为 `pending` | **禁止提前报错退出**！继续等待 `RT` 直至排空结束：若 `RT` 产出 `usable(tRT)` 则提交 `tRT`，否则按双败处理。 |
+| **`RT` -> `usable(tRT)`** | `2.5` 仍为 `pending` | 暂存 `tRT` 继续等待 `2.5` 直至 `b25Deadline`：预算内 `2.5` 产出 `usable(t25)` 用 `t25`，否则预算到期瞬间提交 `tRT`。 |
+| **`RT` -> `empty` 或 `failed`** | `2.5` 仍为 `pending` | 将 `2.5` 等待上限放宽至完整 `10s`，等待 `2.5` 独立拯救本次录音。 |
+| **双路均结束且无 `usable`** | 双方均 `empty` / `failed` | 若双 `empty` 轻提示「未检测到清晰语句」（0 写入）；含 `failed` 则展示具体网关错误（0 写入、不记伪成功历史）。 |
+
+**诚实分项连通性探测（`probeConnection`）**：
+- `URLSessionWebSocketTask` 在升级握手被拒（非 `101`）时往往只抛通用握手错误而不暴露响应 JSON Body；当 WS 握手失败时，`probe` 发起一次不带大载荷的受控 HTTP 诊断请求读取真实状态码与 Larky `error.code`（如区分 `401 invalid_api_key` 与 `403 ip_not_allowed`），**仅在拿到确切错误码时才展示对应原因，绝不盲猜**。
+- UI 与 `quill probe` 严格分项报告真实测得的能力：`MAI-2-RT (WebSocket)`、`MAI-2.5 (Batch，仅在用户点击深度自检发送 0.2s 合成静音 WAV 时标记已测)` 与 `Magpie LLM`，绝不用单路 WS 握手成功冒充「双擎均已验证」。
 
 ---
 
@@ -191,7 +208,9 @@ Larky `/mai` 路由仅放行 `["multipart", "websocket"]` 协议，发送普通 
 为最大化命中网关 Prefix KV Cache 并降低推理开销：
 - **`system` 消息保持 100% 字节级静态**（不含时间戳、不含动态窗口标题、不含动态词表）；
 - 动态上下文（当前聚焦 App 名称与 Bundle ID、窗口标题、光标邻近/选中文本摘要、命中的高频热词子集）与待清洗转录文本统一采用 XML 标签包裹放入 **`user` 消息**；
-- **Magpie 推理档位参数**：根据 Magpie `/v1/models` 实测契约（`supported_parameters: ["tools", "tool_choice", "reasoning"]`），显式传入 **`"reasoning": {"effort": "low"}`** 将推理 Token 压至最低档（若切换至不支持 `reasoning` 字段的自定义端点则自动剥离重试）。
+- **XML 标签转义与远端上下文隐私开关**：
+  1. 拼装 `<context>`、`<vocabulary>`、`<selected_text>`、`<transcript>` 前，所有动态文本必须做标准 XML 实体转义（`&` → `&amp;`、`<` → `&lt;`、`>` → `&gt;`、`"` → `&quot;`），彻底阻断代码选区中包含 `</selected_text>` 等字面量引发标签越界注入；
+  2. 设置页明确标注「本机 Magpie 网关也可能路由至上游云端模型」；当用户将 LLM Base URL 改为非本机回环地址时，默认关闭「附带活动窗口与选区上下文」（需用户显式勾选同意后才向该自定义远端域名发送 `<context>` 与 `<selected_text>`）。
 
 ```text
 [System Message — 静态常量]
@@ -214,23 +233,27 @@ Hard contract:
 
 #### 防指令执行与防幻觉硬护栏（`OutputSafetyGuard`）
 
-LLM 返回结果在注入光标前必须通过确定性安全校验，任一校验不通过立即丢弃 LLM 输出并回退 L0 原稿（`cleanupOutcome = .rawFallback`）：
+LLM 返回结果属于风险受控的启发式增强（非形式化语义证明），在注入光标前必须按意图模式通过确定性护栏；菜单栏始终保留「复制上一次 ASR 原始识别稿」入口兜底：
 
-1. **空口糊口令识别**：输出精确等于 `EMPTY` 时，不向光标注入任何字符，灵动岛轻提示「未检测到有效语句」。
-2. **字数异常膨胀拦截**：当原稿 `>= 6` 个字符，而 LLM 输出长度超过原稿的 `2.2 倍 + 24 字符`（典型特征：把用户口述的一句 Prompt 当成指令展开写了一篇回答或一段代码），判定为 `suspectedInstructionExecution`，立即回退原稿。
-3. **套话前缀剥离/拦截**：若输出以 `"好的，"`、`"当然，"`、`"Here is the cleaned"`、`"<transcript>"` 或代码块围栏 ```` ``` ```` 开头且原稿并未口述该内容，立即拦截并回退原稿。
-4. **硬超时兜底**：鉴于 `group/coding` 含轻量 `reasoning_tokens`（本机实测往返约 `1.6s–3.8s`），默认单次纠错硬超时设为 **`5,000 ms`**（可在设置中按模型速度调节 `1,000–10,000 ms`），超时瞬间取消 HTTP Task 并上屏 L0 原稿，确保打字体验永不卡死。
+1. **空输出与防吞字校验（Anti-Swallowing Guard）**：
+   - 当 LLM 返回精确 `EMPTY` 时，**仅当本地音频有效语音时长 `< 600ms` 或 ASR 原稿 `< 6` 个字符**（确属短促语气词/杂音）时才判为空口糊不注入；
+   - 若用户说了长段有效语音（如 ASR 原稿 `>= 8` 字且本地有效语音 `>= 600ms`），而 LLM 意外返回 `EMPTY`、空串或字符数暴跌超过 `85%`（且原稿不含自我纠正关键词），立即判定为**异常吞字**并回退 L0 原稿（同时特殊处理用户字面说出英文单词 `"empty"` 的保留场景）。
+2. **全长度字数膨胀拦截（Dictation Mode 专属）**：无论原稿长短（消除 `< 6` 短词盲区），只要 LLM 输出长度超过 `max(原稿字符数 * 2.2 + 20, 36)`，立即判定为 `suspectedInstructionExecution` 并回退 L0 原稿。
+3. **套话与代码块拦截**：若输出以 `"好的，"`、`"当然，"`、`"Here is"`、`"<transcript>"` 或代码块围栏 ```` ``` ```` 开头且原稿并未口述该内容，立即拦截并回退 L0 原稿。
+4. **硬超时兜底**：默认单次纠错硬超时 **`5,000 ms`**（可配 `1,000–10,000 ms`），超时瞬间取消 HTTP Task 并回退 L0 原稿。
 
 ### 4.3 选中文字上下文感知与语音指令改写/翻译（M4：Context & Command Mode）
 
 当用户在任意应用中**先划选了一段文字（`selectedText`）**，并在按下快捷键 `t = 0ms` 瞬间由 `SelectedTextExtractor` 成功捕获后，Quill 将选中文字作为一等上下文注入本机 Magpie 快速 LLM，支撑「帮我翻译这段话」「把这段润色成正式邮件」「提炼成三条要点」等核心生产力场景：
 
-#### 意图路由策略（`IntentModeResolver`）
+#### 选区长度硬上限与意图路由策略（`IntentModeResolver`）
 
-1. **无选中文字（`selectedText == nil`）**：恒走 **Dictation Mode（字面听写纠错模式）**。即使口述 `"帮我翻译这段话"`，也严格作为普通听写文本输出 `"帮我翻译这段话。"`，绝不凭空编造译文。
-2. **有选中文字（`selectedText != nil`）**：
-   - **按下独立「指令快捷键」（如 `Fn + ⌃`）**：100% 强制走 **Command Mode**，将口述内容 `<voice_command>` 视为对 `<selected_text>` 的变换指令，输出直接原地覆盖原选区；
-   - **按下主快捷键（默认开启「选区智能指令感知」，可在设置切换为「仅覆盖听写」）**：灵动岛立即亮起 `✦ 已选 N 字` 上下文徽标，使用融合选区感知的静态 System Prompt——若 `<voice_command>` 是针对该文本的操作/提问/翻译/改写指令（如 `"帮我把这段翻译成英文"`、`"改成更委婉的语气"`、`"修复这段代码的语法错误"`），则输出对 `<selected_text>` 变换后的结果文本；若 `<voice_command>` 明显是一句全新的替代正文而非操作指令，则按正常听写清洗后直接替换原选区。
+1. **超限选区前置拒止（严禁截断后覆盖原文）**：
+   若捕获到的 `selectedText` 超过安全转换上限（**`> 8,000` Unicode 标量 或 `> 16,000` UTF-16 代码单元 或 `> 32 KB` UTF-8 字节**），**在发起任何 LLM 请求之前立即中止原地改写**，灵动岛提示「选区超过 8,000 字上限 · 请分段选择」，确保**零模型调用、零文档写入**（绝不允许把截断后的前 8,000 字翻译结果覆盖回用户 9,000 字的真实选区导致尾部数据丢失）。
+2. **无选中文字（`SelectionSnapshot == .none` 或 `.unsupportedByAX` 未获选区）**：恒走 **Dictation Mode（字面听写纠错模式）**。即使口述 `"帮我翻译这段话"`，也严格作为普通听写文本输出 `"帮我翻译这段话。"`。
+3. **已验证存在选中文字**：
+   - **`verifiedEditable(text, range)`（已证明选区位于可编辑控件）**：按下独立「指令快捷键」（如 `Fn + ⌃`）强制走 **Command Mode**；按下主快捷键时按用户设置（默认开启「选区智能指令感知」，可切换为「主快捷键仅覆盖听写」）决定路由，成功且写前重验选区未漂移后原地替换；
+   - **`verifiedReadOnly(text)`（如在 Safari 只读网页划选外文段落说「帮我翻译这段话」）**：正常执行 Command Mode 翻译，但由于目标不可编辑，**绝不向目标窗口合成 `⌘V`**，而是自动将译文写入剪贴板并在灵动岛弹出预览完成提示「译文已复制到剪贴板」。
 
 #### Command Mode 静态前缀契约与护栏差异
 
@@ -251,5 +274,6 @@ Hard contract:
 ```
 预期输出（直接原地替换原英文选区）：`TCP 连接在其生命周期内会经历一系列状态变迁。`
 
-- **Command Mode 下的 `OutputSafetyGuard` 差异化规则**：
-  在翻译（如简短中文译为英文长句）或扩写润色场景下，输出字符数合法超过输入 `2.2` 倍；因此 Command Mode **豁免 Dictation Mode 的 `2.2x` 字数膨胀拦截**，仅保留：① 空输出拦截；② 对话套话前缀剥离（如剥离意外前导的 `"好的，"` / `"Here is the translation:"`）；③ 硬超时（默认 `5,000 ms`）取消并保持原选区不被破坏（灵动岛轻提示超时）。
+- **Command Mode 下的失败零写铁律（`.commandAbortedNoWrite`）与护栏规则**：
+  1. **与听写回退彻底隔离**：在 Command Mode 下，一旦发生 **LLM 未启用、远端上下文未授权、网络不可达、HTTP 非 200、HTTP 200 内嵌 `error`、空输出、安全拦截、超时（默认 `5,000 ms`）或 `Esc` 取消**，结果一律归入 **`.commandAbortedNoWrite(reason)`**——**绝对禁止**套用听写态的 `.rawFallback` 把用户的口头指令（如 `"帮我翻译这段话"`）粘贴覆盖掉用户原本选中的珍贵正文！所有异常路径必须 100% 保持原文档零写入，并在灵动岛显示失败原因。
+  2. **合法长度豁免与套话剥离**：翻译（如简短中文译为英文长句）合法超过输入 `2.2` 倍，因此豁免 `2.2x` 膨胀比限制（改设绝对输出上限 `64 KB`），并剥离意外前导的 `"好的，翻译如下："` / `"Here is the translation:"` 等套话。
