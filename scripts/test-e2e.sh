@@ -1,0 +1,72 @@
+#!/bin/bash
+set -euo pipefail
+
+QUILL_BIN="${1:-}"
+if [ -z "$QUILL_BIN" ] || [ ! -x "$QUILL_BIN" ]; then
+    echo "Usage: test-e2e.sh <path-to-quill-binary>" >&2
+    exit 1
+fi
+
+TMP_CFG="$(mktemp -d /tmp/quill-e2e-XXXXXX)"
+cleanup() { rm -rf "$TMP_CFG"; }
+trap cleanup EXIT
+
+run_isolated() {
+    env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" HOME="$TMP_CFG" \
+        QUILL_TEST_MODE=1 QUILL_CONFIG_DIR="$TMP_CFG/cfg" \
+        "$QUILL_BIN" "$@"
+}
+
+ver_out="$(run_isolated --version)"
+test "$ver_out" = "0.1.0"
+
+skill_out="$(run_isolated --skill)"
+printf '%s' "$skill_out" | grep -q "quill demo"
+
+demo_json="$(run_isolated demo --json)"
+printf '%s' "$demo_json" | jq -e '.ok == true and .command == "demo" and (.data.finalText | length > 0) and .data.networkCalls == 0' >/dev/null
+
+show_json="$(run_isolated config show --json)"
+printf '%s' "$show_json" | jq -e '.ok == true and .command == "config"' >/dev/null
+
+set_json="$(run_isolated config set historyLimit 25 --json)"
+printf '%s' "$set_json" | jq -e '.ok == true and .data.historyLimit == 25' >/dev/null
+
+show_after="$(run_isolated config show --json)"
+printf '%s' "$show_after" | jq -e '.data.historyLimit == 25' >/dev/null
+
+doctor_json="$(run_isolated doctor --json)"
+printf '%s' "$doctor_json" | jq -e '.ok == true and .command == "doctor" and .data.tccSubject == "host-terminal"' >/dev/null
+
+set +e
+run_isolated unknown-cmd >/dev/null 2>&1
+rc_usage=$?
+run_isolated config set unknownKey 1 >/dev/null 2>&1
+rc_bad_key=$?
+printf '{broken-json' > "$TMP_CFG/cfg/config.json"
+chmod 600 "$TMP_CFG/cfg/config.json"
+run_isolated config show --json >/dev/null 2>&1
+rc_corrupt_recover=$?
+set -e
+
+test "$rc_usage" -eq 1
+test "$rc_bad_key" -eq 1
+test "$rc_corrupt_recover" -eq 0
+
+ls "$TMP_CFG/cfg"/config.corrupt-*.json >/dev/null 2>&1
+
+set +e
+run_isolated config set historyLimit -5 >/dev/null 2>&1
+rc_bad_val=$?
+set -e
+test "$rc_bad_val" -eq 1
+
+chmod 444 "$TMP_CFG/cfg/config.json"
+set +e
+run_isolated doctor --strict --json >/dev/null 2>&1
+rc_strict=$?
+set -e
+chmod 644 "$TMP_CFG/cfg/config.json"
+test "$rc_strict" -eq 0 -o "$rc_strict" -eq 5
+
+echo "L4 E2E passed (binary: $QUILL_BIN)"

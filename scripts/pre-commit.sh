@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+
+snapshot=""
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+    if [ -n "${snapshot:-}" ]; then
+        rm -rf "$snapshot" || :
+        snapshot=""
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap "exit 130" INT
+trap "exit 143" TERM
+trap "exit 129" HUP
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH:-}"
+
+echo "[G1] gitleaks staged scan"
+command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks not installed" >&2; exit 1; }
+gitleaks protect --staged --no-banner --redact
+
+snapshot="$(mktemp -d /tmp/quill-idx-XXXXXX)"
+git checkout-index --all --prefix="$snapshot/"
+repo="$(git rev-parse --show-toplevel)"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
+module_cache="$repo/.build/quill-precommit-module-cache"
+mkdir -p "$module_cache"
+export CLANG_MODULE_CACHE_PATH="$module_cache"
+
+cd "$snapshot"
+
+if command -v actionlint >/dev/null 2>&1 && [ -d ".github/workflows" ]; then
+    echo "[S3] actionlint"
+    actionlint -shellcheck= -pyflakes= .github/workflows/*.yml
+fi
+
+echo "[S2] swiftlint --strict"
+command -v swiftlint >/dev/null 2>&1 || { echo "swiftlint not installed" >&2; exit 1; }
+swiftlint lint --strict
+
+echo "[S1] swift build --build-tests -Xswiftc -warnings-as-errors"
+swift build --build-tests -Xswiftc -warnings-as-errors
+
+echo "[L1] unit tests + coverage (90/90/85)"
+QUILL_TEST_MODE=1 swift test --enable-code-coverage --filter QuillCoreTests
+bash "$script_dir/check-coverage.sh" 90 90 85
+
+echo "Pre-commit passed: S1 S2 S3 G1 L1"

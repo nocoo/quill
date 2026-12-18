@@ -1,0 +1,6 @@
+title = "quill gitleaks config"
+
+[allowlist]
+  paths = [
+    'Tests/.*',
+  ]
