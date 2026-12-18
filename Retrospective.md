@@ -6,3 +6,11 @@ Incident and pitfall log for Quill.
 
 - **Pre-implementation docs review (5 rounds)**: Tightened target authorization prior to channel selection, checked UTF-16 range validation without signed overflow or lossy decoding, separated `finishCapture` vs `abortCapture` on the SPSC ring buffer, enforced `HoldPendingChord` zero-network window for shared modifier chords, and separated `isDrainSettled` from `isCompleteSuccess` (including itemless commit errors) in the RT ledger.
 - **base-ci alignment**: Updated workflows from `v2026.26` to `v2026.27` (`a8a318475855b73cf5bdb642ddacb6d5dad5670c`) matching the current verified pin in sibling repo `loft`.
+- **actionlint `if: false`**: `actionlint 1.7.12` flags constant `if: false` as `[if-cond]`; switched `G2` and `L2` to `if: ${{ vars.ENABLE_G2 == 'true' }}` and `if: ${{ vars.ENABLE_L2 == 'true' }}`.
+- **ObjC `@catch` llvm-cov counter & umbrella header**: Clang on arm64 reports `lines=53%` inside `@catch` even when `branches=100%` executes; `ObjCAudioExceptionBridge` stays in the L1 denominator alongside Swift modules (overall 95%+). Also added `#import "QuillAudioAtomics.h"` to the umbrella header for SwiftPM explicit modules.
+- **TDD catches during M1 implementation**:
+  - `QuillConfig.apply` originally mutated `self` before `validate()`, leaking invalid state; changed to copy-validate-commit.
+  - `AudioRingBuffer` epoch advancement used an extra non-atomic store after `fetch_add`; switched to a single `memory_order_acq_rel` fetch-add in C11 (`QuillAudioAtomics.c`) for macOS 14+ compatibility.
+  - `DictationSessionCoordinator` needed `withGeneration(_:)` when promoting from `holdPendingChord` (gen 0) to an active session (gen 1+) so `TextInsertionEngine` does not misclassify the session as cancelled.
+  - `TextInsertionEngine.scheduleRestore` required `@escaping` for `DispatchQueue.main.asyncAfter(deadline: .now() + 0.5)` in `AppDelegate`, with explicit 25ms settle delay.
+- **L4 script fixture bug**: After corrupt `config.json` recovery moves the file to `config.corrupt-*.json`, `chmod 444 config.json` failed on the missing file; switched the exit-code-4 IO test to swap `quill.lock` for a directory and restore cleanly.

@@ -61,12 +61,20 @@ rc_bad_val=$?
 set -e
 test "$rc_bad_val" -eq 1
 
-chmod 444 "$TMP_CFG/cfg/config.json"
+mv "$TMP_CFG/cfg/quill.lock" "$TMP_CFG/cfg/quill.lock.bak"
+mkdir "$TMP_CFG/cfg/quill.lock"
+set +e
+run_isolated config set historyLimit 10 --json >/dev/null 2>&1
+rc_io=$?
+set -e
+rmdir "$TMP_CFG/cfg/quill.lock"
+mv "$TMP_CFG/cfg/quill.lock.bak" "$TMP_CFG/cfg/quill.lock"
+test "$rc_io" -eq 4
+
 set +e
 run_isolated doctor --strict --json >/dev/null 2>&1
 rc_strict=$?
 set -e
-chmod 644 "$TMP_CFG/cfg/config.json"
 test "$rc_strict" -eq 0 -o "$rc_strict" -eq 5
 
 echo "L4 E2E passed (binary: $QUILL_BIN)"
