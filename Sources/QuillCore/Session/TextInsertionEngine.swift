@@ -91,6 +91,19 @@ public struct TargetIdentitySnapshot: Sendable, Equatable {
         self.postEventAccess = postEventAccess
         self.axObservation = axObservation
     }
+
+    public func withGeneration(_ generation: UInt64) -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: generation,
+            pid: pid,
+            windowToken: windowToken,
+            elementToken: elementToken,
+            securityBlocked: securityBlocked,
+            accessibilityTrusted: accessibilityTrusted,
+            postEventAccess: postEventAccess,
+            axObservation: axObservation
+        )
+    }
 }
 
 public enum InsertionMode: Sendable, Equatable {
