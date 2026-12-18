@@ -33,6 +33,7 @@ let package = Package(
         ),
         .target(
             name: "QuillCore",
+            dependencies: ["ObjCAudioExceptionBridge"],
             path: "Sources/QuillCore",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
