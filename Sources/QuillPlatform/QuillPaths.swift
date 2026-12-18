@@ -1,0 +1,50 @@
+import Foundation
+
+public struct QuillPaths: Sendable, Equatable {
+    public let configDirectory: URL
+    public let configFile: URL
+    public let lockFile: URL
+    public let historyFile: URL
+    public let isTestMode: Bool
+
+    public init(configDirectory: URL, isTestMode: Bool) {
+        self.configDirectory = configDirectory
+        self.configFile = configDirectory.appendingPathComponent("config.json")
+        self.lockFile = configDirectory.appendingPathComponent("quill.lock")
+        self.historyFile = configDirectory.appendingPathComponent("history.json")
+        self.isTestMode = isTestMode
+    }
+
+    public static func resolve(
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileManager: FileManager = .default
+    ) -> QuillPaths {
+        let isTestMode = environment["QUILL_TEST_MODE"] == "1"
+        if let idx = arguments.firstIndex(of: "--config-dir"), idx + 1 < arguments.count {
+            let dir = URL(fileURLWithPath: arguments[idx + 1], isDirectory: true)
+            return QuillPaths(configDirectory: dir, isTestMode: isTestMode)
+        }
+        if let envDir = environment["QUILL_CONFIG_DIR"], !envDir.isEmpty {
+            let dir = URL(fileURLWithPath: envDir, isDirectory: true)
+            return QuillPaths(configDirectory: dir, isTestMode: isTestMode)
+        }
+        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return QuillPaths(
+            configDirectory: appSupport.appendingPathComponent("Quill", isDirectory: true),
+            isTestMode: isTestMode
+        )
+    }
+
+    public func ensureDirectoryExists() throws {
+        let manager = FileManager.default
+        try manager.createDirectory(
+            at: configDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+    }
+}

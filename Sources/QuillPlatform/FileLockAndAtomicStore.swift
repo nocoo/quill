@@ -1,0 +1,141 @@
+import Darwin
+import Foundation
+import QuillCore
+
+public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStoreProviding {
+    public let paths: QuillPaths
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+
+    public init(paths: QuillPaths) {
+        self.paths = paths
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        self.encoder = encoder
+        self.decoder = JSONDecoder()
+    }
+
+    public func loadConfig() throws -> QuillConfig {
+        try withExclusiveLock {
+            try loadConfigUnlocked()
+        }
+    }
+
+    public func updateConfig(_ transform: (inout QuillConfig) throws -> Void) throws -> QuillConfig {
+        try withExclusiveLock {
+            var config = try loadConfigUnlocked()
+            try transform(&config)
+            try config.validate()
+            try writeConfigUnlocked(config)
+            if config.historyLimit == 0 {
+                try purgeHistoryFilesUnlocked()
+            }
+            return config
+        }
+    }
+
+    public func purgeHistoryFiles() throws {
+        try withExclusiveLock {
+            try purgeHistoryFilesUnlocked()
+        }
+    }
+
+    public func isConfigDirectoryHealthy() -> Bool {
+        do {
+            try paths.ensureDirectoryExists()
+            return FileManager.default.isWritableFile(atPath: paths.configDirectory.path)
+        } catch {
+            return false
+        }
+    }
+
+    public func withExclusiveLock<T>(timeoutMs: Int = 3_000, _ body: () throws -> T) throws -> T {
+        try paths.ensureDirectoryExists()
+        let fd = open(paths.lockFile.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw ConfigError.lockTimeout
+        }
+        defer { close(fd) }
+        fchmod(fd, S_IRUSR | S_IWUSR)
+
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            if errno != EWOULDBLOCK || Date() >= deadline {
+                throw ConfigError.lockTimeout
+            }
+            usleep(10_000)
+        }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    private func loadConfigUnlocked() throws -> QuillConfig {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: paths.configFile.path) else {
+            return QuillConfig()
+        }
+        let data = try Data(contentsOf: paths.configFile)
+        do {
+            let decoded = try decoder.decode(QuillConfig.self, from: data)
+            if decoded.schemaVersion > QuillConfig.currentSchemaVersion {
+                throw ConfigError.futureSchemaVersion(
+                    found: decoded.schemaVersion,
+                    supported: QuillConfig.currentSchemaVersion
+                )
+            }
+            try decoded.validate()
+            return decoded
+        } catch let error as ConfigError {
+            throw error
+        } catch {
+            let stamp = Int64(Date().timeIntervalSince1970 * 1_000)
+            let backupName = "config.corrupt-\(stamp)-\(UUID().uuidString).json"
+            let backup = paths.configDirectory.appendingPathComponent(backupName)
+            try? manager.moveItem(at: paths.configFile, to: backup)
+            return QuillConfig()
+        }
+    }
+
+    private func writeConfigUnlocked(_ config: QuillConfig) throws {
+        let data = try encoder.encode(config)
+        let tempURL = paths.configDirectory.appendingPathComponent(".config.tmp-\(UUID().uuidString)")
+        let fd = open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var succeeded = false
+        defer {
+            close(fd)
+            if !succeeded {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let count = write(fd, base.advanced(by: written), raw.count - written)
+                if count <= 0 {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                written += count
+            }
+        }
+        fsync(fd)
+        fchmod(fd, S_IRUSR | S_IWUSR)
+        _ = try FileManager.default.replaceItemAt(paths.configFile, withItemAt: tempURL)
+        succeeded = true
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.configFile.path)
+    }
+
+    private func purgeHistoryFilesUnlocked() throws {
+        let manager = FileManager.default
+        let items = try manager.contentsOfDirectory(at: paths.configDirectory, includingPropertiesForKeys: nil)
+        for item in items {
+            let name = item.lastPathComponent
+            if name == "history.json" || name.hasPrefix("history.corrupt-") || name.hasPrefix(".history.tmp-") {
+                try manager.removeItem(at: item)
+            }
+        }
+    }
+}
