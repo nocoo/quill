@@ -162,7 +162,7 @@ self.islandPanel = nil
 - **「云端双擎与纠错」页签**：
   - **Larky 网关配置**：`Larky Base URL` 输入框 + `Larky API Key` 掩码输入框（显示生效来源徽标：`Keychain` / `环境变量` / `~/.config/larky/keys/quill.env`，明文永不回显）+ **「测试连接」按钮**（一键实测 RT WebSocket 握手延迟、`2.5` 路由可达性与 LLM 路由权限，直接展示如 `✓ MAI 双擎就绪 (42 ms)`）；
   - **双擎策略选择**：`双擎协同 RT + 2.5（推荐）` / `极速流式 RT` / `纯 2.5 高精`；
-  - **快速 LLM 智能纠错**：总开关 + 端点模式（`复用同一 Larky Key (/models)` / `自定义 OpenAI 兼容端点，如本机 Magpie http://127.0.0.1:3425/v1`）+ 模型名称 + 超时上限滑块（默认 `1.5s`）。
+  - **快速 LLM 智能纠错**：总开关 + OpenAI 兼容网关地址（默认本机 Magpie `http://127.0.0.1:3425/v1`，免 Key）+ 模型名称（默认 `group/coding`）+ 超时上限滑块（默认 `5.0s`）。
 - **「热词与词典」页签**：
   - **专有热词表（直通 `MAI-Transcribe-2.5` `phraseList` 与 LLM `<vocabulary>`）**：支持按行/标签批量粘贴技术词汇、产品名、同事姓名（上限 `10,000` 词）；
   - **确定性替换规则（L0 词典）**：`误识词 -> 目标词` 键值对表格。

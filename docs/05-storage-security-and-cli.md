@@ -69,7 +69,7 @@
 | `quill --version` | 输出版本号（单一事实源同步自 `QuillVersion.current`）。 |
 | `quill --skill` | 输出编译期嵌入的 CLI 使用手册与 JSON Schema（0 I/O，耗时 `< 20ms`）。 |
 | `quill doctor [--json]` | 只读检查本机环境：麦克风权限状态、辅助功能 `AXIsProcessTrusted`、`SecureInput` 锁定态、可用音频输入设备、Larky 凭证来源与配置目录健康度。 |
-| `quill probe [--json]` | 实测云端连通性：① 建立 Larky `MAI-Transcribe-2-RT` WebSocket 验证 `session.updated` 握手延迟；② 若已启用快速 LLM，发送最小探活请求检测 `/models`（或自定义端点）延迟及 `403 route_forbidden` 权限状态。 |
+| `quill probe [--json]` | 实测云端与本地网关连通性：① 建立 Larky `MAI-Transcribe-2-RT` WebSocket 验证 `session.updated` 握手延迟（精准识别 `401` 与 `403 ip_not_allowed`）；② 若已启用快速 LLM，探活本机 Magpie `http://127.0.0.1:3425/v1`（`group/coding`）响应延迟。 |
 | `quill transcribe <wav-path> [--mode hybrid\|rt\|batch] [--polish\|--no-polish] [--json]` | 读取本地 `16kHz`（或自动重采样任意采样率）WAV 文件，真实走完 `DualEngineCoordinator` + `TranscriptPostProcessor` 全链路并输出最终文本与分段耗时指标（不触发光标注入）。 |
 | `quill polish <text> [--app <name>] [--window <title>] [--json]` | 针对给定原始 ASR 文本单独测试 L0 + L1 快速 LLM 纠错与防指令执行护栏行为。 |
 | `quill config show \| set <key> <val> [--json]` | 查看（密钥已脱敏）或原子更新 `config.json` 配置项。 |

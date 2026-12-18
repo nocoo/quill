@@ -30,8 +30,7 @@ Quill 启动及发起请求时按以下确定性顺序解析网关地址与密�
 | --- | --- | --- | --- | --- |
 | **`MAI-Transcribe-2-RT`** 流式识别 | `WSS` | `wss://<host>/mai/mai/v1/realtime?intent=transcription` | `/mai/v1/realtime?intent=transcription` | `api-key: lky_...` |
 | **`MAI-Transcribe-2.5`** 高精快转 | `HTTPS POST` (`multipart/form-data`) | `https://<host>/mai/speechtotext/transcriptions:transcribe?api-version=2025-10-15` | `/speechtotext/transcriptions:transcribe?api-version=2025-10-15` | `api-key: lky_...` |
-| **快速 LLM 纠错**（走同一 Larky Key） | `HTTPS POST` (`application/json`) | `https://<host>/models/chat/completions`（路由前缀可配 `/models`、`/openai/v1`、`/maas/v1`） | `/chat/completions`（或 `/v1/chat/completions`） | `api-key: lky_...` |
-| **快速 LLM 纠错**（独立端点，如本机 Magpie） | `HTTPS POST` (`application/json`) | `http://127.0.0.1:3425/v1/chat/completions`（或用户自定义 HTTPS 端点） | 直连目标 OpenAI 兼容服务 | `Authorization: Bearer <llmKey>` |
+| **快速 LLM 纠错**（不走 Larky，直连本机 Magpie） | `HTTP POST` (`application/json`) | `http://127.0.0.1:3425/v1/chat/completions`（默认 `model: "group/coding"`；亦支持自定义 OpenAI 兼容 HTTPS 端点） | 本机 Magpie 网关统一路由 | 回环免 Key（自定义远端端点传 `Authorization: Bearer <llmKey>`） |
 
 > [!IMPORTANT]
 > **双 `/mai/mai` 路径说明**：WebSocket 地址中的第一个 `/mai` 是 Larky 网关路由前缀（`stripPrefix: true` 剥离），第二个 `/mai/v1/realtime` 是 Azure AI Foundry MAI 实时接口的原生路径（匹配 Larky `allowedPathPrefixes: ["/speechtotext", "/mai/v1/realtime"]`）。禁止合并为单个 `/mai/v1/realtime`，否则在 Larky 剥离前缀后会变成 `/v1/realtime` 触发 `403 path_not_allowed`。
@@ -42,6 +41,7 @@ Quill 启动及发起请求时按以下确定性顺序解析网关地址与密�
 - 拒绝 `0.0.0.0`、链路本地地址（`169.254.0.0/16`、`fe80::/10`、`::ffff:169.254.0.0/112`）及云元数据主机（`metadata.google.internal`、`fd00:ec2::254`）；
 - 所有 HTTP 请求自定义 `URLSessionTaskDelegate` **禁止自动跟随 3xx 重定向**（等效 `redirect: "manual"`），防止 API Key 随重定向泄露至第三方域名；
 - 鉴权仅走请求头 `api-key: <lky_...>`，**严禁**把 Key 拼入 URL Query 参数。
+- **双栈 IPv6 CIDR 白名单避坑**：macOS 访问 Cloudflare 托管的 `larky.hexly.ai` 时默认优先走运营商原生 IPv6 直连（且启用 SLAAC 隐私扩展定期轮换后 64 位接口后缀）。若 Larky 仅放行了 IPv4 会触发 `HTTP 403 {"error":{"code":"ip_not_allowed"}}`；需在 Larky 放行本机 IPv6 `/64` 前缀，且客户端捕获 `403 ip_not_allowed` 时必须在灵动岛与设置自检中直接给出明确中文排障提示。
 
 ---
 
@@ -179,19 +179,18 @@ Larky `/mai` 路由仅放行 `["multipart", "websocket"]` 协议，发送普通 
 
 开启「快速 LLM 智能纠错」后，Quill 调用低延迟小模型对 L0 文本做**最小编辑清洗**。
 
-#### 端点复用与权限优雅降级
+#### 本机 Magpie 网关接入与优雅降级
 
-- **默认同 Key 零配置模式**：直接复用用户的 Larky Gateway 根地址与同一个 `lky_...` Key，请求 `POST https://<host>/models/chat/completions`（路由前缀可在设置中切换 `/models`、`/openai/v1`、`/maas/v1`，默认模型名可配，如网关映射的快速 Flash/Mini/Haiku/GPT-4.1-mini/Qwen 模型）。
-- **`403 route_forbidden` 自动降级**：若该 `lky_...` Key 在 Larky 后台被管理员限制为 `allowedRoutes: ["mai"]`，首次请求 LLM 路由会返回 `HTTP 403 {"error": {"code": "route_forbidden"}}`。Quill 捕获该错误码后：
-  1. **绝不阻塞本次输入**，立即以 `0ms` 回退输出 `MAI-Transcribe-2.5` + L0 清洗文本；
-  2. 进入 `llmRouteCooldown` 避免每次按键重复撞 403，并在设置页状态栏提示：「当前 Larky Key 仅授权 `/mai` 语音路由，如需启用 LLM 纠错请为该 Key 勾选 `/models` 路由或配置独立快速 LLM 端点（如本机 Magpie `http://127.0.0.1:3425/v1`）」。
+- **默认直连本机 Magpie（不经过 Larky）**：语音纠错层与 Larky ASR 解耦，默认直接请求本机 **Magpie 网关** `POST http://127.0.0.1:3425/v1/chat/completions`，默认模型为 **`group/coding`**（回环免 API Key，支持用户在设置中切换 Magpie 其他模型组或填写带 Bearer Key 的自定义 OpenAI 兼容端点）。
+- **网关不可达自动降级**：若本机 Magpie 未启动（`ECONNREFUSED`）或上游返回 `4xx/5xx`，Quill 捕获异常后**绝不阻塞本次输入**，立即以 `0ms` 回退输出 `MAI-Transcribe-2.5` + L0 清洗文本（`cleanupOutcome = .rawFallback`），并在菜单栏/设置页显示轻提示。
 - **HTTP 200 内嵌错误检查**：部分上游网关在 HTTP `200` 响应体内返回 `{"error": {...}}`，解析器必须先检查顶层 `error` 字段再读取 `choices[0].message.content`。
 
-#### Prefix-Cache 友好的消息结构
+#### Prefix-Cache 友好的消息结构与 Magpie 参数规范
 
-为最大化命中网关 Prefix KV Cache 并把 TTFT 压到最低：
+为最大化命中网关 Prefix KV Cache 并降低推理开销：
 - **`system` 消息保持 100% 字节级静态**（不含时间戳、不含动态窗口标题、不含动态词表）；
-- 动态上下文（当前聚焦 App 名称与 Bundle ID、窗口标题、光标邻近/选中文本摘要、命中的高频热词子集）与待清洗转录文本统一采用 XML 标签包裹放入 **`user` 消息**，并设置 `temperature: 0`、`reasoning_effort: "low"`（兼容不支持该字段的模型自动剥离重试，参考 `TemperatureCapabilityCache` 机制）。
+- 动态上下文（当前聚焦 App 名称与 Bundle ID、窗口标题、光标邻近/选中文本摘要、命中的高频热词子集）与待清洗转录文本统一采用 XML 标签包裹放入 **`user` 消息**；
+- **Magpie 推理档位参数**：根据 Magpie `/v1/models` 实测契约（`supported_parameters: ["tools", "tool_choice", "reasoning"]`），显式传入 **`"reasoning": {"effort": "low"}`** 将推理 Token 压至最低档（若切换至不支持 `reasoning` 字段的自定义端点则自动剥离重试）。
 
 ```text
 [System Message — 静态常量]
@@ -219,7 +218,7 @@ LLM 返回结果在注入光标前必须通过确定性安全校验，任一校�
 1. **空口糊口令识别**：输出精确等于 `EMPTY` 时，不向光标注入任何字符，灵动岛轻提示「未检测到有效语句」。
 2. **字数异常膨胀拦截**：当原稿 `>= 6` 个字符，而 LLM 输出长度超过原稿的 `2.2 倍 + 24 字符`（典型特征：把用户口述的一句 Prompt 当成指令展开写了一篇回答或一段代码），判定为 `suspectedInstructionExecution`，立即回退原稿。
 3. **套话前缀剥离/拦截**：若输出以 `"好的，"`、`"当然，"`、`"Here is the cleaned"`、`"<transcript>"` 或代码块围栏 ```` ``` ```` 开头且原稿并未口述该内容，立即拦截并回退原稿。
-4. **硬超时兜底**：默认单次纠错硬超时 **`1,500 ms`**（可配 `800–3,000 ms`），超时瞬间取消 HTTP Task 并上屏 L0 原稿，确保弱网下打字体验永不卡死。
+4. **硬超时兜底**：鉴于 `group/coding` 含轻量 `reasoning_tokens`（本机实测往返约 `1.6s–3.8s`），默认单次纠错硬超时设为 **`5,000 ms`**（可在设置中按模型速度调节 `1,000–10,000 ms`），超时瞬间取消 HTTP Task 并上屏 L0 原稿，确保打字体验永不卡死。
 
 ### 4.3 可选扩展：划选文本语音指令改写（Command Mode）
 
