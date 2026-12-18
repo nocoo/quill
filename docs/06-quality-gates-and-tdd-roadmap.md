@@ -220,7 +220,7 @@ quill/
   - 设置页上线「Larky 网关配置」与「测试连接」按钮（展示实时握手延迟与双栈 IPv6 白名单诊断提示），同步上线 `quill probe` 与 `quill doctor` CLI。
 - **M2 验收标准（Exit Criteria）**：
   1. **严格单通道隔离**：M2 Composition Root 仅启用 `MAI-2-RT` WebSocket（断言 Batch 2.5 与 LLM 调用次数恒为 `0`，断网不暗走 Batch）；
-  2. **四态票据账本、重复响应幂等与分段失败完整性闭环**：虚拟时钟验证 ① `< 900ms` 握手前松键与 `finishCapture()` SPSC 尾帧 + `< 40ms` 重采样尾片不丢尾字；② **两张在途票据 `[T1, T2]` 下重复投递同一 `T1` 结算事件，断言 `T2` 仍保持 `pending` 绝不提前 `.complete`，直至收到 `T2` 独立确认及其 `item` 终态后才完整收口**；③ **对照验证「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`」即时 `0ms` `.complete`，而「`completedText + failed` 且票据已清空」同样不等 deadline 即刻结束排空但严格降级返回 `.partial`（普通听写提示部分稿；M4 命令态无完整独立备份时零改写请求、零文档写入）**；④ 到达 `2,000ms` 截止时间时「已确认 `delta` + 未确认 `intermediate` + 缺 `.completed`」按音频顺序仅挽救已完成段与确认 `delta` 并标 `.partial`；热连接松键排空 **P50 `< 500 ms`**；
+  2. **四态票据账本、重复响应幂等与分段/票据失败完整性闭环**：虚拟时钟验证 ① `< 900ms` 握手前松键与 `finishCapture()` SPSC 尾帧 + `< 40ms` 重采样尾片不丢尾字；② **两张在途票据 `[T1, T2]` 下重复投递同一 `T1` 结算事件，断言 `T2` 仍保持 `pending` 绝不提前 `.complete`，直至收到 `T2` 独立确认及其 `item` 终态后才完整收口**；③ **三组即时排空对照验证：「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`（或已关联 `input_audio_buffer_commit_empty`）」即时 `0ms` `.complete`；而「`completedText + failed`（已有 `item` 失败）」以及「`T1 completedText + T2 已关联非空提交错误（无 item_id）`」均在票据结清后不等 deadline 即刻结束排空，但严格降级返回 `.partial`（普通听写提示并保留标明 `partial` 的 `T1`；M4 命令态在无独立完整 `MAI-2.5` 备份时 LLM 改写请求数 = `0`、文档写入数 = `0`）**；④ 到达 `2,000ms` 截止时间时「已确认 `delta` + 未确认 `intermediate` + 缺 `.completed`」按音频顺序仅挽救已完成段与确认 `delta` 并标 `.partial`；热连接松键排空 **P50 `< 500 ms`**；
   3. `L3` 回环 WS 桩与 `L4` `quill probe`（退出码 `0`/`2`/`3`）全绿。
 
 ---

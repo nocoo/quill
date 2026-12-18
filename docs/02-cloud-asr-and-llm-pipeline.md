@@ -123,16 +123,19 @@ public struct RealtimeItemState: Sendable, Equatable {
   - 每次发送 `commit` 生成唯一 `CommitTicket(id: UInt64, clientEventID: "quill-commit-\(id)")` 追加至 `pendingCommitQueue`；
   - 账本维护 `seenServerEventIDs: Set<String>`、`committedItemToTicket: [String: UInt64]`（`item_id -> ticket.id`）与 `settledClientEventIDs: Set<String>`；
   - **收到 `input_audio_buffer.committed`（含 `item_id`）**：**在触碰 `pendingCommitQueue` 出队之前**，先检查服务端 `event_id` 是否已见、或 `committedItemToTicket[item_id]` 是否已绑定过票据——**若已绑定则直接忽略该重复事件（绝不弹出队列中尚未获确认的 `T2`！）**；若 `pendingCommitQueue` 为空或 `previous_item_id` 链冲突，记 `hasUnattributedResponse = true` 保留未决态；校验通过后才将队首未结票据绑定至 `item_id`（登记 `OrderedItemMap[item_id] = .pending`）并移出队列；
-  - **收到错误事件（如 `input_audio_buffer_commit_empty`）**：**仅按可验证的请求关联字段（`error.event_id` / `client_event_id`）精确匹配结算**——先查 `settledClientEventIDs` 忽略重复投递，再从 `pendingCommitQueue` 中仅移除 `clientEventID` 精确匹配的那一张票据；**对缺少关联 ID 或无法唯一归属到单张未结票据的响应，一律保留在途票据为未决 `pending` 状态并置 `hasUnattributedResponse = true`，绝不用归属不明的响应宣告 `.complete`**。
+  - **收到错误事件（区分「已确认空提交」与「提交级业务失败」，不遗忘无 `item_id` 的失败票据）**：**仅按可验证的请求关联字段（`error.event_id` / `client_event_id`）精确匹配结算**——先查 `settledClientEventIDs` 忽略重复投递，再从 `pendingCommitQueue` 中仅移除 `clientEventID` 精确匹配的那一张票据，并**严格按错误码区分票据结算结果**：
+    - `error.code == "input_audio_buffer_commit_empty"`：记为 **`.settledEmptyCommit`**（合法空尾片提交，不计入失败票据）；
+    - **其他所有非空提交错误（服务端尚未创建 `item_id` 即失败）**：记入 **`failedCommitTickets.append((ticketID, error.code))`**（票据已结清不再空等，但本会话的提交失败事实被永久保留，无需伪造 `item_id`）；
+    - **缺少关联 ID 或无法唯一归属到单张未结票据的响应**：保留在途票据为未决 `pending` 状态并置 `hasUnattributedResponse = true`，绝不用归属不明的响应宣告 `.complete`。
 - **完整松键收口顺序（仅在 `AudioCaptureEngine.finishCapture()` 完成 SPSC 封口排空后触发；`Esc` `abortCapture()` 直接取消连接且零提交）**：
   1. **握手前松键保护**：若松键时 `session.updated` 尚未到达，标记 `finishRequested = true` 继续等待 `session.updated`（上限 `handshakeTimeout = 6s`）；超时则返回 `.failed(.handshakeTimeout)`。
   2. **排空尾片完整冲刷**：将 SPSC 环排空并经 `LinearPCMResampler.flushTail()` 输出的末片作为最后一帧 `input_audio_buffer.append` 发出，更新 `appendedBytesTotal`。
   3. **精确单次尾提交**：仅当 `appendedBytesTotal > committedBytesTotal` 时发送一次带 `"event_id": "quill-commit-\(id)"` 的 `input_audio_buffer.commit` 并入队票据。
   4. **严格分离「排空结束 (`isDrainSettled`)」与「整段成功 (`isCompleteSuccess`)」**：
      - **谓词一 · 排空结束（`isDrainSettled` — 决定何时停止等待）**：当 `pendingCommitQueue.isEmpty && !hasUnattributedResponse && orderedItems.values.allSatisfy(\.phase.isTerminal)` 时，无需继续等待 `drainMaxMs = 2,000ms` 截止时间，立即进入结算（注：纯连接静默本身绝不触发 `isDrainSettled`）；
-     - **谓词二 · 整段完整成功（`isCompleteSuccess` — 决定是否可标为 `.complete`）**：仅当 `isDrainSettled == true` **且不存在任何 `.failed` 分段（所有节点均为 `.completedText` 或 `.completedEmpty`）** 时才成立！此时非空拼接稿返回 **`.usable(text, completeness: .complete)`**（例如「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`」在 `0ms` 即刻完整成功），全空则返回 `.empty`；
-     - **存在失败分段或到达截止时间的部分挽救（严禁标 `.complete`）**：
-       - 若 `isDrainSettled == true` 但**含有至少一个 `.failed` 语音段**（例如第一段 `"把这段翻译成英文"` 成功、第二段 `"不对，只改最后一句"` 识别失败）：在 `0ms` 立即停止等待，若其余已完成段非空，**只能返回 `.usable(text, completeness: .partial)`**（无可用片段则直接返回 `.failed`）；
+     - **谓词二 · 整段完整成功（`isCompleteSuccess` — 决定是否可标为 `.complete`）**：仅当 `isDrainSettled == true` **且 `failedCommitTickets.isEmpty`（无失败票据）且不存在任何 `.failed` 节点（所有节点均为 `.completedText` 或 `.completedEmpty`）** 时才成立！此时非空拼接稿返回 **`.usable(text, completeness: .complete)`**（例如「`completedText + completedEmpty`」或带已关联 `input_audio_buffer_commit_empty` 的正常主段在 `0ms` 即刻完整成功），全空则返回 `.empty`；
+     - **存在失败票据、失败分段或到达截止时间的部分挽救（严禁标 `.complete`）**：
+       - 若 `isDrainSettled == true` 但 **`!failedCommitTickets.isEmpty`（如 `T2` 在服务端创建 `item_id` 前即返回已关联非空提交错误）或含有至少一个 `.failed` 语音段**：在 `0ms` 立即停止等待，若其余已完成段非空，**只能返回 `.usable(text, completeness: .partial)`**（无可用片段则直接返回 `.failed`）；
        - 若到达 `drainMaxMs = 2,000ms` 硬截止时间（或连接断开）仍有未结票据、未归属响应或 `.pending` 节点：按 `OrderedItemMap` 音频顺序拼接已完成段的 `.completedText` 与 `.pending` 段中**已确认的 `item.deltas.joined()`**（剔除 `intermediate` 与 `.completedEmpty`），非空返回 **`.usable(text, completeness: .partial)`**，为空返回 `.failed(.drainTimeout)`。
   5. **正常关流**：收口后发送 `closeCode = .normalClosure (1000)`。
 
