@@ -191,10 +191,11 @@ quill/
 - **TDD 先行规划测试（Red → Green，开发期逐项实现验收）**：
   1. `ObjCAudioExceptionBridgeTests` & `AudioRingBufferTests`：实测捕获故意抛出的 ObjC `NSException`；**暂停消费者、入队带唯一标记的尾帧、调用 `finishCapture()` 再恢复消费者，断言最终输出包含该尾标记且仅一次；同序列改调 `abortCapture()`（`Esc`）断言零冲刷零提交**；满环压入新帧断言丢新帧计数递增且消费者既有未读槽位零混帧污染；
   2. `QuillPathsTests` & `FileLockAndAtomicStoreTests`：`QUILL_TEST_MODE=1` 沙箱隔离、`quill.lock` 并发写不丢数据、损坏 JSON 自愈；
-  3. `PermissionsStateMachineTests` & `ShortcutSessionControllerTests`：五维能力建模（含 HID->Session Tap 降级、拒绝权限仍可菜单手动触发）、Hold/双击免提/单修饰键防组合冲突/`Esc` 全真值表；
+  3. `PermissionsStateMachineTests` & `ShortcutSessionControllerTests`：五维能力建模（含 HID->Session Tap 降级、拒绝权限仍可菜单手动触发）、Hold/双击免提/`HoldPendingChord(120ms)` 零联网组合键判定窗口/联网听写后禁止中途升级命令态/`Esc` 全真值表；
   4. `NotchGeometryResolverTests` & `SpeechSpectrumAnalyzerTests`：`screens[0]` 原点坐标翻转、7 频段 `vDSP` 频谱倾斜与 `400ms` 死麦零信号检测；
   5. `DemoMockEngineTests` & `TextInsertionEngineTests`：
-     - **授权先于能力选择反例**：同窗口原生输入框内等待期间换选区/改文本（`targetSnapshotDrifted`）、无非空元素身份（拒绝 `nil == nil`）、文本与 UTF-16 `range` 不对应，断言全部阻断在 `.denied` 终态（绝不落入通道 B 发 `V`）；
+     - **纯值 `validateUTF16Range` 边界与防崩溃拒绝测试**：覆盖负起点/负长度、`kCFNotFound (-1)`、`Int.max` 加法溢出边界、`location + length > count` 越界、拆分 Emoji UTF-16 代理对以及原始 `[UInt16]` 单元不相等，断言**零崩溃且通道 A 与通道 B 均不启动（零写入）**；
+     - **授权先于能力选择反例**：同窗口原生输入框内等待期间换选区/改文本（`targetSnapshotDrifted`）、无非空元素身份（拒绝 `nil == nil`），断言全部阻断在 `.denied` 终态（绝不落入通道 B 发 `V`）；
      - **`beforePasteKeyDown` 最终窗口反例**：以 `FakeInsertionBackend` 在 `beforePasteKeyDown` 前切同窗另一字段、同字段换选区、打开安全输入态及触发 `Esc`，断言不发 `V`、不改任一文档（若钩子置于已投递 `Command-down` 之后取消，断言仅发出配对 `Command-up` 收尾）；
      - **剪贴板实时所有权反例**：验证 `A -> T1 -> 用户复制 B -> 500ms 内 T2` 最终剪贴板严格为 **`B`**；验证 `写入 T1 -> 25ms 内用户复制 B -> 投递点` 断言**零粘贴投递且剪贴板保持 `B`**。
 - **里程碑能力隔离与 CI 范围（绝不透支 M2/M3 命令）**：
@@ -211,7 +212,7 @@ quill/
 - **TDD 先行测试（Red → Green）**：
   1. `LarkyEndpointResolverTests` & `LarkyCredentialChainTests`：双 `/mai/mai/v1/realtime?intent=transcription` 路径归一化、反 SSRF 校验、Keychain → 环境变量 → `~/.config/larky/keys/quill.env` 解析与密钥掩码；
   2. `AudioDownmixerTests` & `LinearPCMResamplerTests`：多声道下混、`48kHz`/`44.1kHz` → `16kHz Int16LE` 跨帧连续相位重采样；
-  3. `MaiRealtimeStreamClientTests`：早期未就绪音频帧预缓冲（防吞首字）、四态 `RealtimeItemPhase` 隔离、单次票据 `CommitTicket` 幂等结算、词边界安全 `dedupeHypothesis`、`15s` 连续语音强制分段、`input_audio_buffer_commit_empty` 单次消票及 `403 ip_not_allowed` 结构化错误提取；
+  3. `MaiRealtimeStreamClientTests`：早期未就绪音频帧预缓冲（防吞首字）、四态 `RealtimeItemPhase` 隔离、**按响应身份（`item_id` / `clientEventID`）出队前验重幂等结算（防两张在途票据 `[T1, T2]` 下 `T1` 重复结算事件误弹 `T2`，并对无唯一归属的错误保留未决态不宣告 `.complete`）**、词边界安全 `dedupeHypothesis`、`15s` 连续语音强制分段及 `403 ip_not_allowed` 结构化错误提取；
   4. `TextNormalizerTests`（L0 基础层）：`normalizeCjkSpacing` 中英排版空白规范化与静音判空短路；
   5. `QuillIntegrationTests`（`L3`）：启动本地回环真实 WebSocket Mock Larky 服务器，验证建连、流式分片推送、实时字幕流与异常断连恢复。
 - **工程与界面实现**：
@@ -219,7 +220,7 @@ quill/
   - 设置页上线「Larky 网关配置」与「测试连接」按钮（展示实时握手延迟与双栈 IPv6 白名单诊断提示），同步上线 `quill probe` 与 `quill doctor` CLI。
 - **M2 验收标准（Exit Criteria）**：
   1. **严格单通道隔离**：M2 Composition Root 仅启用 `MAI-2-RT` WebSocket（断言 Batch 2.5 与 LLM 调用次数恒为 `0`，断网不暗走 Batch）；
-  2. **四态票据账本与尾音排空闭环**：虚拟时钟验证 ① `< 900ms` 握手前松键与 `finishCapture()` SPSC 尾帧 + `< 40ms` 重采样尾片不丢尾字；② **「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`」在 `0ms` 立即收敛，无需耗尽 `2,000ms` 截止时间**；③ 纯连接静默绝不把 `.pending` 判为完成，到达 `2,000ms` 截止时间时「已确认 `delta` + 未确认 `intermediate` + 缺 `.completed`」严格按音频顺序保留已完成段与确认 `delta`（剔除 `intermediate`）并标 `.partial`（绝不谎报完整成功）；热连接松键排空 **P50 `< 500 ms`**；
+  2. **四态票据账本、重复响应幂等与分段失败完整性闭环**：虚拟时钟验证 ① `< 900ms` 握手前松键与 `finishCapture()` SPSC 尾帧 + `< 40ms` 重采样尾片不丢尾字；② **两张在途票据 `[T1, T2]` 下重复投递同一 `T1` 结算事件，断言 `T2` 仍保持 `pending` 绝不提前 `.complete`，直至收到 `T2` 独立确认及其 `item` 终态后才完整收口**；③ **对照验证「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`」即时 `0ms` `.complete`，而「`completedText + failed` 且票据已清空」同样不等 deadline 即刻结束排空但严格降级返回 `.partial`（普通听写提示部分稿；M4 命令态无完整独立备份时零改写请求、零文档写入）**；④ 到达 `2,000ms` 截止时间时「已确认 `delta` + 未确认 `intermediate` + 缺 `.completed`」按音频顺序仅挽救已完成段与确认 `delta` 并标 `.partial`；热连接松键排空 **P50 `< 500 ms`**；
   3. `L3` 回环 WS 桩与 `L4` `quill probe`（退出码 `0`/`2`/`3`）全绿。
 
 ---
@@ -248,8 +249,8 @@ quill/
 
 - **TDD 先行测试（Red → Green）**：
   1. `SelectedTextExtractorTests`：
-     - 覆盖 `none`（AX 明确零长选区，绝不探测）、四重证明 `verifiedEditable`（验证仅有可编辑角色、无元素身份、或文本与 UTF-16 `range` 在 `AXValue` 中不对应时**拒绝授权原地替换**）、`verifiedReadOnly`（只读网页选区只译入剪贴板不发 `⌘V`）；
-     - **`.unsupportedByAX` 私密哨兵剪贴板零泄露测试**：在假剪贴板写入合成私密哨兵文本且目标为 `.unsupportedByAX` 时，只按通用语音指令热键（`Fn + ⌃`）断言**剪贴板读取数 = `0`、模型请求数 = `0`、文档写入数 = `0`**（且不降级为覆盖式听写）；仅在显式触发独立「剪贴板语音指令」并确认 `(快照, 目的端)` 后才发送该指定快照，且结果**零自动写文档**；
+     - 覆盖 `none`（AX 明确零长选区，绝不探测）、共用 `validateUTF16Range` 四重证明 `verifiedEditable`（纯值测试负值、`kCFNotFound`、溢出边界、越界、拆分代理对及原始 `[UInt16]` 不相等时**零崩溃且两个写通道均不启动**）、`verifiedReadOnly`（只读网页选区只译入剪贴板不发 `⌘V`）；
+     - **真实按键序列与 `.unsupportedByAX` 全程零请求/零剪贴板读取测试**：在假剪贴板写入合成私密哨兵文本且目标为 `.unsupportedByAX`（或 `.none`）时，喂入真实两步顺序 `flagsChanged`（如先按 `Fn`、让排队的异步 transport 动作运行、再按 `⌃` 完成共享前缀指令键，以及直接触发默认 `⌃ + ⌥ + Space` 指令键），**从第一次物理按键起全程计数断言：WS 建连数 = `0`、模型调用数 = `0`、剪贴板读取数 = `0`、文档写入数 = `0`**（且听写一旦超过 `120ms` 已联网启动，再按 `⌃` 绝不升级为命令态）；仅在显式触发独立菜单「剪贴板语音指令」并确认 `(快照, 目的端)` 后才发送该绑定快照，且结果**零自动写文档**；
      - 安全禁区与超限前置拒止断言：`SecurityGate` 锁定时零读取；`7,999` / `8,000` / `8,001` 字及组合 Emoji 边界测试，断言 `> 8,000` 字（或 `> 16,000` UTF-16 / `> 32 KB`）时**零模型调用、零文档写入**（绝不截断后覆盖原文）；
   2. `IntentModeResolverTests` & `CommandTransformationTests`：
      - 无选区按普通主快捷键说 `"帮我翻译这段话"` 恒输出字面句子（零剪贴板读取）；

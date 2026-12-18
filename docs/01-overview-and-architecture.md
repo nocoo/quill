@@ -112,9 +112,9 @@ sequenceDiagram
     participant LLM as 快速 LLM (可选)
     participant X as CursorTextInjector
 
-    U->>S: 按下快捷键 (t = 0ms)
-    S->>X: 锁定焦点进程、AX 文本快照与 SecureInput 状态 (< 3ms)
-    par 并行瞬时启动
+    U->>S: 按下快捷键 (t = 0ms; 单修饰键若存在前缀组合窗口则先本地缓冲 120ms 零联网判别)
+    S->>X: 安全门判定 -> 锁定焦点元素与四重校验 AX 快照 (< 3ms)
+    par 确认为有效会话后启动 (无选区通用指令键在此前即零联网拒止)
         S->>I: 展开灵动岛双翼声波态 (< 16ms)
         S->>A: 新建 AVAudioEngine 采集 -> 16kHz PCM16 内存缓冲
         S->>RT: 建连 wss://.../mai/mai/v1/realtime + session.update

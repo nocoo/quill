@@ -79,7 +79,7 @@ Quill 启动及发起请求时按以下确定性顺序解析网关地址与密�
    ```
    - **严禁传 `transcription.prompt`**：实测 `mai-transcribe-2-streaming` 会直接返回 `{"type": "error", "error": {"code": "invalid_value", "message": "'prompt' parameter is not supported"}}`。
    - **语种策略**：默认省略 `transcription.language` 启用多语种识别；仅当用户在设置中显式锁定单一语种（如 `"zh"`、`"en"`、`"ja"`）时填入。
-   - **客户端分段控制（`turn_detection: null`）**：由客户端本地音频 RMS 静音分段器（连续静音 `>= 850ms`）以及**连续说话满 `15s` 强制切片器（`maxContinuousSpeechMs = 15_000`）**主动发送 `{"type": "input_audio_buffer.commit"}`，防止长段连续口述卡在未确认缓冲中。
+   - **客户端分段控制（`turn_detection: null`）**：由客户端本地音频 RMS 静音分段器（连续静音 `>= 850ms`）以及**连续说话满 `15s` 强制切片器（`maxContinuousSpeechMs = 15_000`）**主动发送带唯一请求关联 ID 的 `{"type": "input_audio_buffer.commit", "event_id": "quill-commit-<ticketID>"}`，防止长段连续口述卡在未确认缓冲中。
 3. **收到 `session.updated`**：
    按序冲刷本地暂存队列中的 `input_audio_buffer.append` 帧，切换流状态为 `streaming`（注：跨太平洋连接 `Central US` 冷启动 TLS + WebSocket 握手至 `session.updated` 实测约 `900–1,100 ms`，本地 `256` 片预缓冲队列是确保按下即说零丢首字的关键）。
    - **实测服务端完整事件流序列**：`session.created` → `session.updated` → `conversation.item.input_audio_transcription.intermediate` → `conversation.item.input_audio_transcription.delta` → `input_audio_buffer.committed` → `conversation.item.added` → `conversation.item.done` → `conversation.item.input_audio_transcription.completed`。
@@ -115,21 +115,25 @@ public struct RealtimeItemState: Sendable, Equatable {
 **词边界安全重叠去重（`dedupeHypothesis`）**：
 在消除 `confirmed` 尾部与 `intermediate` 头部的重叠子串时，必须校验重叠边界两侧不能同时是 ASCII 字母数字（`[A-Za-z0-9]`），防止 `"makes"` + `"sense"` 因单字母 `'s'` 重叠被误裁成 `"makes ense"`；同时单汉字重叠且 `intermediate.count > 1` 时不裁剪，避免跨短语误吞同字。
 
-### 2.4 单写者票据提交账本与松键收口（`RealtimeCommitLedger` + 完整性分级）
+### 2.4 按响应身份幂等的票据提交账本与松键收口（`RealtimeCommitLedger`）
 
-为彻底根治「冷握手完成前松键（`< 900ms` 短句）」「空辅助节点卡死超时」以及「静默计时器把未完成节点误判为完整成功或丢弃已确认 `delta`」的竞态，RT 客户端由单一 Actor 按采样顺序维护**单次结算票据账本**：
+为彻底根治「冷握手完成前松键」「重复结算事件误弹后续在途票据」以及「把含失败分段的残缺语音误判为 `.complete` 触发命令改写」的缺陷，RT 客户端由单一 Actor 维护**先验重、后消票**的提交账本，并严格区分**「排空结束（不用再等）」**与**「整段完整成功（允许命令改写）」**两个独立谓词：
 
-- **账本状态与单次票据结算**：
-  - `appendedBytesTotal`（累计已发 `append` 字节）、`committedBytesTotal`（累计已发 `commit` 覆盖字节）、`finishRequested: Bool`；
-  - `pendingCommitQueue: [CommitTicket]` + `settledTicketIDs: Set<UInt64>`：每次发出 `input_audio_buffer.commit` 生成唯一递增 `CommitTicket(id)` 入队；收到 `input_audio_buffer.committed`（立即在 `OrderedItemMap` 中确保对应 `item_id` 登记为 `.pending`）或收到 `error.code == "input_audio_buffer_commit_empty"` 时，按 FIFO 弹出队首票据并记入 `settledTicketIDs`，保证**每一笔 `commit` 按身份至多结算一次（绝不重复扣减或下溢）**。
+- **票据结构与出队前按响应身份幂等校验（防 `[T1, T2]` 重复事件误消 `T2`）**：
+  - 每次发送 `commit` 生成唯一 `CommitTicket(id: UInt64, clientEventID: "quill-commit-\(id)")` 追加至 `pendingCommitQueue`；
+  - 账本维护 `seenServerEventIDs: Set<String>`、`committedItemToTicket: [String: UInt64]`（`item_id -> ticket.id`）与 `settledClientEventIDs: Set<String>`；
+  - **收到 `input_audio_buffer.committed`（含 `item_id`）**：**在触碰 `pendingCommitQueue` 出队之前**，先检查服务端 `event_id` 是否已见、或 `committedItemToTicket[item_id]` 是否已绑定过票据——**若已绑定则直接忽略该重复事件（绝不弹出队列中尚未获确认的 `T2`！）**；若 `pendingCommitQueue` 为空或 `previous_item_id` 链冲突，记 `hasUnattributedResponse = true` 保留未决态；校验通过后才将队首未结票据绑定至 `item_id`（登记 `OrderedItemMap[item_id] = .pending`）并移出队列；
+  - **收到错误事件（如 `input_audio_buffer_commit_empty`）**：**仅按可验证的请求关联字段（`error.event_id` / `client_event_id`）精确匹配结算**——先查 `settledClientEventIDs` 忽略重复投递，再从 `pendingCommitQueue` 中仅移除 `clientEventID` 精确匹配的那一张票据；**对缺少关联 ID 或无法唯一归属到单张未结票据的响应，一律保留在途票据为未决 `pending` 状态并置 `hasUnattributedResponse = true`，绝不用归属不明的响应宣告 `.complete`**。
 - **完整松键收口顺序（仅在 `AudioCaptureEngine.finishCapture()` 完成 SPSC 封口排空后触发；`Esc` `abortCapture()` 直接取消连接且零提交）**：
-  1. **握手前松键保护**：若松键时 `session.updated` 尚未到达，标记 `finishRequested = true`（保留预缓冲队列），继续等待 `session.updated`（上限 `handshakeTimeout = 6s`）；就绪后立即执行步骤 2–5，超时则返回 `.failed(.handshakeTimeout)`。
-  2. **排空尾片完整冲刷**：将 SPSC 环排空并经 `LinearPCMResampler.flushTail()` 输出的最后一片（含不足 `40ms` 尾数样本）作为末帧 `input_audio_buffer.append` 发出，更新 `appendedBytesTotal`。
-  3. **精确单次尾提交**：仅当 `appendedBytesTotal > committedBytesTotal` 时发送一次 `{"type": "input_audio_buffer.commit"}` 并入队一张 `CommitTicket`。
-  4. **无静默假成功的确定性结算与截止时间挽救**：
-     - **零额外等待完整收敛（`completeness = .complete`）**：一旦 **`pendingCommitQueue.isEmpty` 且 `OrderedItemMap` 中所有已登记 `item` 的 `phase.isTerminal == true`**（含主段 `.completedText` + 辅助空段 `.completedEmpty`），**立即在 `0ms` 判定完整收口**，无需空等超时；
-     - **严禁以静默冒充完成**：连接静默本身**绝不能**将未结算 `CommitTicket` 或仍处 `.pending` 的 `item` 判为 `.complete`；必须持续等待直至上述终态条件满足或到达明确硬截止时间 `drainMaxMs = 2,000ms`（或连接中途断开）；
-     - **截止时间有序部分挽救（`completeness = .partial`）**：若到达 `drainMaxMs = 2,000ms` 仍有未结票据或 `.pending` 节点，严格按 `OrderedItemMap` 音频先后顺序拼接：已完成节点的 `.completedText` + 仍处 `.pending` 节点中**有凭据的已确认 `item.deltas.joined()`**（`.completedEmpty` 跳过，**严禁将未确认滚动假设 `item.intermediate` 混入结果冒充定稿**）。非空则输出 `.usable(text: salvaged, completeness: .partial)`（绝不谎报 `.complete`）；为空则输出 `.failed(.drainTimeout)`。
+  1. **握手前松键保护**：若松键时 `session.updated` 尚未到达，标记 `finishRequested = true` 继续等待 `session.updated`（上限 `handshakeTimeout = 6s`）；超时则返回 `.failed(.handshakeTimeout)`。
+  2. **排空尾片完整冲刷**：将 SPSC 环排空并经 `LinearPCMResampler.flushTail()` 输出的末片作为最后一帧 `input_audio_buffer.append` 发出，更新 `appendedBytesTotal`。
+  3. **精确单次尾提交**：仅当 `appendedBytesTotal > committedBytesTotal` 时发送一次带 `"event_id": "quill-commit-\(id)"` 的 `input_audio_buffer.commit` 并入队票据。
+  4. **严格分离「排空结束 (`isDrainSettled`)」与「整段成功 (`isCompleteSuccess`)」**：
+     - **谓词一 · 排空结束（`isDrainSettled` — 决定何时停止等待）**：当 `pendingCommitQueue.isEmpty && !hasUnattributedResponse && orderedItems.values.allSatisfy(\.phase.isTerminal)` 时，无需继续等待 `drainMaxMs = 2,000ms` 截止时间，立即进入结算（注：纯连接静默本身绝不触发 `isDrainSettled`）；
+     - **谓词二 · 整段完整成功（`isCompleteSuccess` — 决定是否可标为 `.complete`）**：仅当 `isDrainSettled == true` **且不存在任何 `.failed` 分段（所有节点均为 `.completedText` 或 `.completedEmpty`）** 时才成立！此时非空拼接稿返回 **`.usable(text, completeness: .complete)`**（例如「正常主段 `.completedText` + 已完成空辅助段 `.completedEmpty`」在 `0ms` 即刻完整成功），全空则返回 `.empty`；
+     - **存在失败分段或到达截止时间的部分挽救（严禁标 `.complete`）**：
+       - 若 `isDrainSettled == true` 但**含有至少一个 `.failed` 语音段**（例如第一段 `"把这段翻译成英文"` 成功、第二段 `"不对，只改最后一句"` 识别失败）：在 `0ms` 立即停止等待，若其余已完成段非空，**只能返回 `.usable(text, completeness: .partial)`**（无可用片段则直接返回 `.failed`）；
+       - 若到达 `drainMaxMs = 2,000ms` 硬截止时间（或连接断开）仍有未结票据、未归属响应或 `.pending` 节点：按 `OrderedItemMap` 音频顺序拼接已完成段的 `.completedText` 与 `.pending` 段中**已确认的 `item.deltas.joined()`**（剔除 `intermediate` 与 `.completedEmpty`），非空返回 **`.usable(text, completeness: .partial)`**，为空返回 `.failed(.drainTimeout)`。
   5. **正常关流**：收口后发送 `closeCode = .normalClosure (1000)`。
 
 ---
@@ -270,10 +274,10 @@ LLM 返回结果属于风险受控的启发式增强（非形式化语义证明�
    若捕获到的 `selectedText` 超过安全转换上限（**`> 8,000` Unicode 标量 或 `> 16,000` UTF-16 代码单元 或 `> 32 KB` UTF-8 字节**），**在发起任何 LLM 请求之前立即中止原地改写**，灵动岛提示「选区超过 8,000 字上限 · 请分段选择」，确保**零模型调用、零文档写入**（绝不允许把截断后的前 8,000 字翻译结果覆盖回用户 9,000 字的真实选区导致尾部数据丢失）。
 2. **无可读选区时的严格快捷键语义隔离（`SelectionSnapshot == .none` 或 `.unsupportedByAX` · 严禁隐式读取系统剪贴板）**：
    - **按下普通主听写快捷键**：恒走 **Dictation Mode（字面听写纠错模式）**，**零剪贴板读取**（不附带 `<selected_text>`）。即使口述 `"帮我翻译这段话"`，也严格作为字面听写文本输出 `"帮我翻译这段话。"`；
-   - **按下通用「指令快捷键」（如 `Fn + ⌃`）**：当处于 `.none` 或 `.unsupportedByAX` 时，**立即前置拒止（剪贴板读取次数 = `0`、ASR/LLM 请求数 = `0`、文档写入数 = `0`）**，**既不暗中读取可能残留私密便笺的 `NSPasteboard.general` 上传给模型，也不静默降级为覆盖式听写**！灵动岛直接提示「当前无可读选区 · 若需处理剪贴板请从菜单启用显式剪贴板指令」；
+   - **按下通用「指令快捷键」（默认 `⌃ + ⌥ + Space`，不与立即起网的听写键共享前缀；若用户自定义为共享单修饰键前缀的组合，须经 `03 §2.2` 的 `HoldPendingChord` 本地零联网判定窗口）**：当处于 `.none` 或 `.unsupportedByAX` 时，**从第一次物理按键起即全程零网络建连、零模型请求（WS 建连数 = `0`、Batch/LLM 请求数 = `0`、剪贴板读取数 = `0`、文档写入数 = `0`）**，**既不暗中读取 `NSPasteboard.general`，也不静默降级为覆盖式听写**；灵动岛直接提示「当前无可读选区 · 若需处理剪贴板请从菜单启用显式剪贴板指令」；
    - **语义独立的显式剪贴板指令入口（`对当前剪贴板执行语音指令…`）**：仅当用户从菜单栏显式触发该独立操作（或在本地确认框手动粘贴文本）时，先通过 `SecurityGate`、超限校验与远端上下文授权检查，向用户展示待发送剪贴板摘要及**确切目的端（`发送至 <llmOrigin> · <model>`）**；用户确认后才将确认瞬间的文本快照与目的端绑定并发起语音指令，生成结果仅呈现在预览卡片/剪贴板，**绝不自动向任何后台文档合成写入**。
 3. **已验证存在 AX 选中文字**：
-   - **`verifiedEditable(element, fullValueUTF16, text, utf16Range)`（已证明选区位于可写 AX 控件且 `utf16Range` 与 `fullValue` 子串完全对应）**：走 **Command Mode**，仅在写前重验同一元素、`fullValue` 与 `utf16Range` 均未漂移时**仅通过通道 A（AX 原地写入 + 回读校验）替换**；若 AX 原地写入失败或无法证明未变，**绝不退回全局 `⌘V`**，改为结果进剪贴板并在灵动岛提示手动粘贴；
+   - **`verifiedEditable(fullUnits, text, checkedRange)`（已通过共用 `validateUTF16Range` 证明选区位于可写 AX 控件且 `Array(fullUnits[checkedRange]) == Array(text.utf16)` 原始单元完全相等）**：走 **Command Mode**，仅在写前重验同一元素、`fullUnits` 与 `checkedRange` 均未漂移时**仅通过通道 A（AX 原地写入 + 原始 `UInt16` 回读校验）替换**；若 AX 原地写入失败或无法证明未变，**绝不退回全局 `⌘V`**，改为结果进剪贴板并在灵动岛提示手动粘贴；
    - **`verifiedReadOnly(text)`（如在 Safari 只读网页划选外文段落说「帮我翻译这段话」）**：正常执行 Command Mode 翻译，由于目标只读，**绝不向目标窗口合成 `⌘V`**，自动将译文写入剪贴板并在灵动岛提示「译文已复制到剪贴板」。
 
 #### Command Mode 静态前缀契约与护栏差异
@@ -296,5 +300,5 @@ Hard contract:
 预期输出（直接原地替换原英文选区）：`TCP 连接在其生命周期内会经历一系列状态变迁。`
 
 - **Command Mode 下的失败零写铁律（`.commandAbortedNoWrite`）与护栏规则**：
-  1. **与听写回退彻底隔离（含不完整语音指令拦截）**：在 Command Mode 下，一旦发生 **ASR 结果为非完整截断稿（`completeness == .partial`，绝不拿残缺指令如 `"不要翻译..."` 自动改写原文）、LLM 未启用、远端上下文未授权、网络不可达、HTTP 非 200、HTTP 200 内嵌 `error`、空输出、安全拦截、超时（默认 `5,000 ms`）或 `Esc` 取消**，结果一律归入 **`.commandAbortedNoWrite(reason)`**——**绝对禁止**套用听写态的 `.rawFallback` 把用户的口头指令粘贴覆盖掉用户原本选中的正文！所有异常路径必须 100% 保持原文档零写入，并在灵动岛显示失败原因。
+  1. **与听写回退彻底隔离（含失败分段/不完整语音指令前置阻断）**：在 Command Mode 下，一旦发生 **ASR 结果为 `.partial`（含任意分段 `.failed` 或截止时间未收口——除非 `hybrid` 模式下独立的完整 `MAI-2.5` 批处理成功产出 `.complete` 整句挽救，否则在发起任何 LLM 改写请求前即直接中止，确保零改写请求、零文档写入）、LLM 未启用、远端上下文未授权、网络不可达、HTTP 非 200、HTTP 200 内嵌 `error`、空输出、安全拦截、超时（默认 `5,000 ms`）或 `Esc` 取消**，结果一律归入 **`.commandAbortedNoWrite(reason)`**——**绝对禁止**套用听写态的 `.rawFallback` 把用户的口头指令粘贴覆盖掉用户原本选中的正文！所有异常路径必须 100% 保持原文档零写入，并在灵动岛显示失败原因。
   2. **合法长度豁免与套话剥离**：翻译（如简短中文译为英文长句）合法超过输入 `2.2` 倍，因此豁免 `2.2x` 膨胀比限制（改设绝对输出上限 `64 KB`），并剥离意外前导的 `"好的，翻译如下："` / `"Here is the translation:"` 等套话。

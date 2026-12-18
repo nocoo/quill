@@ -68,7 +68,12 @@ CoreAudio 的 `AVAudioEngine.inputNode.installTap` 回调运行在**硬实时音
 
 **自产合成事件隔离、冲突优先级与休眠自愈**：
 1. **自产事件过滤（防自回环）**：Quill 投递的所有合成 `CGEvent` 统一写入魔数标记 `event.setIntegerValueField(.eventSourceUserData, value: 0x5155494C4C)`；`GlobalEventTapService` 入口首先检查该字段，命中即原样放行，绝不把自身合成事件误判为用户按键或组合键。
-2. **单修饰键整个持键期组合冲突消除**：当主热键设为单修饰键（如 `Fn` 或 `Right ⌥`）时，在用户按下该修饰键且**尚未开口产生有效语音帧**期间，一旦按下任何其他非目标按键（如 `Fn + 方向键`、`Right ⌥ + 字母`；若匹配独立配置的指令组合键 `Fn + ⌃` 则原子升级为 `CommandMode`）或点击鼠标，立即走 `.abortAsComboKey` 静默取消录音并放行组合键。
+2. **前缀解耦与组合键零联网判定窗口（根治先按 `Fn` 已起网再按修饰键升级的请求泄漏）**：
+   - **默认无前缀重叠绑定**：默认主听写热键为 `Fn`，默认通用语音指令热键为 **`⌃ + ⌥ + Space`**（两者不共享触发前缀，按下指令键瞬间修饰键已齐备，可直接做前置选区校验）；
+   - **单修饰键前缀判定窗口（`HoldPendingChord = 120ms`，仅本地缓冲、零网络建连）**：只要主听写热键设为单修饰键（如 `Fn` 或 `Right ⌥`），尤其是当用户将指令键自定义为共享该修饰键前缀的组合（如 `Fn + ⌃`）时，按下首枚修饰键 `Fn` **仅进入 `HoldPendingChord` 本地内存缓冲态——此窗口内严格禁止发起 RT WebSocket 建连、HTTP 请求或剪贴板读取**！
+     - `120ms` 内按齐指令组合键（如 `Fn + ⌃`）：在尚未发起任何网络连接前直接切入 `CommandMode` 预检；若当前为 `.none` 或 `.unsupportedByAX`，**从第一次物理按键起全程 WS 建连数 = `0`、模型调用数 = `0`、剪贴板读取数 = `0`、文档写入数 = `0`**，直接拒止提示；
+     - `120ms` 内按下其他非目标按键（如 `Fn + 方向键`）或点击鼠标：走 `.abortAsComboKey` 静默取消，同样**零云端建连浪费**；
+     - `120ms` 到期仍仅单按该修饰键：正式转入 `HoldListening`（锁定为普通 `DictationMode`）并启动 RT WebSocket 建连；**规定听写会话一旦开始联网（进入 `HoldListening`），后续再按任何修饰键一律禁止中途升级为 `CommandMode`**。
 3. **Tap 降级与超时自愈**：创建主动 Tap 时若 `.cghidEventTap` 返回 `nil`（标准受限账户或特定系统策略），自动回退尝试 `.cgSessionEventTap`，并将真实后端可用态上报给 `PermissionsManager`（绝不只看 `AXIsProcessTrusted()` 假报热键就绪）；收到 `.tapDisabledByTimeout` / `.tapDisabledByUserInput` 或系统睡眠唤醒通知时立即重新 `tapEnable` 并广播 `.backendReset` 清空悬空修饰键计数。
 
 ### 2.2 统一会话状态机（支持按住说、双击免提锁定、指令改写与取消）
@@ -78,16 +83,24 @@ CoreAudio 的 `AVAudioEngine.inputNode.installTap` 回调运行在**硬实时音
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> HoldListening: 按下主热键 (t0)\n[若有划选文本+指令修饰键则标记 CommandMode]
-    HoldListening --> Refining: 松开主热键 (持键 > 300ms)\n立即提交收口
-    HoldListening --> AwaitDoubleTap: 松开主热键 (持键 <= 300ms)\n保持录音等待 280ms 双击窗口
-    AwaitDoubleTap --> LatchedListening: 280ms 内再次按下主热键\n切换为免提锁定态 (灵动岛显示停止按钮)
-    AwaitDoubleTap --> CancelShortTap: 280ms 超时且有效语音 < 180ms\n判定误触静默收起
-    AwaitDoubleTap --> Refining: 280ms 超时且已录到有效短词\n正常提交收口
+    Idle --> CommandPrecheck: 按下无前缀重叠指令热键 (如 ⌃+⌥+Space)
+    CommandPrecheck --> HoldListening: 已获 verifiedEditable / verifiedReadOnly 选区\n(启动 CommandMode 录音与联网)
+    CommandPrecheck --> Idle: 无选区或 unsupportedByAX\n(零 WS 建连 · 零读剪贴板 · 零写文档 · 弹提示)
+    Idle --> HoldPendingChord: 按下单修饰主热键 (如 Fn, t0)\n[120ms 仅本地音频缓冲 · 零联网]
+    HoldPendingChord --> CommandPrecheck: 120ms 内按齐共享前缀指令组合键 (如 Fn+⌃)
+    HoldPendingChord --> Idle: 120ms 内按下其他非目标键/鼠标 (.abortAsComboKey 零联网)
+    HoldPendingChord --> HoldListening: 120ms 到期仍单按 (锁定普通听写 · 启动 WS · 禁再升级命令态)
+    HoldListening --> Refining: 松开热键 (持键 > 300ms) 立即提交收口
+    HoldListening --> AwaitDoubleTap: 松开热键 (持键 <= 300ms) 等待 280ms 双击窗口
+    HoldPendingChord --> AwaitDoubleTap: 120ms 内松开单修饰键 等待 280ms 双击窗口
+    AwaitDoubleTap --> LatchedListening: 280ms 内再次按下主热键 (锁定普通免提听写)
+    AwaitDoubleTap --> CancelShortTap: 280ms 超时且有效语音 < 180ms 静默收起
+    AwaitDoubleTap --> Refining: 280ms 超时且已录到有效短词 正常提交
     LatchedListening --> Refining: 再次单击主热键 或 点击灵动岛停止按钮
-    HoldListening --> Idle: 按下 Esc (丢弃音频 & 取消云端请求)
-    LatchedListening --> Idle: 按下 Esc (丢弃音频 & 取消云端请求)
-    Refining --> Idle: 按下 Esc (中止云端等待 & 禁止迟到文本上屏)
+    HoldPendingChord --> Idle: 按下 Esc
+    HoldListening --> Idle: 按下 Esc (abortCapture 丢弃音频 & 取消请求)
+    LatchedListening --> Idle: 按下 Esc (abortCapture 丢弃音频 & 取消请求)
+    Refining --> Idle: 按下 Esc (中止等待 & 禁止迟到文本上屏)
     Refining --> Idle: 文本注入完成
 ```
 
@@ -95,17 +108,22 @@ stateDiagram-v2
 
 | 当前状态 | 输入事件 | 条件谓词 | 下一状态 | 触发动作（`ShortcutAction`） |
 | --- | --- | --- | --- | --- |
-| `Idle` | `primaryDown` | 无 | `HoldListening` | `.startSession(mode: .hold)` |
-| `Idle` | `toggleShortcutDown` | 配置了独立免提键 | `LatchedListening` | `.startSession(mode: .latched)` |
-| `HoldListening` | `commandChordDown` | 匹配独立指令组合键（如持 `Fn` 再按 `⌃`） | `HoldListening` | `.upgradeToCommandMode` |
-| `HoldListening` | `otherKeyOrMouse` | 单修饰键触发且尚未锁定有效语音帧时按了其他键 | `Idle` | `.abortAsComboKey`（静默取消，不弹错误） |
+| `Idle` | `commandShortcutDown` | 无前缀重叠指令键且选区为 `.none`/`.unsupportedByAX`/超限 | `Idle` | `.rejectCommandBeforeNetwork`（**0 WS 建连、0 读剪贴板、0 写文档**） |
+| `Idle` | `commandShortcutDown` | 无前缀重叠指令键且选区为 `verifiedEditable`/`verifiedReadOnly` | `HoldListening` | `.startNetworkSession(intent: .command)` |
+| `Idle` | `modifierPrimaryDown` | 单修饰主热键（如 `Fn`） | `HoldPendingChord` | `.startLocalBufferOnly(window: 120ms)`（**严禁联网**） |
+| `Idle` | `nonModifierPrimaryDown` | 非单修饰主热键（如 `F5` / `⌥+Space`） | `HoldListening` | `.startNetworkSession(intent: .dictation)` |
+| `HoldPendingChord` | `commandChordCompleted` | `120ms` 内补齐共享前缀指令键（如 `Fn + ⌃`）且无有效 AX 选区 | `Idle` | `.rejectCommandBeforeNetwork`（销毁本地缓冲，**全程 0 WS 建连、0 请求**） |
+| `HoldPendingChord` | `commandChordCompleted` | `120ms` 内补齐共享前缀指令键且具可证明 AX 选区 | `HoldListening` | `.startNetworkSession(intent: .command)`（携带已缓冲首字帧建连） |
+| `HoldPendingChord` | `otherKeyOrMouse` | `120ms` 内按下其他组合键或点击鼠标 | `Idle` | `.abortAsComboKey`（销毁本地缓冲，**0 WS 建连**） |
+| `HoldPendingChord` | `chordGraceTimeout(120ms)` | 未按其他键 | `HoldListening` | `.promoteToLockedDictationAndConnect`（**此后禁升级为 `CommandMode`**） |
+| `HoldListening` | `commandChordCompleted` | 会话已进入联网听写态 | `HoldListening` | `.ignoreLateCommandUpgrade`（保持普通听写，禁止事后串入命令态） |
 | `HoldListening` | `primaryUp` | `heldDuration > 300ms` 或禁用双击锁定 | `Refining` | `.finishAndTranscribe` |
-| `HoldListening` | `primaryUp` | `heldDuration <= 300ms` 且开启双击锁定 | `AwaitDoubleTap` | `.armDoubleTapTimer(280ms)` |
-| `AwaitDoubleTap` | `primaryDown` | 窗口未超时 | `LatchedListening` | `.latchToHandsFree`（灵动岛展开停止按钮） |
+| `HoldPendingChord` / `HoldListening` | `primaryUp` | `heldDuration <= 300ms` 且开启双击锁定 | `AwaitDoubleTap` | `.armDoubleTapTimer(280ms)` |
+| `AwaitDoubleTap` | `primaryDown` | 窗口未超时 | `LatchedListening` | `.latchToHandsFree`（锁定普通听写并确保联网，灵动岛展开停止按钮） |
 | `AwaitDoubleTap` | `doubleTapTimeout` | 有效语音 `< 180ms` | `Idle` | `.discardAccidentalTap` |
 | `AwaitDoubleTap` | `doubleTapTimeout` | 有效语音 `>= 180ms` | `Refining` | `.finishAndTranscribe` |
 | `LatchedListening` | `primaryDown` / `uiStopTap` | 已完成首次抬键布防 | `Refining` | `.finishAndTranscribe` |
-| 任意活跃态 | `escapeDown` | 非自动重复按键 | `Idle` | `.cancelImmediately`（递增 `sessionGeneration` 作废在途网络回调） |
+| 任意活跃态 | `escapeDown` | 非自动重复按键 | `Idle` | `.cancelImmediately`（`abortCapture` + 递增 `sessionGeneration` 作废回调） |
 
 ---
 
@@ -122,11 +140,11 @@ stateDiagram-v2
    安全门放行且 `AXIsProcessTrusted()` 为真时，采集不可伪造的目标绑定元组：
    - `capturedGeneration: UInt64`、`capturedPID: pid_t`、`bundleIdentifier`、`appName`；
    - `capturedWindow: AXUIElement` 与 `capturedElement: AXUIElement`（**两者均必须非空**；若焦点窗口或 `kAXFocusedUIElementAttribute` 无法取得非空引用，直接归类为 `.unknownTarget`，**严禁把两个缺失的可选值 `nil == nil` 当作「仍处同一元素/同一范围」的相等证明**）；
-   - `axObservation: AXObservationState`（显式区分「无 AX 文本能力的非透明宿主控件」与「具备可观测 AX 文本快照的标准控件」）：
-     - **`.observedText(fullValueUTF16: String, selectedUTF16Range: NSRange, supportsDirectAXWrite: Bool)`**：可读到完整 `AXValue` 与合法 UTF-16 `AXSelectedTextRange`（`NSMaxRange(range) <= fullValueUTF16.utf16.count`；其中 `supportsDirectAXWrite` 要求非 `AXWebArea`、非 `AXSecureTextField` 且 `AXIsAttributeSettable(kAXValueAttribute)` 为真）；
-     - **`.observedRangeOnly(selectedUTF16Range: NSRange)`**：仅暴露合法 `AXSelectedTextRange` 但不暴露完整 `AXValue`（`supportsDirectAXWrite = false`）；
+   - `axObservation: AXObservationState`（所有跨进程 `CFRange` 在任何求和、切片或写入前**必须先通过共用纯函数 `validateUTF16Range(location: cfRange.location, length: cfRange.length, units: Array(fullValue.utf16), requireNonEmpty: ...)` 校验**：先排除 `kCFNotFound (-1)` 与一切负值，以无溢出减法校验 `0 <= location && location <= count` 且 `0 <= length && length <= count - location`，并校验起止边界绝不劈开 UTF-16 代理对 `0xD800...0xDBFF` / `0xDC00...0xDFFF`）：
+     - **`.observedText(fullUnits: [UInt16], checkedRange: Range<Int>, supportsDirectAXWrite: Bool)`**：可读到完整 `AXValue`（存为原始 `UInt16` 数组 `fullUnits`）且 `validateUTF16Range` 返回合法 `checkedRange`（其中 `supportsDirectAXWrite` 要求非 `AXWebArea`、非 `AXSecureTextField` 且 `AXIsAttributeSettable(kAXValueAttribute)` 为真）；
+     - **`.observedRangeOnly(checkedLocation: Int, checkedLength: Int)`**：不暴露完整 `AXValue`，但 `CFRange` 满足 `location >= 0 && length >= 0 && location <= Int.max - length`（非 `kCFNotFound`，`supportsDirectAXWrite = false`）；
      - **`.opaqueUnsupported`**：目标控件对 `AXSelectedTextRange` 与 `AXValue` 均明确返回 `attributeUnsupported`（如 Electron/Web 画布、终端视图，`supportsDirectAXWrite = false`）；
-     - **`.unreadableOrInconsistent`**：读取报错或 `range` 越界于 `AXValue`（视为目标不可证明，写前一律拒写）。
+     - **`.unreadableOrInconsistent`**：读取报错，或 `CFRange` 为负值、`kCFNotFound`、减法越界、劈开 UTF-16 代理对（一律视为目标不可证明，两个写通道均禁止启动）。
 
 ### 3.2 先判「写入授权」再做「能力通道选择」的零误写契约
 
@@ -142,12 +160,12 @@ stateDiagram-v2
 | **3. 注入权限** | `!AXIsProcessTrusted()` 或（需走通道 B 时 `!CGPreflightPostEventAccess()`） | `.denied(.permissionMissing)`：不投递按键，按需提示权限 |
 | **4. 身份完整性** | 捕获态或当前态缺失非空 `window` / `element`，或 `axObservation == .unreadableOrInconsistent` | `.denied(.unknownTarget)`：拒绝 `nil == nil` 盲贴，结果留存历史/剪贴板备查 |
 | **5. 焦点一致性** | `livePID != capturedPID` 或 `!CFEqual(liveWindow, capturedWindow)` 或 `!CFEqual(liveElement, capturedElement)` | `.denied(.targetFocusChanged)`：切应用/切窗/同窗换输入框，**零写入、不抢焦点**，提示按 `⌥⌘V` 粘贴 |
-| **6. 可观测快照一致性** | • 捕获为 `.observedText(v0, r0, _)`，当前无法读到相同 `(v0, r0)`；<br>• 捕获为 `.observedRangeOnly(r0)`，当前无法读到相同 `r0`；<br>• 捕获为 `.opaqueUnsupported`，当前却出现了可观测文本/选区 | `.denied(.targetSnapshotDrifted)`：**同控件内选区移动或正文已变 → 终态零写入**（绝不落入通道 B！） |
-| **7. M4 命令态附加证明** | `mode == .command` 时，不满足 `.observedText(v0, r0, supportsDirectAXWrite: true)` 或 `r0.length == 0` 或 `slice(v0.utf16, r0) != expectedSelectedText.utf16` | `.denied(.commandReplacementUnprovable)`：**命令态严禁回退全局 `⌘V`**，保持原文档零改动，译文/结果写入剪贴板并弹灵动岛预览 |
+| **6. 可观测快照一致性** | • 捕获为 `.observedText(units0, range0, _)`，当前无法经 `validateUTF16Range` 读到相同 `(units0, range0)`；<br>• 捕获为 `.observedRangeOnly(loc0, len0)`，当前无法读到相同 `(loc0, len0)`；<br>• 捕获为 `.opaqueUnsupported`，当前却出现了可观测文本/选区 | `.denied(.targetSnapshotDrifted)`：**同控件内选区移动或正文已变 → 终态零写入**（绝不落入通道 B！） |
+| **7. M4 命令态附加证明** | `mode == .command` 时，不满足 `.observedText(units0, range0, supportsDirectAXWrite: true)` 或 `range0.isEmpty` 或原始 `UInt16` 切片 `Array(units0[range0]) != Array(expectedSelectedText.utf16)` | `.denied(.commandReplacementUnprovable)`：**命令态严禁回退全局 `⌘V`**，保持原文档零改动，译文/结果写入剪贴板并弹灵动岛预览 |
 
 仅当上述 7 项全部通过时，`authorizeWrite` 才放行进入阶段二能力选择：
 - **`mode == .command`（M4 原地指令替换）** → 唯一授权动作 **`.authorizedCommandAXOnly`**（**仅允许执行通道 A**）；
-- **`mode == .dictation` 且 `supportsDirectAXWrite == true`** → **`.authorizedDictationAXPreferred`**（优先通道 A；仅在通道 A 明确未写入且二次核验 `(v0, r0)` 仍丝毫未变时才可转通道 B）；
+- **`mode == .dictation` 且 `supportsDirectAXWrite == true`** → **`.authorizedDictationAXPreferred`**（优先通道 A；仅在通道 A 明确未写入且二次核验 `(units0, range0)` 原始 `UInt16` 切片与范围仍丝毫未变时才可转通道 B）；
 - **`mode == .dictation` 且 `supportsDirectAXWrite == false`**（已确认同一非空 `element` 且快照观测态未漂移的 Electron/Web/终端控件） → **`.authorizedDictationPasteChannelB`**（进入通道 B）。
 
 ```mermaid
@@ -164,14 +182,14 @@ flowchart TD
     Auth -->|".authorizedDictationAXPreferred"| DictAX["通道 A (原生控件零剪贴板直写):\nAX 写入 + UTF-16 回读校验"]
     DictAX -->|".inserted"| DoneAX
     DictAX -->|".unverified"| UnverifiedHold["暂存剪贴板备查 · 禁发 ⌘V 防双贴"]
-    DictAX -->|".notInserted (且回读 v0/r0 确认未变)"| ChannelB
+    DictAX -->|".notInserted (且回读 units0/range0 确认未变)"| ChannelB
 
     Auth -->|".authorizedDictationPasteChannelB\n(同目标无 AX 直写能力控件)"| ChannelB["通道 B: 400ms 修饰键净空 -> 剪贴板当前所有权交接\n-> 25ms 静置 -> beforePasteKeyDown 全量复核 -> 4步 HID ⌘V"]
 ```
 
-#### 阶段二 · 通道 A：原生控件零剪贴板 AX 直写 + UTF-16 回读校验
-- 仅对阶段一已授权且具备 `.observedText(v0, r0, supportsDirectAXWrite: true)` 的同一焦点元素执行；
-- 回读 `observedValue.utf16 == expectedValue.utf16` 判 `.inserted`；回读确认文本与 `r0` 均丝毫未改且 API 返回失败判 `.notInserted`（**仅普通听写态**可继续走通道 B，**M4 命令态**直接转剪贴板/预览零文档写入）；回读模糊判 `.unverified` 则**严禁补发 `⌘V`**。
+#### 阶段二 · 通道 A：原生控件零剪贴板 AX 直写 + 原始 `UInt16` 回读校验
+- 仅对阶段一已授权且具备 `.observedText(units0, range0, supportsDirectAXWrite: true)` 的同一焦点元素执行；
+- 回读 `Array(observedValue.utf16) == expectedUnits` 判 `.inserted`；回读确认 `Array(observedValue.utf16) == units0` 且范围仍为 `range0` 丝毫未改、同时 API 返回失败判 `.notInserted`（**仅普通听写态**可继续走通道 B，**M4 命令态**直接转剪贴板/预览零文档写入）；回读模糊判 `.unverified` 则**严禁补发 `⌘V`**。
 
 #### 阶段二 · 通道 B：当前所有权校验剪贴板事务（`PasteboardTransactionCoordinator`）+ `beforePasteKeyDown` 终检 + 4 步自标 HID `⌘V`
 > 注：`@MainActor` 仅能串行化 Quill 进程自身，无法阻止用户在其他应用中随时按下 `⌘C` 改写 `NSPasteboard.general`，因此必须在**接管前、投递粘贴前、500ms 恢复前**三个边界全部校验 `(changeCount, sessionUUID)` 实时所有权。
@@ -219,30 +237,33 @@ flowchart TD
 
 ```swift
 public enum SelectionSnapshot: Sendable, Equatable {
-    case none                                                                        // 明确无选区 (如 AX range.length == 0 或安全门阻断)
-    case verifiedEditable(fullValueUTF16: String, text: String, utf16Range: NSRange) // 已四重证明可写选区 (非空元素 + Value可写 + UTF-16范围合法 + 子串精确等于text)
-    case verifiedReadOnly(text: String)                                              // 已证明存在只读选区 (如 Safari 网页正文)，允许翻译但结果只进剪贴板/预览
-    case unsupportedByAX                                                             // 目标应用不暴露可验证 AX 选区，严禁盲发 ⌘C 或隐式读系统剪贴板
+    case none                                                                         // 明确无选区 (合法 checkedRange.isEmpty 或安全门阻断)
+    case verifiedEditable(fullUnits: [UInt16], text: String, checkedRange: Range<Int>)// 已四重证明可写选区 (checkedRange 防溢出/防劈代理对 + 原始 UInt16 切片精确相等)
+    case verifiedReadOnly(text: String)                                               // 已证明存在只读选区 (如 Safari 网页正文)，允许翻译但结果只进剪贴板/预览
+    case unsupportedByAX                                                              // 目标应用不暴露合法可验证 AX 选区，严禁盲发 ⌘C 或隐式读系统剪贴板
 }
 ```
 
-### 5.1 四重选区证明与零隐式剪贴板读取契约
+### 5.1 共用 `validateUTF16Range` 四重选区证明与零隐式剪贴板读取契约
 
-1. **前置安全门与四重校验 AX 提取（`< 2 ms`，唯一自动提取路径）**：
+1. **前置安全门与共用 `validateUTF16Range` 零副作用提取（`< 2 ms`，唯一自动提取路径）**：
    - `SecurityGate` 锁定时直接返回 `.none`；若焦点 `AXUIElement` 缺失（`nil`）则返回 `.unsupportedByAX`；
-   - 读取焦点元素 `kAXSelectedTextRangeAttribute`、`kAXSelectedTextAttribute` 与 `kAXValueAttribute`：
-     - 若可读到合法 `range` 且 `range.length == 0` → 确定性返回 **`.none`**；
-     - **`.verifiedEditable` 的四重充分必要条件**（仅有可编辑角色，或分别读到非空 `selectedText` 与正长度 `range` 但未与 `AXValue` 对齐，均**不足以**授权原地替换！）：
-       ① 焦点 `AXUIElement` 非空且非 `AXWebArea` / `AXSecureTextField`；
-       ② `AXUIElementIsAttributeSettable(element, kAXValueAttribute) == true`；
-       ③ 读到完整 `fullValue` 且 `range.length > 0`、`NSMaxRange(range) <= fullValue.utf16.count`；
-       ④ **范围与原文精确对应证明**：按 UTF-16 切片 `String(decoding: Array(fullValue.utf16)[range.location ..< NSMaxRange(range)], as: UTF16.self)` 与非空 `selectedText` **逐 UTF-16 单元完全相等**。
-       四条全部满足才返回 **`.verifiedEditable(fullValue, selectedText, range)`**；
-     - 若读到非空 `selectedText` 但控件不可写（如 Safari 只读网页、PDF）或无法读取完整可写 `AXValue` 做范围对应证明 → 降级返回 **`.verifiedReadOnly(selectedText)`**（可翻译/总结，结果只进剪贴板与预览，绝不原地写入）；
-     - 若目标应用返回 `kAXErrorAttributeUnsupported` 或文本与 `range` 自相矛盾 → 返回 **`.unsupportedByAX`**（**绝不自动合成 `⌘C`**）。
-2. **`.unsupportedByAX` 下的零隐式剪贴板泄露铁律与显式独立操作**：
+   - **共用安全范围校验器 `validateUTF16Range`（在任何加法、数组下标切片或 AX 写入前强制调用）**：
+     - 输入跨进程有符号 `cfLocation: Int`、`cfLength: Int` 与 `fullUnits = Array(fullValue.utf16)`（长度 `count = fullUnits.count`）；
+     - 第一步：排除缺失哨兵（`cfLocation == kCFNotFound` 或 `cfLength == kCFNotFound`），校验 **`0 <= cfLocation && cfLocation <= count`** 且 **`0 <= cfLength && cfLength <= count - cfLocation`**（用减法替代 `location + length`，根除有符号负起点与大整数加法溢出 Trap）；替换场景额外要求 `cfLength > 0`；
+     - 第二步（代理对完整性）：令 `end = cfLocation + cfLength`，若 `(cfLocation < count && UTF16.isTrailSurrogate(fullUnits[cfLocation]))` 或 `(end > 0 && end < count && UTF16.isTrailSurrogate(fullUnits[end]))`，立即判为非法拆分代理对并拒绝；
+     - 返回安全下标区间 `checkedRange = cfLocation ..< end`。
+   - **`.verifiedEditable` 的四重充分必要条件**：
+     ① 焦点 `AXUIElement` 非空且非 `AXWebArea` / `AXSecureTextField`；
+     ② `AXUIElementIsAttributeSettable(element, kAXValueAttribute) == true`；
+     ③ `validateUTF16Range(..., requireNonEmpty: true)` 返回非空合法 `checkedRange`；
+     ④ **原始 UTF-16 代码单元无损精确相等**：直接比较原始 `UInt16` 切片 **`Array(fullUnits[checkedRange]) == Array(selectedText.utf16)`**（**严禁使用 `String(decoding: ..., as: UTF16.self)`，因为有损解码会把孤立代理单元静默修补为 `U+FFFD` 掩盖失配**）。
+     四条全部满足才返回 **`.verifiedEditable(fullUnits, selectedText, checkedRange)`**；
+   - 若 `cfRange` 非负且 `cfLength == 0`（且若有 `fullValue` 时 `validateUTF16Range(..., requireNonEmpty: false)` 合法）→ 返回 **`.none`**；
+   - 若 `cfRange` 含负值/哨兵/越界/拆分代理对，或 `Array(fullUnits[checkedRange]) != Array(selectedText.utf16)` → **严禁进入任一写通道**（可写控件范围自相矛盾直接返回 `.unsupportedByAX`；只读控件如 Safari 网页正文不暴露可写 `AXValue` 但暴露一致只读 `selectedText` 时返回 `.verifiedReadOnly(selectedText)`）。
+2. **`.unsupportedByAX` 下的零隐式剪贴板泄露与零联网前置拒止铁律**：
    - **普通主听写快捷键**：视为无选区，走普通 Dictation Mode，**零剪贴板读取**；
-   - **通用语音指令快捷键（如 `Fn + ⌃`）**：在 `.unsupportedByAX`（或 `.none`）下**立即拒止——剪贴板读取数 = `0`、模型请求数 = `0`、文档写入数 = `0`，且绝不降级成覆盖式听写**（防止用户以为会读取屏幕划选文本，实际却把系统剪贴板上一次残留的私密便笺暗中上传给模型）；灵动岛直接提示「当前应用不支持读取选区 · 请从菜单启用显式剪贴板指令」；
+   - **通用语音指令快捷键（默认 `⌃ + ⌥ + Space`；或经 `HoldPendingChord` 零联网窗口判定的共享前缀组合键）**：在 `.unsupportedByAX`（或 `.none`）下**从第一次按键起即前置拒止——WS 建连数 = `0`、模型请求数 = `0`、剪贴板读取数 = `0`、文档写入数 = `0`，且绝不降级成覆盖式听写**；灵动岛直接提示「当前应用不支持读取选区 · 请从菜单启用显式剪贴板指令」；
    - **语义独立的显式「对当前剪贴板执行语音指令」操作**：仅当用户从菜单栏显式点击「对当前剪贴板执行语音指令…」（或在本地输入面板手动粘贴后确认）时，先经 `SecurityGate`、8,000 字上限与远端目的端授权检查，在界面展示当前剪贴板摘要及**确切发送目的端（`<llmOrigin> · <model>`）**；用户明确确认后才将该时刻绑定的快照发往该指定目的端，完成后仅在预览卡片展示并按需写入剪贴板，**绝不向任何文档自动写入**。
 3. **超长选区拒止与取消不变性**：
    - 任何路径下 `text` 超过 `8,000` Unicode 标量 / `16,000` UTF-16 单元 / `32 KB` UTF-8 字节时，在请求 LLM 前直接拒止并提示分段选择（零模型调用、零写入）；
