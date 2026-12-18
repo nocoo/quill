@@ -1,0 +1,19 @@
+# Secrets & local env overrides (never commit keys)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# SwiftPM & local app bundle build outputs
+.build/
+build/
+dist/
+.swiftpm/
+
+# macOS & editor artifacts
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
