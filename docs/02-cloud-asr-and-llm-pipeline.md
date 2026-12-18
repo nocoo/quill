@@ -81,7 +81,8 @@ Quill 启动及发起请求时按以下确定性顺序解析网关地址与密�
    - **语种策略**：默认省略 `transcription.language` 启用多语种识别；仅当用户在设置中显式锁定单一语种（如 `"zh"`、`"en"`、`"ja"`）时填入。
    - **客户端分段控制（`turn_detection: null`）**：由客户端本地音频 RMS 静音分段器（连续静音 `>= 850ms`）以及**连续说话满 `15s` 强制切片器（`maxContinuousSpeechMs = 15_000`）**主动发送 `{"type": "input_audio_buffer.commit"}`，防止长段连续口述卡在未确认缓冲中。
 3. **收到 `session.updated`**：
-   按序冲刷本地暂存队列中的 `input_audio_buffer.append` 帧，切换流状态为 `streaming`。
+   按序冲刷本地暂存队列中的 `input_audio_buffer.append` 帧，切换流状态为 `streaming`（注：跨太平洋连接 `Central US` 冷启动 TLS + WebSocket 握手至 `session.updated` 实测约 `900–1,100 ms`，本地 `256` 片预缓冲队列是确保按下即说零丢首字的关键）。
+   - **实测服务端完整事件流序列**：`session.created` → `session.updated` → `conversation.item.input_audio_transcription.intermediate` → `conversation.item.input_audio_transcription.delta` → `input_audio_buffer.committed` → `conversation.item.added` → `conversation.item.done` → `conversation.item.input_audio_transcription.completed`。
 
 ### 2.3 多 `item_id` 隔离状态机与词边界去重
 
@@ -155,7 +156,7 @@ public struct RealtimeItemState: Sendable, Equatable {
 
 | 模式 | 说话期间行为 | 松开快捷键后收口策略 | 适用场景 |
 | --- | --- | --- | --- |
-| **`hybrid`（默认推荐）** | 建立 RT WebSocket 实时驱动灵动岛草稿跳字，同时内存累积 PCM16 | **并发发起** ① RT `commit` 排空 与 ② `MAI-Transcribe-2.5` 内存 WAV 上传（动态预算 `deadline = min(2.5s, 0.9s + audioSec * 0.12)`）：<br>• `2.5` 在预算内成功返回 → **采用 `2.5` 高精文本**（标记 `source = .mai25`）；<br>• `2.5` 超时或 HTTP 报错，且 RT 已有非空结果 → **0ms 无缝回退采用 RT 文本**（标记 `source = .mai2RTFallback`）；<br>• 若说话期间 RT 握手失败或断网 → 等待 `2.5` 完整超时上限（`8s`）独立兜底拯救整段录音。 | 兼顾说话时零延迟视觉反馈、松键后 10,000 热词高精准确率与双通道容灾 |
+| **`hybrid`（默认推荐）** | 建立 RT WebSocket 实时驱动灵动岛草稿跳字，同时内存累积 PCM16 | **并发发起** ① RT `commit` 排空 与 ② `MAI-Transcribe-2.5` 内存 WAV 上传（基于 `Central US` 实测 `1.4–2.1s` 往返，动态预算设为 `deadline = min(4.5s, 2.0s + audioSec * 0.20)`）：<br>• `2.5` 在预算内成功返回 → **采用 `2.5` 高精文本**（标记 `source = .mai25`）；<br>• `2.5` 超时或 HTTP 报错，且 RT 已有非空结果 → **0ms 无缝回退采用 RT 文本**（标记 `source = .mai2RTFallback`）；<br>• 若说话期间 RT 握手失败或断网 → 等待 `2.5` 完整超时上限（`10s`）独立兜底拯救整段录音。 | 兼顾说话时零延迟视觉反馈、松键后 10,000 热词高精准确率与双通道容灾 |
 | **`rtOnly`（极速流式）** | 建立 RT WebSocket 流式识别 + 内存备份 PCM16 | 仅执行 RT `commit` 排空（通常 `80–180ms` 完成）；**仅当 RT 连接异常或返回空错误时**，自动把内存 WAV 投递给 `MAI-Transcribe-2.5` 补救。 | 极致追求松键即上屏速度的短句高频聊天 |
 | **`batchOnly`（纯 2.5 省流）** | 不建 WebSocket，灵动岛仅渲染 120Hz 声波动画与计时，内存累积 PCM16 | 松键后单次上传内存 WAV 至 `MAI-Transcribe-2.5`。 | 弱网高丢包环境或无需实时草稿预览的用户 |
 
@@ -173,7 +174,7 @@ Larky `/mai` 路由仅放行 `["multipart", "websocket"]` 协议，发送普通 
 1. **静音与无意义幻觉过滤**：若音频全程有效语音帧时长 `< 180ms` 且 RMS 峰值低于静音门限，直接短路判空（不发云端 2.5 / LLM 请求），避免静音背景噪底诱发 ASR 幻觉词。
 2. **双语口癖轻量剥离（仅在未开启 LLM 时执行，开启 LLM 时交由 LLM 结合语境处理）**：安全移除独立成词的英文填充词（`\b(um+|uh+|uhm|hmm+|mm+)\b,?`）及句首孤立口头禅，保持域名（`example.com`）与已有大写字母不变。
 3. **用户词典精确映射（`DictionaryReplacer`）**：执行用户在词典中配置的确定性别名/错词纠正规则（如 `"拉奇" -> "Larky"`、`"奎尔" -> "Quill"`，支持大小写不敏感词边界匹配）。
-4. **中英文排版空白规范化（`normalizeCjkSpacing`）**：清除中日韩字符之间的多余空格，清除中文全角标点前后的粘连空格，同时保留汉字与英文单词/数字之间的自然空格。
+4. **中英文排版空白规范化与 RT 外层引号剥离（`normalizeCjkSpacing`）**：清除中日韩字符之间的多余空格，清除中文全角标点前后的粘连空格，保留汉字与英文单词/数字之间的自然空格；同时针对 `MAI-Transcribe-2-RT` 实测偶发将整段独白包裹在单对首尾中文弯引号 `“...”` 内的现象，自动剥离无内部闭合的成对外层包裹引号。
 
 ### 4.2 L1 可选快速 LLM 纠错层（去口糊 + 同音纠错 + 自我纠正）
 
