@@ -79,6 +79,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     func dismiss() {
+        guard panel?.contentViewController != nil else { return }
         hide()
         #if compiler(>=6.4)
         if #available(macOS 27, *) { item.expandedInterfaceSession?.cancel() }

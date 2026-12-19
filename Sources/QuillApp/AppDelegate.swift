@@ -115,7 +115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             postProcessor: MagpieCleanupClient(transport: capturedNetwork),
             vocabularyProvider: { (try? capturedStore.loadVocabulary().terms) ?? [] },
-            pasteSettleDelay: { usleep(30_000) },
+            pasteSettleDelay: { [weak self] in
+                MainActor.assumeIsolated { self?.menuBarController?.dismiss() }
+                usleep(30_000)
+            },
             restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
             credentialProvider: credentialStore
         )
