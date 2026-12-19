@@ -1,0 +1,98 @@
+import SwiftUI
+
+struct PageHeader<Actions: View>: View {
+    let title: String
+    let actions: Actions
+
+    init(_ title: String, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(QuillTheme.title)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            actions
+        }
+        .frame(minHeight: 36)
+    }
+}
+
+struct PreferenceGroup<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title)
+                .font(QuillTheme.heading)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 0) {
+                content
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .preferenceSurface()
+        }
+    }
+}
+
+struct PreferenceRow<Control: View>: View {
+    let title: String
+    let detail: String?
+    let symbol: String?
+    let control: Control
+
+    init(_ title: String, detail: String? = nil, symbol: String? = nil, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.detail = detail
+        self.symbol = symbol
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(QuillTheme.accent)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(QuillTheme.label)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(QuillTheme.caption)
+                        .foregroundStyle(QuillTheme.detail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            control
+        }
+        .frame(minHeight: 26)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension View {
+    func preferenceSurface() -> some View {
+        background {
+            RoundedRectangle(cornerRadius: QuillTheme.radius, style: .continuous)
+                .fill(QuillTheme.surface)
+                .shadow(color: .black.opacity(0.045), radius: 7, y: 3)
+        }
+    }
+}

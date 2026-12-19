@@ -72,6 +72,7 @@ struct PressFeedback: ButtonStyle {
 struct ToolbarAction: View {
     let title: String
     let symbol: String
+    var fill: Color = QuillTheme.surface
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -84,7 +85,7 @@ struct ToolbarAction: View {
                 .foregroundStyle(QuillTheme.detail)
                 .frame(width: 33, height: 33)
                 .background {
-                    Circle().fill(QuillTheme.surface)
+                    Circle().fill(fill)
                     #if compiler(>=6.2)
                     if #available(macOS 26, *), !reduceTransparency {
                         Color.clear.glassEffect(.regular.interactive(!reduceMotion), in: .circle)

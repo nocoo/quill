@@ -2,6 +2,7 @@ import Foundation
 
 public struct HotwordVocabulary: Codable, Sendable, Equatable {
     public static let maxTerms = 500
+    public static let maxTermLength = 64
     public private(set) var terms: [String]
 
     public init(terms: [String] = []) {
@@ -14,7 +15,7 @@ public struct HotwordVocabulary: Codable, Sendable, Equatable {
         var added: [String] = []
         for raw in candidates {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.count <= 64 else { continue }
+            guard !trimmed.isEmpty, trimmed.count <= Self.maxTermLength else { continue }
             let key = trimmed.lowercased()
             if let existingIndex = terms.firstIndex(where: { $0.lowercased() == key }) {
                 if Self.hasMoreUppercase(trimmed, than: terms[existingIndex]) {
