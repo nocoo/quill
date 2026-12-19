@@ -162,7 +162,16 @@ struct QuillModelsTests {
         #expect(preview.combined == "Hello world")
         #expect(AudioSpectrumFrame.silence.bands.count == 7)
         #expect(AudioSpectrumFrame.silence.isAudioAlive)
-        #expect(QuillVersion.current == "0.1.0")
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let versionFile = repoRoot.appendingPathComponent("VERSION")
+        let expectedVersion = (try? String(contentsOf: versionFile, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(expectedVersion != nil)
+        #expect(QuillVersion.current == expectedVersion)
+        #expect(QuillVersion.current.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil)
         #expect(QuillVersion.bundleIdentifier == "com.nocoo.quill")
         #expect(QuillVersion.cliBundleIdentifier == "com.nocoo.quill.cli")
     }

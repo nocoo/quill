@@ -34,19 +34,28 @@ struct SettingsRootView: View {
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            generalTab
-                .tabItem { Label("通用与快捷键", systemImage: "keyboard") }
-                .tag(0)
-            engineTab
-                .tabItem { Label("云端双擎与纠错", systemImage: "waveform") }
-                .tag(1)
-            vocabularyTab
-                .tabItem { Label("热词与词典", systemImage: "character.book.closed") }
-                .tag(2)
-            historyTab
-                .tabItem { Label("历史", systemImage: "clock.arrow.circlepath") }
-                .tag(3)
+        VStack(spacing: 0) {
+            TabView(selection: $selectedTab) {
+                generalTab
+                    .tabItem { Label("通用与快捷键", systemImage: "keyboard") }
+                    .tag(0)
+                engineTab
+                    .tabItem { Label("云端双擎与纠错", systemImage: "waveform") }
+                    .tag(1)
+                vocabularyTab
+                    .tabItem { Label("热词与词典", systemImage: "character.book.closed") }
+                    .tag(2)
+                historyTab
+                    .tabItem { Label("历史", systemImage: "clock.arrow.circlepath") }
+                    .tag(3)
+            }
+            HStack {
+                Spacer()
+                Text("Quill v\(QuillVersion.current)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.top, 8)
         }
         .padding(16)
         .frame(width: 580, height: 520)

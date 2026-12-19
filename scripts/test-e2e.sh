@@ -7,6 +7,12 @@ if [ -z "$QUILL_BIN" ] || [ ! -x "$QUILL_BIN" ]; then
     exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION_FILE="${SCRIPT_DIR}/../VERSION"
+test -f "$VERSION_FILE" || { echo "Missing VERSION file at $VERSION_FILE" >&2; exit 1; }
+EXPECTED_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+test -n "$EXPECTED_VERSION"
+
 TMP_CFG="$(mktemp -d /tmp/quill-e2e-XXXXXX)"
 cleanup() { rm -rf "$TMP_CFG"; }
 trap cleanup EXIT
@@ -18,7 +24,7 @@ run_isolated() {
 }
 
 ver_out="$(run_isolated --version)"
-test "$ver_out" = "0.1.0"
+test "$ver_out" = "$EXPECTED_VERSION"
 
 skill_out="$(run_isolated --skill)"
 printf '%s' "$skill_out" | grep -q "quill demo"
