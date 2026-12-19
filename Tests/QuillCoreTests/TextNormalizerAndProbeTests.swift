@@ -13,7 +13,7 @@ struct TextNormalizerAndProbeTests {
         #expect(TextNormalizer.normalizeCjkSpacing("").isEmpty)
     }
 
-    @Test("probe service honestly reports invalid URL, missing key, and 403 with skipped M3 items")
+    @Test("probe service honestly reports invalid URL, missing key, and 403 with skipped items")
     func probeValidationAndAuthErrors() async {
         let transport = ScriptedRealtimeTransport()
         let invalid = await LarkyProbeService.probeRealtime(

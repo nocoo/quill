@@ -128,7 +128,6 @@ public enum ActivationMode: String, Codable, Sendable, Equatable, CaseIterable {
 }
 
 public enum EngineMode: String, Codable, Sendable, Equatable, CaseIterable {
-    case demo
     case rtOnly
     case batchOnly
     case hybrid
@@ -169,7 +168,6 @@ public enum OutputLanguage: String, Codable, Sendable, Equatable, CaseIterable {
 
 public struct QuillConfig: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
-    public static let defaultDemoPhrase = "你好，这是 Quill 灵动岛的流畅实时演示。"
     public static let defaultLarkyBaseURL = "https://larky.hexly.ai/mai"
     public static let defaultLLMBaseURL = "http://127.0.0.1:3425/v1"
     public static let defaultLLMModel = "group/fast"
@@ -193,12 +191,11 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var muteBackgroundAudio: Bool
     public var outputLanguage: OutputLanguage
     public var historyLimit: Int
-    public var demoPhrase: String
 
     public init(
         schemaVersion: Int = QuillConfig.currentSchemaVersion,
         larkyBaseURL: String = QuillConfig.defaultLarkyBaseURL,
-        engineMode: EngineMode = .demo,
+        engineMode: EngineMode = .hybrid,
         hybridMergeStrategy: HybridMergeStrategy = .llmMerge,
         llmEnabled: Bool = true,
         llmBaseURL: String = QuillConfig.defaultLLMBaseURL,
@@ -213,8 +210,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         showLiveTranscript: Bool = true,
         muteBackgroundAudio: Bool = true,
         outputLanguage: OutputLanguage = .auto,
-        historyLimit: Int = 50,
-        demoPhrase: String = QuillConfig.defaultDemoPhrase
+        historyLimit: Int = 50
     ) {
         self.schemaVersion = schemaVersion
         self.larkyBaseURL = larkyBaseURL
@@ -234,7 +230,6 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.muteBackgroundAudio = muteBackgroundAudio
         self.outputLanguage = outputLanguage
         self.historyLimit = historyLimit
-        self.demoPhrase = demoPhrase
     }
 
     public init(from decoder: Decoder) throws {
@@ -242,7 +237,11 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         let defaults = QuillConfig()
         schemaVersion = try box.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
         larkyBaseURL = try box.decodeIfPresent(String.self, forKey: .larkyBaseURL) ?? defaults.larkyBaseURL
-        engineMode = try box.decodeIfPresent(EngineMode.self, forKey: .engineMode) ?? defaults.engineMode
+        if let rawMode = try box.decodeIfPresent(String.self, forKey: .engineMode) {
+            engineMode = EngineMode(rawValue: rawMode) ?? .hybrid
+        } else {
+            engineMode = defaults.engineMode
+        }
         hybridMergeStrategy = try box.decodeIfPresent(HybridMergeStrategy.self, forKey: .hybridMergeStrategy)
             ?? defaults.hybridMergeStrategy
         llmEnabled = try box.decodeIfPresent(Bool.self, forKey: .llmEnabled) ?? defaults.llmEnabled
@@ -268,7 +267,6 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         outputLanguage = try box.decodeIfPresent(OutputLanguage.self, forKey: .outputLanguage)
             ?? defaults.outputLanguage
         historyLimit = try box.decodeIfPresent(Int.self, forKey: .historyLimit) ?? defaults.historyLimit
-        demoPhrase = try box.decodeIfPresent(String.self, forKey: .demoPhrase) ?? defaults.demoPhrase
     }
 
     public func validate() throws {
@@ -280,9 +278,6 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         }
         guard (1_000...10_000).contains(llmTimeoutMs) else {
             throw ConfigError.invalidValue(key: "llmTimeoutMs", value: "\(llmTimeoutMs)")
-        }
-        guard !demoPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ConfigError.invalidValue(key: "demoPhrase", value: demoPhrase)
         }
         guard !primaryShortcut.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigError.invalidValue(key: "primaryShortcut", value: primaryShortcut.displayName)
@@ -368,8 +363,6 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             muteBackgroundAudio = try Self.parseBool(key: key, value: value)
         case "llmEnabled":
             llmEnabled = try Self.parseBool(key: key, value: value)
-        case "demoPhrase":
-            demoPhrase = value
         case "larkyBaseURL":
             larkyBaseURL = value
         default:

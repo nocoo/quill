@@ -16,12 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let audioAdapter = AVAudioCaptureAdapter()
     lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
     let hotkeyAdapter = CGEventTapAdapter()
+    let snapshotCache = AppSnapshotCache()
     var menuBarController: MenuBarPanelController?
     var warmStatus: WarmConnectionStatus = .cold
     var settingsWindow: SettingsWindowController?
     weak var activeSettingsVM: SettingsViewModel?
     var lastHotwordStatusText: String = "暂无提取记录"
-    var demoTimer: DispatchSourceTimer?
     var elapsedTimer: DispatchSourceTimer?
     var audioSessionStartUptime: TimeInterval = 0
     var hasDetectedSpeechInSession = false
@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        refreshSnapshotCache()
         let pool = warmPool
         Task { [weak self] in
             await pool.setStatusObserver { [weak self] status in
@@ -65,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        refreshSnapshotCache()
         refreshPermissionsAndReattach()
         prewarmRealtimeIfNeeded()
     }
@@ -88,16 +90,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeCoordinator() -> DictationSessionCoordinator {
-        let capturedStore = store
+        let capturedCache = snapshotCache
         let capturedAdapter = pasteboardAdapter
         let capturedNetwork = networkAdapter
         let capturedPool = warmPool
         let coordinator = DictationSessionCoordinator(
             insertionBackend: capturedAdapter,
-            configProvider: { (try? capturedStore.loadConfig()) ?? QuillConfig() },
+            configProvider: { capturedCache.config() },
             snapshotProvider: { capturedAdapter.liveSnapshot() },
             geometryProvider: {
-                let mode = (try? capturedStore.loadConfig().islandDisplayMode) ?? .followFocusedScreen
+                let mode = capturedCache.config().islandDisplayMode
                 return MainActor.assumeIsolated { NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode) }
             },
             realtimeClientFactory: { [weak self] config, onPreview in
@@ -118,8 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MaiBatchTranscribeClient(config: config, transport: capturedNetwork)
             },
             postProcessor: MagpieCleanupClient(transport: capturedNetwork),
-            vocabularyProvider: { (try? capturedStore.loadVocabulary().terms) ?? [] },
-            vocabularyMappingsProvider: { (try? capturedStore.loadVocabulary().mappings) ?? [] },
+            vocabularyProvider: { capturedCache.vocabulary().terms },
+            vocabularyMappingsProvider: { capturedCache.vocabulary().mappings },
             pasteSettleDelay: { [weak self] in
                 MainActor.assumeIsolated { self?.menuBarController?.dismiss() }
                 usleep(30_000)
@@ -127,9 +129,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
             credentialProvider: credentialStore
         )
+        bindCoordinatorCallbacks(coordinator)
+        return coordinator
+    }
+
+    private func bindCoordinatorCallbacks(_ coordinator: DictationSessionCoordinator) {
         coordinator.onHotwordsExtracted = { [weak self] terms in
             guard let self else { return }
-            _ = try? self.store.updateVocabulary { $0.merge(terms) }
+            if let updated = try? self.store.updateVocabulary({ $0.merge(terms) }) {
+                self.snapshotCache.setVocabulary(updated)
+            }
             self.activeSettingsVM?.refreshHotwords()
         }
         coordinator.onHotwordStatus = { [weak self] status in
@@ -137,7 +146,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.activeSettingsVM?.updateHotwordStatus(status)
         }
         coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
-        return coordinator
     }
 
     private func syncSessionControls() {
@@ -150,11 +158,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeIslandController() -> NotchIslandController {
-        NotchIslandController(
+        let cache = snapshotCache
+        return NotchIslandController(
             vm: coordinator.islandVM,
-            modeProvider: { [weak self] in
-                (try? self?.store.loadConfig().islandDisplayMode) ?? .followFocusedScreen
-            },
+            modeProvider: { cache.config().islandDisplayMode },
             onStopTapped: { [weak self] in self?.handleShortcut(.uiStopTap) },
             onCopyTapped: { [weak self] in
                 guard let self, let text = self.coordinator.islandVM.pendingCopyText else { return }
@@ -168,13 +175,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func configurationChanged() {
+        refreshSnapshotCache()
         refreshTelemetryUI()
         prewarmRealtimeIfNeeded()
     }
 
+    func refreshSnapshotCache() {
+        if let cfg = try? store.loadConfig() {
+            snapshotCache.setConfig(cfg)
+        }
+        if let vocab = try? store.loadVocabulary() {
+            snapshotCache.setVocabulary(vocab)
+        }
+    }
+
     func prewarmRealtimeIfNeeded() {
         guard !paths.isTestMode else { return }
-        let cfg = (try? store.loadConfig()) ?? QuillConfig()
+        let cfg = snapshotCache.config()
         let pool = warmPool
         guard cfg.engineMode == .rtOnly || cfg.engineMode == .hybrid else {
             Task { await pool.invalidate() }
@@ -190,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func startHotkeyMonitor(refreshUI: Bool = true) {
-        let cfg = (try? store.loadConfig()) ?? QuillConfig()
+        let cfg = snapshotCache.config()
         let status = hotkeyAdapter.start(
             primary: cfg.primaryShortcut,
             command: cfg.commandShortcut
@@ -268,9 +285,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             islandController.updateMousePassthrough()
         }
         flushPendingPCMIfRealtime()
-        if coordinator.activeEngineMode == .demo {
-            startDemoPreviewTimer(initialDelayMs: initialDelayMs)
-        }
         startAudioAndElapsed()
         refreshMenuBarIcon()
     }
@@ -314,26 +328,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.presentFinishOutcome(outcome)
                 self.prewarmRealtimeIfNeeded()
             }
-        } else if coordinator.activeEngineMode == .demo {
-            let outcome = coordinator.finishActiveDemo()
-            presentFinishOutcome(outcome)
         } else if let outcome = coordinator.lastOutcome {
             presentFinishOutcome(outcome)
         } else {
             islandController.scheduleCollapse()
         }
-    }
-
-    func runDemoAction() {
-        guard coordinator.currentShortcutState == .idle else { return }
-        stopTimers()
-        pendingPCMFrames.removeAll(keepingCapacity: true)
-        coordinator.startManualDemo()
-        hotkeyAdapter.setEscapeActive(true)
-        islandController.presentIfNeeded()
-        startDemoPreviewTimer(initialDelayMs: 520)
-        startAudioAndElapsed()
-        refreshMenuBarIcon()
     }
 
     var lastResult: String? {
@@ -345,5 +344,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
+    }
+}
+
+final class AppSnapshotCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedConfig = QuillConfig()
+    private var storedVocabulary = HotwordVocabulary()
+
+    func config() -> QuillConfig {
+        lock.withLock { storedConfig }
+    }
+
+    func setConfig(_ config: QuillConfig) {
+        lock.withLock { storedConfig = config }
+    }
+
+    func vocabulary() -> HotwordVocabulary {
+        lock.withLock { storedVocabulary }
+    }
+
+    func setVocabulary(_ vocabulary: HotwordVocabulary) {
+        lock.withLock { storedVocabulary = vocabulary }
     }
 }

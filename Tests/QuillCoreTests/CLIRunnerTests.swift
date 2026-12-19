@@ -27,7 +27,7 @@ final class InMemoryConfigStore: QuillConfigStoreProviding, @unchecked Sendable 
 
 @Suite("CLIRunner")
 struct CLIRunnerTests {
-    @Test("handles version, skill, help, demo, config, and doctor commands")
+    @Test("handles version, skill, help, config, and doctor commands")
     func happyPathsAndErrors() {
         let store = InMemoryConfigStore()
         let runner = CLIRunner(
@@ -45,14 +45,13 @@ struct CLIRunnerTests {
         )
 
         #expect(runner.run(arguments: ["--version"]).stdout == "\(QuillVersion.current)\n")
-        #expect(runner.run(arguments: ["--skill"]).stdout.contains("quill demo"))
+        let skillOut = runner.run(arguments: ["--skill"]).stdout
+        #expect(skillOut.contains("quill doctor"))
+        #expect(!skillOut.contains("quill demo"))
         #expect(runner.run(arguments: ["--help"]).exitCode == .ok)
         #expect(runner.run(arguments: []).exitCode == .usageError)
         #expect(runner.run(arguments: ["unknown"]).exitCode == .usageError)
-
-        let demoJSON = runner.run(arguments: ["demo", "--json"])
-        #expect(demoJSON.exitCode == .ok && demoJSON.stdout.contains("\"networkCalls\":0"))
-        #expect(runner.run(arguments: ["demo"]).stdout.contains("networkCalls=0"))
+        #expect(runner.run(arguments: ["demo"]).exitCode == .usageError)
 
         #expect(runner.run(arguments: ["config", "show"]).exitCode == .ok)
         #expect(runner.run(arguments: ["config", "show", "--json"]).exitCode == .ok)

@@ -82,8 +82,8 @@ struct PreferenceRow<Control: View>: View {
             Spacer(minLength: 0)
             control
         }
-        .frame(minHeight: 26)
-        .padding(.vertical, 12)
+        .frame(minHeight: 46)
+        .padding(.vertical, 13)
         .accessibilityElement(children: .contain)
     }
 }
@@ -104,7 +104,7 @@ struct ProbeButton: View {
                 Text(vm.isProbing ? "正在测试…" : "测试连接")
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 14))
         .disabled(vm.isProbing)
         .help("测试 Larky RT 连通性")
     }
@@ -112,10 +112,22 @@ struct ProbeButton: View {
 
 extension View {
     func preferenceSurface() -> some View {
-        background {
+        modifier(PreferenceSurface())
+    }
+}
+
+private struct PreferenceSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        content.background {
             RoundedRectangle(cornerRadius: QuillTheme.radius, style: .continuous)
-                .fill(QuillTheme.surface)
-                .shadow(color: .black.opacity(0.045), radius: 7, y: 3)
+                .fill(QuillTheme.surface.opacity(reduceTransparency ? 1 : 0.72))
+                .overlay {
+                    RoundedRectangle(cornerRadius: QuillTheme.radius, style: .continuous)
+                        .strokeBorder(QuillTheme.edge, lineWidth: 0.8)
+                }
+                .shadow(color: .black.opacity(0.055), radius: 10, y: 4)
         }
     }
 }

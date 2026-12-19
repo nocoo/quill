@@ -8,9 +8,9 @@ struct SettingsRootView: View {
     let onPrewarmTapped: () -> Void
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
-    let onRunDemo: () -> Void
     let onRecordingChanged: (Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         HStack(spacing: 0) {
@@ -28,7 +28,14 @@ struct SettingsRootView: View {
             .transition(.opacity)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: vm.selectedTab)
             .safeAreaInset(edge: .bottom, spacing: 0) { errorMessage }
-            .background(QuillTheme.canvas)
+            .background {
+                if reduceTransparency {
+                    QuillTheme.canvas
+                } else {
+                    WindowMaterial(material: .underWindowBackground, alwaysActive: true)
+                    QuillTheme.canvas.opacity(0.46)
+                }
+            }
         }
         .tint(QuillTheme.action)
         .ignoresSafeArea(.container, edges: .top)
@@ -42,8 +49,7 @@ struct SettingsRootView: View {
                 vm: vm,
                 island: island,
                 onConfigChanged: onConfigChanged,
-                onPrewarmTapped: onPrewarmTapped,
-                onRunDemo: onRunDemo
+                onPrewarmTapped: onPrewarmTapped
             )
         case .shortcuts:
             SettingsShortcutsPage(
@@ -51,7 +57,6 @@ struct SettingsRootView: View {
                 sessionActive: island.phase.isListening || island.phase == .refining,
                 onRevealApp: onRevealApp,
                 onOpenAccessibilitySettings: onOpenAccessibilitySettings,
-                onRunDemo: onRunDemo,
                 onRecordingChanged: onRecordingChanged
             )
         case .engine:
@@ -60,6 +65,8 @@ struct SettingsRootView: View {
             SettingsVocabularyPage(vm: vm)
         case .history:
             SettingsHistoryPage(vm: vm)
+        case .about:
+            SettingsAboutPage()
         }
     }
 
@@ -93,20 +100,17 @@ private struct SettingsSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: 46, height: 46)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 11) {
+                BrandLogoView(size: 42)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Quill").font(.system(size: 20, weight: .bold))
                     Text("v\(QuillVersion.current)")
                         .font(QuillTheme.caption.monospacedDigit())
                         .foregroundStyle(QuillTheme.detail)
                 }
             }
-            .padding(.leading, 7)
-            .padding(.bottom, 20)
+            .padding(.leading, 6)
+            .padding(.bottom, 22)
             ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { offset, tab in
                 navigationButton(tab)
                     .keyboardShortcut(KeyEquivalent(Character(String(offset + 1))), modifiers: .command)
@@ -117,19 +121,22 @@ private struct SettingsSidebar: View {
         .padding(.horizontal, 13)
         .padding(.top, 49)
         .padding(.bottom, 18)
-        .frame(width: 200)
+        .frame(width: 206)
         .frame(maxHeight: .infinity)
         .background {
             if reduceTransparency {
                 QuillTheme.sidebar
             } else {
-                WindowMaterial(material: .sidebar)
+                WindowMaterial(material: .sidebar, alwaysActive: true)
                 LinearGradient(
-                    colors: [QuillTheme.sidebar.opacity(0.7), QuillTheme.sidebar.opacity(0.28)],
+                    colors: [QuillTheme.sidebar.opacity(0.36), QuillTheme.sidebar.opacity(0.14)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
             }
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(QuillTheme.edge.opacity(0.55)).frame(width: 0.5)
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.1), value: vm.selectedTab)
     }
@@ -150,7 +157,7 @@ private struct SettingsSidebar: View {
             }
             .foregroundStyle(selected ? Color.white : Color.primary)
             .padding(.horizontal, 14)
-            .frame(height: 39)
+            .frame(height: 41)
             .background {
                 if selected {
                     selection.matchedGeometryEffect(id: "currentTab", in: navigation)

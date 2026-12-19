@@ -4,14 +4,13 @@ import SwiftUI
 enum MenuBarAction: Equatable {
     case toggleDictation
     case copyLast
-    case demo
     case settings(SettingsTab)
     case modeChanged
     case quit
 }
 
 struct MenuBarPopoverView: View {
-    static let width: CGFloat = 388
+    static let width: CGFloat = 396
     let vm: SettingsViewModel
     let island: IslandViewModel
     let hasResult: () -> Bool
@@ -24,7 +23,6 @@ struct MenuBarPopoverView: View {
         if island.phase.isListening { return "正在录音" }
         if island.phase == .refining { return "正在定稿" }
         if !vm.permissions.isFullyReady { return "权限待设置" }
-        if vm.config.engineMode == .demo { return "演示就绪" }
         return vm.isCredentialConfigured ? "听写就绪" : "待配置 API Key"
     }
 
@@ -38,9 +36,13 @@ struct MenuBarPopoverView: View {
             if reduceTransparency {
                 QuillTheme.surface
             } else {
-                WindowMaterial(material: .popover, radius: 28)
-                QuillTheme.surface.opacity(0.48)
+                WindowMaterial(material: .hudWindow, radius: 28, alwaysActive: true)
+                QuillTheme.surface.opacity(0.24)
             }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(QuillTheme.edge.opacity(0.8), lineWidth: 0.8)
         }
         .clipShape(.rect(cornerRadius: 28, style: .continuous))
         .tint(QuillTheme.accent)
@@ -53,7 +55,8 @@ struct MenuBarPopoverView: View {
 
     private var content: some View {
         VStack(spacing: 13) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
+                BrandLogoView(size: 28)
                 Text("Quill").font(.system(size: 18, weight: .bold))
                 Text(readiness).font(QuillTheme.caption).foregroundStyle(QuillTheme.detail)
                 Spacer()
@@ -62,7 +65,7 @@ struct MenuBarPopoverView: View {
                 ToolbarAction(title: "偏好设置", symbol: "gearshape") { perform(.settings(.overview)) }
                     .keyboardShortcut(",")
             }
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 4)
             DictationButton(vm: vm, island: island) { perform(.toggleDictation) }
             EngineSelector(vm: vm, compact: true) { perform(.modeChanged) }
             if let message = vm.statusMessage {
@@ -75,8 +78,7 @@ struct MenuBarPopoverView: View {
             details
             Divider()
             HStack(spacing: 12) {
-                Button { perform(.demo) } label: { Label("演示自检", systemImage: "play.circle") }
-                    .disabled(island.phase.isListening || island.phase == .refining)
+                Button { perform(.settings(.about)) } label: { Label("关于 Quill", systemImage: "info.circle") }
                 Spacer()
                 Text("v\(QuillVersion.current)").font(QuillTheme.caption).foregroundStyle(QuillTheme.detail)
                 Button { perform(.quit) } label: { Label("退出", systemImage: "power") }

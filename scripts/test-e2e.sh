@@ -27,10 +27,7 @@ ver_out="$(run_isolated --version)"
 test "$ver_out" = "$EXPECTED_VERSION"
 
 skill_out="$(run_isolated --skill)"
-printf '%s' "$skill_out" | grep -q "quill demo"
-
-demo_json="$(run_isolated demo --json)"
-printf '%s' "$demo_json" | jq -e '.ok == true and .command == "demo" and (.data.finalText | length > 0) and .data.networkCalls == 0' >/dev/null
+grep -q "quill doctor" <<< "$skill_out"
 
 show_json="$(run_isolated config show --json)"
 printf '%s' "$show_json" | jq -e '.ok == true and .command == "config"' >/dev/null

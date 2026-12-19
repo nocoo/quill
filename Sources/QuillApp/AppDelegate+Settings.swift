@@ -55,7 +55,6 @@ extension AppDelegate {
         case .toggleDictation:
             handleShortcut(coordinator.currentShortcutState == .idle ? .uiStartTap : .uiStopTap)
         case .copyLast: copyLastResult()
-        case .demo: runDemoAction()
         case .settings(let tab): openSettingsWindow(tab: tab)
         case .modeChanged: configurationChanged()
         case .quit: NSApp.terminate(nil)
@@ -87,11 +86,11 @@ extension AppDelegate {
         audioSessionStartUptime = ProcessInfo.processInfo.systemUptime
         hasDetectedSpeechInSession = false
         coordinator.islandVM.noAudioWarning = false
-        let cfg = (try? store.loadConfig()) ?? QuillConfig()
-        if coordinator.activeEngineMode != .demo && cfg.engineMode != .demo {
-            audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
-        }
+        let cfg = snapshotCache.config()
+        let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid
+        audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
         audioAdapter.start(
+            recordWAV: needsWAV,
             onSpectrum: { [weak self] frame in
                 Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
             },
@@ -141,29 +140,9 @@ extension AppDelegate {
             coordinator.islandVM.elapsedSeconds = wholeSeconds
         }
         if !hasDetectedSpeechInSession
-            && coordinator.activeEngineMode != .demo
             && elapsed >= NoAudioSpeechMonitor.warningDelaySeconds {
             coordinator.islandVM.noAudioWarning = true
         }
-    }
-
-    func startDemoPreviewTimer(initialDelayMs: Int) {
-        demoTimer?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .milliseconds(initialDelayMs), repeating: .milliseconds(135))
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.coordinator.advanceDemoPreviewStep() {
-                    self.islandController.updateMousePassthrough()
-                } else {
-                    self.demoTimer?.cancel()
-                    self.demoTimer = nil
-                }
-            }
-        }
-        demoTimer = timer
-        timer.resume()
     }
 
     func startChordGraceTimer(afterMs: Int64) {
@@ -240,8 +219,6 @@ extension AppDelegate {
     func stopTimers() {
         cancelChordTimer()
         cancelDoubleTapTimer()
-        demoTimer?.cancel()
-        demoTimer = nil
         elapsedTimer?.cancel()
         elapsedTimer = nil
         menuBarController?.setRecording(false)
@@ -265,7 +242,6 @@ extension AppDelegate {
             onOpenAccessibilitySettings: { [weak self] in
                 self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
             },
-            onRunDemo: { [weak self] in self?.runDemoAction() },
             onRecordingChanged: { [weak self] active in
                 self?.hotkeyAdapter.setRecordingShortcut(active)
             }
@@ -281,6 +257,7 @@ extension AppDelegate {
     }
 
     func makePopulatedSettingsVM() -> SettingsViewModel {
+        refreshSnapshotCache()
         if let activeSettingsVM {
             activeSettingsVM.reload()
             return activeSettingsVM

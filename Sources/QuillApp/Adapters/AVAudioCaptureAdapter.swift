@@ -27,6 +27,10 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var resampler = LinearPCMResampler(targetSampleRate: 16_000)
     private var accumulator = PCMBufferAccumulator(speechRMSFloor: AVAudioCaptureAdapter.speechRMSFloor)
     private var pendingPCMBytes: [UInt8] = []
+    private var pendingPCMReadOffset = 0
+    private var recordWAV = true
+    private var lightweightPCMBytes = 0
+    private var lightweightSpeechMs = 0.0
     private var segmentDurationMs: Double = 0
     private var segmentSpeechMs: Double = 0
     private var trailingSilenceMs: Double = 0
@@ -43,6 +47,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var onSpeechDetected: (@Sendable () -> Void)?
 
     func start(
+        recordWAV: Bool = true,
         onSpectrum: @escaping @Sendable (AudioSpectrumFrame) -> Void,
         onPCMChunk: (@Sendable (Data) -> Void)? = nil,
         onCommitSegment: (@Sendable () -> Void)? = nil,
@@ -50,6 +55,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     ) {
         consumerQueue.sync {
             self.resetPipelineStateLocked()
+            self.recordWAV = recordWAV
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.onSpectrum = onSpectrum
             self.onPCMChunk = onPCMChunk
@@ -86,12 +92,22 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             if !tail.isEmpty {
                 self.appendResampledLocked(tail, allowSegmentCommit: false)
             }
-            let remainingTail = self.pendingPCMBytes.isEmpty ? nil : Data(self.pendingPCMBytes)
+            let available = self.pendingPCMBytes.count - self.pendingPCMReadOffset
+            let remainingTail = available > 0
+                ? Data(self.pendingPCMBytes[self.pendingPCMReadOffset...])
+                : nil
             self.pendingPCMBytes.removeAll(keepingCapacity: true)
-            let wav = includeWAV && self.accumulator.pcmByteCount > 0 ? self.accumulator.finalizedWAVData() : nil
+            self.pendingPCMReadOffset = 0
+            let byteCount = self.recordWAV ? self.accumulator.pcmByteCount : self.lightweightPCMBytes
+            let speechGate = self.recordWAV
+                ? self.accumulator.passesSpeechGate
+                : self.lightweightSpeechMs >= 180.0
+            let wav = includeWAV && self.recordWAV && self.accumulator.pcmByteCount > 0
+                ? self.accumulator.finalizedWAVData()
+                : nil
             summary = AudioCaptureFinishSummary(
-                passesSpeechGate: self.accumulator.passesSpeechGate,
-                pcmByteCount: self.accumulator.pcmByteCount,
+                passesSpeechGate: speechGate,
+                pcmByteCount: byteCount,
                 tailChunk: remainingTail,
                 wavData: wav
             )
@@ -203,16 +219,28 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     }
 
     private func appendResampledLocked(_ samples: [Int16], allowSegmentCommit: Bool) {
-        accumulator.append(samples: samples)
+        if recordWAV {
+            accumulator.append(samples: samples)
+        } else {
+            lightweightPCMBytes += samples.count * 2
+        }
         guard onPCMChunk != nil else { return }
         for sample in samples {
             pendingPCMBytes.append(UInt8(truncatingIfNeeded: sample))
             pendingPCMBytes.append(UInt8(truncatingIfNeeded: sample >> 8))
         }
-        while pendingPCMBytes.count >= Self.chunkByteCount {
-            let chunk = Data(pendingPCMBytes[0..<Self.chunkByteCount])
-            pendingPCMBytes.removeFirst(Self.chunkByteCount)
+        while pendingPCMBytes.count - pendingPCMReadOffset >= Self.chunkByteCount {
+            let end = pendingPCMReadOffset + Self.chunkByteCount
+            let chunk = Data(pendingPCMBytes[pendingPCMReadOffset..<end])
+            pendingPCMReadOffset = end
             onPCMChunk?(chunk)
+        }
+        if pendingPCMReadOffset == pendingPCMBytes.count {
+            pendingPCMBytes.removeAll(keepingCapacity: true)
+            pendingPCMReadOffset = 0
+        } else if pendingPCMReadOffset >= Self.chunkByteCount * 16 {
+            pendingPCMBytes.removeFirst(pendingPCMReadOffset)
+            pendingPCMReadOffset = 0
         }
         guard allowSegmentCommit else { return }
         updateSegmentTrackerLocked(samples: samples)
@@ -235,6 +263,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         segmentDurationMs += durationMs
         if rms >= Self.speechRMSFloor {
             segmentSpeechMs += durationMs
+            lightweightSpeechMs += durationMs
             trailingSilenceMs = 0
         } else {
             trailingSilenceMs += durationMs
@@ -256,6 +285,9 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         resampler = LinearPCMResampler(targetSampleRate: 16_000)
         accumulator = PCMBufferAccumulator(speechRMSFloor: Self.speechRMSFloor)
         pendingPCMBytes.removeAll(keepingCapacity: true)
+        pendingPCMReadOffset = 0
+        lightweightPCMBytes = 0
+        lightweightSpeechMs = 0
         segmentDurationMs = 0
         segmentSpeechMs = 0
         trailingSilenceMs = 0

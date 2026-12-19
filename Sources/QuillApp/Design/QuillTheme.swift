@@ -4,38 +4,81 @@ import SwiftUI
 
 enum QuillTheme {
     static let canvas = color(0xF3F5FA, 0x14161F)
-    static let surface = color(0xFFFFFF, 0x222531)
-    static let inset = color(0xE8ECF5, 0x303445)
-    static let sidebar = color(0xE3EAF9, 0x1A1D2B)
-    static let detail = color(0x505B71, 0xB6BFD3)
-    static let accent = color(0x394ED0, 0xA2B7FF)
+    static let surface = color(0xFFFFFF, 0x242836)
+    static let inset = color(0xE2E7F3, 0x32374A)
+    static let sidebar = color(0xDFE7F7, 0x191D2C)
+    static let switchOff = color(0xC5CCD9, 0x4A5168)
+    static let edge = color(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.55, darkAlpha: 0.11)
+    static let detail = color(0x4E5970, 0xBAC3D6)
+    static let accent = color(0x364CD1, 0xA4B9FF)
     static let violet = color(0x7940C5, 0xC7A4FF)
     static let success = color(0x007456, 0x58DDB8)
     static let caution = color(0x975006, 0xFFBD69)
     static let danger = color(0xBF2945, 0xFF8598)
-    static let action = Color(red: 0.25, green: 0.32, blue: 0.86)
-    static let title = Font.system(size: 25, weight: .bold)
-    static let heading = Font.system(size: 15, weight: .semibold)
-    static let label = Font.system(size: 13, weight: .medium)
-    static let caption = Font.system(size: 12)
+    static let action = Color(red: 0.25, green: 0.33, blue: 0.88)
+    static let title = Font.system(size: 26, weight: .bold)
+    static let heading = Font.system(size: 15.5, weight: .semibold)
+    static let label = Font.system(size: 13.5, weight: .medium)
+    static let caption = Font.system(size: 12.5)
     static let radius: CGFloat = 20
+    static let controlHeight: CGFloat = 38
+    static let compactControlHeight: CGFloat = 34
 
-    private static func color(_ light: UInt32, _ dark: UInt32) -> Color {
+    private static func color(
+        _ light: UInt32,
+        _ dark: UInt32,
+        lightAlpha: CGFloat = 1,
+        darkAlpha: CGFloat = 1
+    ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let value = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
             return NSColor(
                 srgbRed: CGFloat(value >> 16) / 255,
                 green: CGFloat((value >> 8) & 255) / 255,
                 blue: CGFloat(value & 255) / 255,
-                alpha: 1
+                alpha: alpha
             )
         })
+    }
+}
+
+@MainActor
+enum BrandLogo {
+    static let small: NSImage = load("quill-logo-128")
+    static let large: NSImage = load("quill-logo-256")
+
+    private static func load(_ name: String) -> NSImage {
+        if let url = Bundle.main.url(forResource: name, withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        return NSApp.applicationIconImage
+    }
+}
+
+struct BrandLogoView: View {
+    let size: CGFloat
+    var large = false
+
+    var body: some View {
+        let radius = size * 0.225
+        Image(nsImage: large ? BrandLogo.large : BrandLogo.small)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: radius, style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: max(2, size * 0.08), y: max(1, size * 0.04))
+            .accessibilityHidden(true)
     }
 }
 
 struct WindowMaterial: NSViewRepresentable {
     let material: NSVisualEffectView.Material
     var radius: CGFloat = 0
+    var alwaysActive = false
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let effect = NSVisualEffectView()
@@ -47,7 +90,9 @@ struct WindowMaterial: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        view.state = material == .popover ? .active : .followsWindowActiveState
+        view.state = (alwaysActive || material == .popover || material == .hudWindow)
+            ? .active
+            : .followsWindowActiveState
         view.material = material
         view.layer?.cornerRadius = radius
     }
@@ -61,7 +106,7 @@ struct PressFeedback: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = enabled && configuration.isPressed
         configuration.label
-            .brightness(pressed ? -0.08 : (enabled && hovered ? 0.025 : 0))
+            .brightness(pressed ? -0.07 : (enabled && hovered ? 0.025 : 0))
             .opacity(enabled ? 1 : 0.5)
             .scaleEffect(pressed && !reduceMotion ? 0.975 : 1)
             .animation(reduceMotion ? nil : .smooth(duration: 0.14), value: pressed)
@@ -72,7 +117,7 @@ struct PressFeedback: ButtonStyle {
 struct ToolbarAction: View {
     let title: String
     let symbol: String
-    var fill: Color = QuillTheme.surface
+    var fill: Color = QuillTheme.surface.opacity(0.76)
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -81,16 +126,19 @@ struct ToolbarAction: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(QuillTheme.detail)
-                .frame(width: 33, height: 33)
+                .frame(width: 36, height: 36)
                 .background {
-                    Circle().fill(fill)
+                    Circle().fill(reduceTransparency ? QuillTheme.surface : fill)
                     #if compiler(>=6.2)
                     if #available(macOS 26, *), !reduceTransparency {
                         Color.clear.glassEffect(.regular.interactive(!reduceMotion), in: .circle)
                     }
                     #endif
+                }
+                .overlay {
+                    Circle().strokeBorder(QuillTheme.edge, lineWidth: 0.7)
                 }
                 .contentShape(Circle())
         }
@@ -102,7 +150,6 @@ struct ToolbarAction: View {
 extension EngineMode {
     var shortName: String {
         switch self {
-        case .demo: "演示"
         case .rtOnly: "实时"
         case .batchOnly: "批量"
         case .hybrid: "双擎"
@@ -111,7 +158,6 @@ extension EngineMode {
 
     var title: String {
         switch self {
-        case .demo: "本地演示"
         case .rtOnly: "实时听写"
         case .batchOnly: "批量转写"
         case .hybrid: "双擎听写"
@@ -120,7 +166,6 @@ extension EngineMode {
 
     var symbol: String {
         switch self {
-        case .demo: "play.circle"
         case .rtOnly: "waveform"
         case .batchOnly: "doc.text"
         case .hybrid: "square.2.layers.3d"

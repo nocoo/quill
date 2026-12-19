@@ -121,22 +121,4 @@ struct PermissionsAndGeometryTests {
         #expect(!extGeo.isNotched && extGeo.topShoulderRadius == 0)
         #expect(extGeo.topEdgeY == external.visibleFrame.maxY - 6.0)
     }
-
-    @Test("demo mock engine emits smooth kinetic preview steps and tokens")
-    func demoMockEngine() {
-        let defaultEngine = DemoMockEngine()
-        #expect(defaultEngine.previewSteps().count == 13)
-        #expect(defaultEngine.finalizedText() == QuillConfig.defaultDemoPhrase)
-
-        let custom = DemoMockEngine(phrase: "Hello Quill!")
-        #expect(custom.previewSteps().last?.confirmed == "Hello Quill!")
-        #expect(DemoMockEngine(phrase: "").previewSteps().isEmpty)
-
-        let tokens = StreamingTokenSegmenter.tokens(
-            from: RealtimeTranscriptPreview(confirmed: "你好 Quill ", hypothesis: "测试")
-        )
-        #expect(tokens.map(\.text) == ["你", "好", " ", "Quill", " ", "测", "试"])
-        #expect(tokens.filter(\.isConfirmed).count == 5)
-        #expect(tokens.filter { !$0.isConfirmed }.count == 2)
-    }
 }

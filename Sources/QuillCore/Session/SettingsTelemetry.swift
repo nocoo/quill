@@ -6,6 +6,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
     case engine
     case vocabulary
     case history
+    case about
 
     public var id: String { rawValue }
 
@@ -16,6 +17,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .engine: "双擎"
         case .vocabulary: "热词"
         case .history: "历史"
+        case .about: "关于"
         }
     }
 
@@ -26,6 +28,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .engine: "waveform.path.ecg"
         case .vocabulary: "character.book.closed"
         case .history: "clock.arrow.circlepath"
+        case .about: "info.circle"
         }
     }
 }

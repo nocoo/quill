@@ -11,6 +11,7 @@ final class MenuBarPanelController: NSObject {
     private var globalClickMonitor: Any?
     private var localMonitor: Any?
     private var waveTimer: DispatchSourceTimer?
+    private var lastWaveKey = -1
 
     init(island: IslandViewModel, content: @escaping () -> MenuBarPopoverView?) {
         self.island = island
@@ -36,15 +37,19 @@ final class MenuBarPanelController: NSObject {
         guard active, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             waveTimer?.cancel()
             waveTimer = nil
+            lastWaveKey = active ? -2 : -1
             item.button?.image = StatusWave.image(active: active)
             return
         }
         guard waveTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(50), leeway: .milliseconds(4))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(65), leeway: .milliseconds(8))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            self.item.button?.image = StatusWave.image(active: true, bands: self.island.spectrum.bands)
+            let bucket = StatusWave.quantizedBucket(bands: self.island.spectrum.bands)
+            guard bucket != self.lastWaveKey else { return }
+            self.lastWaveKey = bucket
+            self.item.button?.image = StatusWave.cachedActiveImage(bucket: bucket)
         }
         waveTimer = timer
         timer.resume()
@@ -155,18 +160,44 @@ private final class MenuPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+@MainActor
 private enum StatusWave {
-    static func image(active: Bool = false, bands: [Float] = []) -> NSImage {
+    private static let idleImage = render(active: false, level: 0, phaseIndex: 0)
+    private static let activeStaticImage = render(active: true, level: 0.5, phaseIndex: 0)
+    private static var activeCache: [Int: NSImage] = [:]
+
+    static func image(active: Bool = false) -> NSImage {
+        active ? activeStaticImage : idleImage
+    }
+
+    static func quantizedBucket(bands: [Float]) -> Int {
+        let peak = bands.max() ?? 0
+        let level = min(7, max(0, Int(round(Double(peak) * 7.0))))
+        let phaseIndex = Int(ProcessInfo.processInfo.systemUptime * 6.0) % 8
+        return level * 8 + phaseIndex
+    }
+
+    static func cachedActiveImage(bucket: Int) -> NSImage {
+        if let existing = activeCache[bucket] {
+            return existing
+        }
+        let level = Double(bucket / 8) / 7.0
+        let phaseIndex = bucket % 8
+        let built = render(active: true, level: level, phaseIndex: phaseIndex)
+        activeCache[bucket] = built
+        return built
+    }
+
+    private static func render(active: Bool, level: Double, phaseIndex: Int) -> NSImage {
         let base: [CGFloat] = active ? [7, 12, 16, 12, 7] : [5, 10, 15, 10, 5]
-        let time = ProcessInfo.processInfo.systemUptime
+        let phase = Double(phaseIndex) * (.pi / 4.0)
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             NSColor.black.setFill()
             for (index, height) in base.enumerated() {
                 var extent = height
-                if bands.indices.contains(index + 1) {
-                    let energy = pow(max(0, Double(bands[index + 1])), 0.7)
-                    let pulse = sin(time * 7 - Double(index)) * 0.25 + 0.52
-                    extent = min(17, 3 + max(height * pulse, 14 * energy))
+                if active {
+                    let pulse = sin(phase - Double(index) * 0.85) * 0.28 + 0.62
+                    extent = min(17, max(3.5, 3 + max(height * pulse, 14 * level * pulse)))
                 }
                 let center = 1.6 + CGFloat(index) * 3.7
                 let path = NSBezierPath()

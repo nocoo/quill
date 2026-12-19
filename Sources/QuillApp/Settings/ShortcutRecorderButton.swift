@@ -27,24 +27,20 @@ struct ShortcutRecorderButton: View {
             .lineLimit(1)
             .minimumScaleFactor(0.78)
             .foregroundStyle(isRecording || hovered ? QuillTheme.accent : Color.primary)
-            .padding(.horizontal, 8)
-            .frame(width: 188, height: 32)
+            .padding(.horizontal, 12)
+            .frame(width: 196, height: QuillTheme.controlHeight)
             .background {
-                let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-                shape.fill(isRecording ? QuillTheme.accent.opacity(0.12) : QuillTheme.inset)
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                shape.fill(isRecording ? QuillTheme.accent.opacity(0.14) : QuillTheme.inset.opacity(0.84))
                     .overlay {
                         if isRecording || hovered {
-                            shape.strokeBorder(QuillTheme.accent.opacity(isRecording ? 1 : 0.55), lineWidth: 1.5)
+                            shape.strokeBorder(QuillTheme.accent.opacity(isRecording ? 1 : 0.6), lineWidth: 1.5)
                         } else {
-                            shape.fill(LinearGradient(
-                                colors: [.white.opacity(0.1), .clear, .black.opacity(0.06)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ))
+                            shape.strokeBorder(QuillTheme.edge, lineWidth: 0.7)
                         }
                     }
             }
-            .contentShape(.rect(cornerRadius: 9))
+            .contentShape(.rect(cornerRadius: 12))
             .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: isRecording)
         }
         .buttonStyle(PressFeedback())

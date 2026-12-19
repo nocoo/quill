@@ -65,6 +65,7 @@ ICONSET_DIR="${ICONSET_TMP}/AppIcon.iconset"
 trap 'rm -rf "$ICONSET_TMP"' EXIT
 swift "$SCRIPT_DIR/make-icon.swift" "$ICONSET_DIR"
 iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+cp "$PROJECT_DIR/Sources/QuillApp/Resources/brand/"*.png "$RESOURCES_DIR/"
 
 VERSION_STR="$("$MACOS_DIR/quill" --version)"
 cp "$PROJECT_DIR/Sources/QuillApp/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"

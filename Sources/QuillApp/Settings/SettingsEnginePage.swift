@@ -7,7 +7,7 @@ struct SettingsEnginePage: View {
     let onPrewarmTapped: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let models: [(id: String, name: String)] = [
+    private let models: [(value: String, title: String)] = [
         ("group/fast", "group/fast · 约 0.3 s"),
         ("group/steering", "group/steering · 约 0.3 s"),
         ("auto/glm-5.3-flash", "glm-5.3-flash · 约 1.0 s"),
@@ -15,6 +15,13 @@ struct SettingsEnginePage: View {
         ("auto/deepseek-v4-pro", "deepseek-v4-pro · 约 1.2 s"),
         ("group/coding", "group/coding · 较慢")
     ]
+
+    private var modelOptions: [(value: String, title: String)] {
+        if models.contains(where: { $0.value == vm.config.llmModel }) {
+            return models
+        }
+        return [(vm.config.llmModel, vm.config.llmModel)] + models
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -32,9 +39,7 @@ struct SettingsEnginePage: View {
                     .foregroundStyle(QuillTheme.detail)
                     .padding(.leading, 5)
             }
-            if vm.config.engineMode != .demo {
-                processing.transition(.opacity)
-            }
+            processing
             GatewaySettings(vm: vm, onConfigChanged: onConfigChanged)
             connection
         }
@@ -43,8 +48,7 @@ struct SettingsEnginePage: View {
 
     private var modeDetail: String {
         switch vm.config.engineMode {
-        case .demo: "在本机模拟听写，使用“快捷键”页设定的演示短语。"
-        case .rtOnly: "MAI-2-RT 在说话时实时转写，停止后使用流式结果。"
+        case .rtOnly: "MAI-2-RT 在说话时实时转写，停止后输出精校结果。"
         case .batchOnly: "录音结束后，MAI-2.5 一次性转写整段语音。"
         case .hybrid: "MAI-2-RT 提供实时草稿，MAI-2.5 在录音结束后转写整段语音。"
         }
@@ -70,52 +74,41 @@ struct SettingsEnginePage: View {
         PreferenceGroup("本机精校") {
             if vm.config.engineMode == .hybrid {
                 PreferenceRow("融合策略", detail: strategyDetail, symbol: "arrow.triangle.merge") {
-                    Picker("融合策略", selection: Binding(
-                        get: { vm.config.hybridMergeStrategy },
-                        set: { strategy in
-                            vm.applyConfig(key: "hybridMergeStrategy", value: strategy.rawValue)
-                            onConfigChanged()
-                        }
-                    )) {
-                        ForEach(HybridMergeStrategy.allCases, id: \.self) { strategy in
-                            Text(strategy.title).tag(strategy)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 284)
+                    QuillSegmentedPicker(
+                        options: HybridMergeStrategy.allCases.map { ($0, $0.title) },
+                        selection: Binding(
+                            get: { vm.config.hybridMergeStrategy },
+                            set: { strategy in
+                                vm.applyConfig(key: "hybridMergeStrategy", value: strategy.rawValue)
+                                onConfigChanged()
+                            }
+                        )
+                    )
+                    .frame(width: 298)
                 }
                 Divider()
             }
             PreferenceRow("输出语言", detail: outputLanguageDetail, symbol: "globe") {
-                Picker("输出语言", selection: Binding(
-                    get: { vm.config.outputLanguage },
-                    set: { vm.applyConfig(key: "outputLanguage", value: $0.rawValue) }
-                )) {
-                    ForEach(OutputLanguage.allCases, id: \.self) { language in
-                        Text(language.title).tag(language)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 210)
+                QuillSegmentedPicker(
+                    options: OutputLanguage.allCases.map { ($0, $0.title) },
+                    selection: Binding(
+                        get: { vm.config.outputLanguage },
+                        set: { vm.applyConfig(key: "outputLanguage", value: $0.rawValue) }
+                    )
+                )
+                .frame(width: 222)
             }
             Divider()
             PreferenceRow("Magpie 快速模型", detail: modelDetail, symbol: "sparkles") {
-                Picker("Magpie 快速模型", selection: Binding(
-                    get: { vm.config.llmModel },
-                    set: { vm.applyConfig(key: "llmModel", value: $0) }
-                )) {
-                    if !models.contains(where: { $0.id == vm.config.llmModel }) {
-                        Text(vm.config.llmModel).tag(vm.config.llmModel)
-                    }
-                    ForEach(models, id: \.id) { model in
-                        Text(model.name).tag(model.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 230)
+                QuillSelectMenu(
+                    title: "Magpie 快速模型",
+                    options: modelOptions,
+                    selection: Binding(
+                        get: { vm.config.llmModel },
+                        set: { vm.applyConfig(key: "llmModel", value: $0) }
+                    ),
+                    width: 256
+                )
                 .help(vm.config.llmModel)
             }
         }
@@ -129,8 +122,11 @@ struct SettingsEnginePage: View {
     private var connection: some View {
         PreferenceGroup("连接诊断") {
             PreferenceRow("Larky 实时转写", detail: vm.warmStatusText, symbol: "waveform") {
-                Button("立即预热", action: onPrewarmTapped).buttonStyle(.bordered)
-                ProbeButton(vm: vm)
+                HStack(spacing: 10) {
+                    Button("立即预热", action: onPrewarmTapped)
+                        .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+                    ProbeButton(vm: vm)
+                }
             }
             if let report = vm.probeReport {
                 Divider()
@@ -145,7 +141,7 @@ struct SettingsEnginePage: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, 13)
         }
     }
 
@@ -166,7 +162,7 @@ struct SettingsEnginePage: View {
         }
         .font(QuillTheme.caption)
         .textSelection(.enabled)
-        .padding(.vertical, 12)
+        .padding(.vertical, 13)
     }
 }
 
@@ -175,46 +171,51 @@ private struct GatewaySettings: View {
     let onConfigChanged: () -> Void
     @State private var address = ""
     @State private var apiKey = ""
+    @FocusState private var addressFocused: Bool
+    @FocusState private var keyFocused: Bool
 
     private var editedURL: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var addressChanged: Bool { editedURL != vm.config.larkyBaseURL }
 
     var body: some View {
         PreferenceGroup("Larky 网关") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Text("网关地址").frame(width: 64, alignment: .leading)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Text("网关地址").frame(width: 68, alignment: .leading)
                     TextField("网关地址", text: $address)
+                        .focused($addressFocused)
+                        .quillField(focused: addressFocused)
                         .onChange(of: vm.config.larkyBaseURL, initial: true) { previous, saved in
                             if previous == saved || editedURL == previous { address = saved }
                             if previous != saved { apiKey = "" }
                         }
                         .onSubmit(saveAddress)
                     Button("保存地址", action: saveAddress)
+                        .buttonStyle(QuillButtonStyle(role: .secondary))
                         .disabled(!addressChanged)
                 }
-                HStack(spacing: 10) {
-                    Text("API Key").frame(width: 64, alignment: .leading)
+                HStack(spacing: 12) {
+                    Text("API Key").frame(width: 68, alignment: .leading)
                     SecureField("输入 Larky API Key", text: $apiKey)
+                        .focused($keyFocused)
+                        .quillField(focused: keyFocused)
                         .onSubmit(saveKey)
                     Button("存入钥匙串", action: saveKey)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(QuillButtonStyle(role: .primary))
                         .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("清除", role: .destructive) {
+                    Button("清除") {
                         vm.deleteLarkyAPIKey()
                         apiKey = ""
                         onConfigChanged()
                     }
+                    .buttonStyle(QuillButtonStyle(role: .destructive))
                     .help("清除当前网关保存在钥匙串中的密钥")
                 }
                 .disabled(addressChanged)
                 credentialStatus
             }
             .font(QuillTheme.label)
-            .textFieldStyle(.roundedBorder)
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .padding(.vertical, 12)
+            .padding(.vertical, 14)
         }
     }
 

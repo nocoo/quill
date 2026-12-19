@@ -1,5 +1,18 @@
+import Foundation
 @testable import QuillCore
 import Testing
+
+private struct NoopBatchStub: BatchTranscriptionClient {
+    func transcribe(wavData: Data) async -> RealtimeTranscriptResult { .empty }
+}
+
+private struct NoopCredsStub: LarkyCredentialProviding {
+    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
+        ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
+    }
+    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
+    func deleteKey(forOrigin origin: String) throws {}
+}
 
 @Suite("SettingsTelemetry")
 struct SettingsTelemetryTests {
@@ -18,7 +31,7 @@ struct SettingsTelemetryTests {
 
     @Test("SettingsTelemetrySummary aggregates series without leaking older round values")
     func summaryAggregationAndFilter() {
-        #expect(SettingsTab.allCases.count == 5)
+        #expect(SettingsTab.allCases.count == 6)
         #expect(SettingsTab.allCases.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && !$0.symbolName.isEmpty })
         let empty = SettingsTelemetrySummary.empty
         #expect(empty.latestPrimaryMs == nil && empty.peakPrimaryMs == nil && empty.secondarySamples.isEmpty)
@@ -58,9 +71,13 @@ struct SettingsTelemetryTests {
         let snap = Self.makeSnap()
         let coord = DictationSessionCoordinator(
             insertionBackend: FakeInsertionBackend(snapshot: snap),
-            configProvider: { QuillConfig(activationMode: .hold, doubleTapLatchEnabled: false) },
+            configProvider: {
+                QuillConfig(engineMode: .batchOnly, activationMode: .hold, doubleTapLatchEnabled: false)
+            },
             snapshotProvider: { snap },
-            geometryProvider: { nil }
+            geometryProvider: { nil },
+            batchClientFactory: { _ in NoopBatchStub() },
+            credentialProvider: NoopCredsStub()
         )
         _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 100))
         if case .discardAccidentalTap = coord.handleShortcutEvent(.primaryUp(nowMs: 180, doubleTapEnabled: true)) {
@@ -176,7 +193,7 @@ struct SettingsTelemetryTests {
         )
         await vm.runRealtimeProbe()
         #expect(vm.probeReport?.isRealtimeOK == true)
-        vm.applyConfig(key: "engineMode", value: "hybrid")
+        vm.applyConfig(key: "engineMode", value: "rtOnly")
         #expect(vm.probeReport == nil)
         await vm.runRealtimeProbe()
         #expect(vm.probeReport?.isRealtimeOK == true)

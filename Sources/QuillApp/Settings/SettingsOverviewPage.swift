@@ -6,15 +6,14 @@ struct SettingsOverviewPage: View {
     let island: IslandViewModel
     let onConfigChanged: () -> Void
     let onPrewarmTapped: () -> Void
-    let onRunDemo: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 18) {
             PageHeader("概览") {
                 ToolbarAction(title: "刷新系统权限", symbol: "arrow.clockwise") { vm.refreshPermissions() }
                 ToolbarAction(title: "预热实时连接", symbol: "bolt", action: onPrewarmTapped)
             }
-            ListeningSummary(vm: vm, island: island, onRunDemo: onRunDemo)
+            ListeningSummary(vm: vm, island: island, onPrewarmTapped: onPrewarmTapped)
             EngineSelector(vm: vm, onChange: onConfigChanged)
             quickSettings
             LatencyTrends(vm: vm)
@@ -32,7 +31,7 @@ struct SettingsOverviewPage: View {
                     get: { vm.config.showLiveTranscript },
                     set: { vm.applyConfig(key: "showLiveTranscript", value: String($0)) }
                 ))
-                Divider().frame(height: 24)
+                Divider().frame(height: 28)
                 quickSetting("点按切换听写", symbol: "hand.tap", isOn: Binding(
                     get: { vm.config.activationMode == .toggle },
                     set: { vm.applyConfig(key: "activationMode", value: $0 ? "toggle" : "hold") }
@@ -44,7 +43,7 @@ struct SettingsOverviewPage: View {
                     get: { vm.config.muteBackgroundAudio },
                     set: { vm.applyConfig(key: "muteBackgroundAudio", value: String($0)) }
                 ))
-                Divider().frame(height: 24)
+                Divider().frame(height: 28)
                 HStack(spacing: 10) {
                     Label {
                         Text("输出语言")
@@ -53,19 +52,17 @@ struct SettingsOverviewPage: View {
                     }
                     .font(QuillTheme.label)
                     Spacer(minLength: 8)
-                    Picker("输出语言", selection: Binding(
-                        get: { vm.config.outputLanguage },
-                        set: { vm.applyConfig(key: "outputLanguage", value: $0.rawValue) }
-                    )) {
-                        ForEach(OutputLanguage.allCases, id: \.self) { language in
-                            Text(language.title).tag(language)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 152)
+                    QuillSegmentedPicker(
+                        options: OutputLanguage.allCases.map { ($0, $0.title) },
+                        selection: Binding(
+                            get: { vm.config.outputLanguage },
+                            set: { vm.applyConfig(key: "outputLanguage", value: $0.rawValue) }
+                        ),
+                        minHeight: 30
+                    )
+                    .frame(width: 186)
                 }
-                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
             }
         }
         .padding(.horizontal, 21)
@@ -80,12 +77,12 @@ struct SettingsOverviewPage: View {
                 Image(systemName: symbol).foregroundStyle(QuillTheme.accent)
             }
             .font(QuillTheme.label)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { isOn.wrappedValue.toggle() }
             .accessibilityHidden(true)
             Toggle(title, isOn: isOn)
-                .toggleStyle(.switch)
+                .toggleStyle(QuillToggleStyle())
                 .labelsHidden()
         }
     }
@@ -94,12 +91,12 @@ struct SettingsOverviewPage: View {
 private struct ListeningSummary: View {
     let vm: SettingsViewModel
     let island: IslandViewModel
-    let onRunDemo: () -> Void
+    let onPrewarmTapped: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     private var sessionActive: Bool { island.phase.isListening || island.phase == .refining }
-    private var needsKey: Bool { vm.config.engineMode != .demo && !vm.isCredentialConfigured }
+    private var needsKey: Bool { !vm.isCredentialConfigured }
 
     private var status: String {
         if island.phase == .refining { return "正在定稿" }
@@ -119,7 +116,7 @@ private struct ListeningSummary: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 14) {
                 Text(vm.config.engineMode.title)
-                    .font(.system(size: 25, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .contentTransition(.opacity)
                 HStack(spacing: 6) {
                     Circle()
@@ -134,14 +131,20 @@ private struct ListeningSummary: View {
                 .foregroundStyle(.white.opacity(0.86))
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 305, alignment: .leading)
+                .frame(maxWidth: 320, alignment: .leading)
                 .help(hint)
             HStack(spacing: 16) {
-                Button(action: onRunDemo) {
-                    Label("预览灵动岛", systemImage: "play.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 15)
-                        .frame(height: 33)
+                Button {
+                    if needsKey {
+                        vm.selectedTab = .engine
+                    } else {
+                        onPrewarmTapped()
+                    }
+                } label: {
+                    Label(needsKey ? "配置网关" : "预热连接", systemImage: needsKey ? "key.fill" : "bolt.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .padding(.horizontal, 17)
+                        .frame(height: 36)
                         .background(.white.gradient, in: Capsule())
                         .foregroundStyle(Color(red: 0.08, green: 0.14, blue: 0.33))
                         .contentShape(Capsule())
@@ -149,14 +152,14 @@ private struct ListeningSummary: View {
                 .buttonStyle(PressFeedback())
                 .disabled(sessionActive)
                 Button {
-                    vm.selectedTab = needsKey ? .engine : .shortcuts
+                    vm.selectedTab = .shortcuts
                 } label: {
                     HStack(spacing: 5) {
-                        Text(needsKey ? "配置网关" : "快捷键与权限")
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Text("快捷键与权限")
+                        Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold))
                     }
                     .font(QuillTheme.label)
-                    .frame(height: 33)
+                    .frame(height: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressFeedback())
@@ -169,7 +172,7 @@ private struct ListeningSummary: View {
         .padding(.vertical, 22)
         .background { VoiceField(island: island, compact: false, hovered: hovered) }
         .clipShape(.rect(cornerRadius: 24, style: .continuous))
-        .shadow(color: .indigo.opacity(0.15), radius: 10, y: 5)
+        .shadow(color: .indigo.opacity(0.16), radius: 12, y: 5)
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: vm.config.engineMode)
     }

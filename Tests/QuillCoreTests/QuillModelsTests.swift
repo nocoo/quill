@@ -4,11 +4,11 @@ import Testing
 
 @Suite("QuillModels")
 struct QuillModelsTests {
-    @Test("config defaults match M1 specification")
+    @Test("config defaults match specification")
     func configDefaults() throws {
         let cfg = QuillConfig()
         #expect(cfg.schemaVersion == 1)
-        #expect(cfg.engineMode == .demo)
+        #expect(cfg.engineMode == .hybrid)
         #expect(cfg.llmEnabled == true)
         #expect(cfg.llmModel == "group/fast")
         #expect(cfg.llmTimeoutMs == 5_000)
@@ -61,7 +61,6 @@ struct QuillModelsTests {
         try cfg.apply(key: "doubleTapLatchEnabled", value: "false")
         try cfg.apply(key: "showLiveTranscript", value: "no")
         try cfg.apply(key: "llmEnabled", value: "1")
-        try cfg.apply(key: "demoPhrase", value: "Hello")
         #expect(cfg.historyLimit == 25)
         #expect(cfg.llmTimeoutMs == 3_000)
         #expect(cfg.engineMode == .rtOnly)
@@ -74,7 +73,13 @@ struct QuillModelsTests {
         #expect(!cfg.doubleTapLatchEnabled)
         #expect(!cfg.showLiveTranscript)
         #expect(cfg.llmEnabled)
-        #expect(cfg.demoPhrase == "Hello")
+    }
+
+    @Test("legacy demo engineMode decodes safely to hybrid")
+    func legacyDemoDecodesToHybrid() throws {
+        let data = Data(#"{"schemaVersion":1,"engineMode":"demo"}"#.utf8)
+        let decoded = try JSONDecoder().decode(QuillConfig.self, from: data)
+        #expect(decoded.engineMode == .hybrid)
     }
 
     private struct InvalidConfigCase {
@@ -103,8 +108,7 @@ struct QuillModelsTests {
             InvalidConfigCase("llmModel", "   "),
             InvalidConfigCase("llmBaseURL", "http://evil.example.com"),
             InvalidConfigCase("primaryShortcut", "nope"),
-            InvalidConfigCase("doubleTapLatchEnabled", "maybe"),
-            InvalidConfigCase("demoPhrase", "   ")
+            InvalidConfigCase("doubleTapLatchEnabled", "maybe")
         ]
         for item in cases {
             #expect(throws: item.expected) {

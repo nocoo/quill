@@ -71,11 +71,9 @@ public final class DictationSessionCoordinator {
     private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     var capturedSnapshot: TargetIdentitySnapshot?
-    private var activeDemoEngine: DemoMockEngine?
     var activeRealtimeClient: (any RealtimeDictationClient)?
     var realtimeStartError: String?
     var realtimeSessionToken: UInt64 = 0
-    private var demoStepIndex = 0
 
     public init(
         islandVM: IslandViewModel = IslandViewModel(),
@@ -123,24 +121,6 @@ public final class DictationSessionCoordinator {
         activeEngineMode == .rtOnly || activeEngineMode == .batchOnly || activeEngineMode == .hybrid
     }
 
-    public func startManualDemo() {
-        shortcutController.enterLatchedDemo()
-        beginDemoSession(isLatched: true)
-    }
-
-    public func advanceDemoPreviewStep() -> Bool {
-        guard let engine = activeDemoEngine else { return false }
-        let steps = engine.previewSteps()
-        guard demoStepIndex < steps.count else { return false }
-        let step = steps[demoStepIndex]
-        demoStepIndex += 1
-        islandVM.preview = step
-        if configProvider().showLiveTranscript {
-            islandVM.phase = .listeningExpanded
-        }
-        return true
-    }
-
     public func updateSpectrum(_ frame: AudioSpectrumFrame) {
         if case .listeningCompact = islandVM.phase {
             islandVM.spectrum = frame
@@ -157,16 +137,6 @@ public final class DictationSessionCoordinator {
     public func commitRealtimeSegment() {
         guard let client = activeRealtimeClient else { return }
         Task { await client.commitSegment() }
-    }
-
-    public func finishActiveDemo() -> InsertionOutcome {
-        guard let engine = activeDemoEngine else { return .deniedNoWrite(.cancelled) }
-        islandVM.phase = .refining
-        let text = engine.finalizedText()
-        let outcome = performInsertion(text: text)
-        resetActiveSessionState()
-        presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
-        return outcome
     }
 
     public func finishActiveSession(
@@ -195,8 +165,8 @@ public final class DictationSessionCoordinator {
                 passesSpeechGate: passesSpeechGate,
                 pcmByteCount: pcmByteCount
             )
-        default:
-            return finishActiveDemo()
+        case nil:
+            return .deniedNoWrite(.cancelled)
         }
     }
 
@@ -223,14 +193,14 @@ public final class DictationSessionCoordinator {
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()
-            let mode = configProvider().engineMode
+            let mode = cfg.engineMode
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
-            islandVM.isLocalOnly = mode == .demo || mode == .batchOnly
+            islandVM.isLocalOnly = mode == .batchOnly
             islandVM.isConnecting = mode == .rtOnly || mode == .hybrid
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
             beginConfiguredSession(isLatched: false)
         case .latchToHandsFree:
-            if activeDemoEngine == nil && activeRealtimeClient == nil && activeEngineMode != .batchOnly {
+            if activeRealtimeClient == nil && activeEngineMode != .batchOnly {
                 beginConfiguredSession(isLatched: true)
             } else {
                 islandVM.isLatched = true
@@ -242,10 +212,6 @@ public final class DictationSessionCoordinator {
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
             cancelRunningClientOnly()
             _ = islandVM.beginCollapse()
-        case .finishAndTranscribe:
-            if activeEngineMode == .demo {
-                _ = finishActiveDemo()
-            }
         default:
             break
         }
@@ -255,26 +221,11 @@ public final class DictationSessionCoordinator {
     private func beginConfiguredSession(isLatched: Bool) {
         let config = configProvider()
         switch config.engineMode {
-        case .demo:
-            beginDemoSession(isLatched: isLatched)
         case .rtOnly, .hybrid:
             beginRealtimeSession(config: config, mode: config.engineMode, isLatched: isLatched)
         case .batchOnly:
             beginBatchOnlySession(config: config, isLatched: isLatched)
         }
-    }
-
-    private func beginDemoSession(isLatched: Bool) {
-        cancelRunningClientOnly()
-        let config = configProvider()
-        activeEngineMode = .demo
-        activeDemoEngine = DemoMockEngine(phrase: config.demoPhrase)
-        demoStepIndex = 0
-        let base = capturedSnapshot ?? snapshotProvider()
-        capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
-        _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
-        islandVM.isLocalOnly = true
-        islandVM.isLatched = isLatched
     }
 
     private func beginRealtimeSession(config: QuillConfig, mode: EngineMode, isLatched: Bool) {
@@ -342,7 +293,6 @@ public final class DictationSessionCoordinator {
 
     func resetActiveSessionState() {
         realtimeSessionToken &+= 1
-        activeDemoEngine = nil
         activeRealtimeClient = nil
         activeEngineMode = nil
         realtimeStartError = nil
@@ -360,7 +310,6 @@ public final class DictationSessionCoordinator {
         realtimeSessionToken &+= 1
         pendingRealtimeMetrics = nil
         activeMetricsSession = nil
-        activeDemoEngine = nil
         activeRealtimeClient = nil
         activeEngineMode = nil
         realtimeStartError = nil

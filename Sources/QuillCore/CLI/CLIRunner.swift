@@ -12,12 +12,6 @@ private struct JSONEnvelope<DataPayload: Encodable>: Encodable {
     let error: JSONErrorBody?
 }
 
-private struct DemoPayload: Encodable {
-    let steps: [String]
-    let finalText: String
-    let networkCalls: Int
-}
-
 private struct DoctorPayload: Encodable {
     let version: String
     let tccSubject: String
@@ -60,8 +54,6 @@ public struct CLIRunner: Sendable {
             return CLIExecutionResult(exitCode: .ok, stdout: "\(EmbeddedSkillManual.text)\n")
         case "--help", "-h":
             return CLIExecutionResult(exitCode: .ok, stdout: CLICommandSpec.summaryLines.joined(separator: "\n") + "\n")
-        case "demo":
-            return runDemo(json: parsed.json)
         case "config":
             return runConfig(args: Array(parsed.args.dropFirst()), json: parsed.json)
         case "doctor":
@@ -98,17 +90,6 @@ public struct CLIRunner: Sendable {
         let latency = report.maiRealtime.latencyMs.map { "\($0)ms" } ?? "-"
         let line = "probe: origin=\(report.gatewayOrigin) key=\(report.maskedKey) rt=\(status) (\(latency))\n"
         return CLIExecutionResult(exitCode: exitCode, stdout: line)
-    }
-
-    private func runDemo(json: Bool) -> CLIExecutionResult {
-        let config = (try? configStore.loadConfig()) ?? QuillConfig()
-        let engine = DemoMockEngine(phrase: config.demoPhrase)
-        let steps = engine.previewSteps().map(\.combined)
-        let payload = DemoPayload(steps: steps, finalText: engine.finalizedText(), networkCalls: 0)
-        if json {
-            return okJSON(command: "demo", data: payload)
-        }
-        return CLIExecutionResult(exitCode: .ok, stdout: "demo: \(payload.finalText) (networkCalls=0)\n")
     }
 
     private func runConfig(args: [String], json: Bool) -> CLIExecutionResult {

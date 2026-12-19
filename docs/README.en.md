@@ -1,4 +1,4 @@
-<p align="center"><img src="../assets/brand/icon-rounded.png" width="128" alt="Quill logo" /></p>
+<p align="center"><img src="../assets/brand/readme-logo.png" width="128" alt="Quill logo" /></p>
 <h1 align="center">Quill</h1>
 <p align="center">Ultra-lightweight macOS native cloud dictation app with Dynamic Island integration (Typeless alternative).</p>
 <p align="center"><a href="../README.md">简体中文</a></p>
@@ -7,16 +7,16 @@
 
 Quill is a native macOS 14.0+ menu bar voice dictation app and diagnostic CLI (`quill`). Press a global shortcut to wake a 120Hz Dynamic Island waveform anchored to the physical notch, transcribe speech in the cloud, and insert polished text safely at the active cursor.
 
-The repository uses pure SwiftPM with zero third-party dependencies and zero Xcode project files (Swift 6 Strict Concurrency). **Milestones M1–M3 are shipped** (offline demo with Dynamic Island/permissions/safe insertion, `MAI-Transcribe-2-RT` streaming, `MAI-Transcribe-2.5` batch & dual-engine hybrid mode, and permanent local Magpie cleanup plus hotword extraction). **M4 (selected-text context capture and voice rewrite commands)** and the history list UI remain planned.
+The repository uses pure SwiftPM with zero third-party dependencies and zero Xcode project files (Swift 6 Strict Concurrency). It integrates `MAI-Transcribe-2-RT` streaming, `MAI-Transcribe-2.5` batch and dual-engine hybrid mode, permanent local Magpie cleanup with auto hotword extraction, unified output language control (`auto` / `english` / `chinese`), automatic speaker mute during dictation, and chunked long-form refinement.
 
 ## Features
 
-- **Dynamic Island & native feel**: Axially symmetric spindle waveform, 20 fps template menu bar animation, multiline transcript layout, one-click copy on insertion failure, ready/connection prompts, and calm dismissal with zero flicker.
-- **Multiple engine modes**: `demo` (offline mock), `rtOnly` (`MAI-Transcribe-2-RT` streaming with warm WebSocket reuse), `batchOnly` (`MAI-Transcribe-2.5` batch only), and `hybrid` (dual-engine RT + Batch).
-- **Hybrid merge & skip-wait commit**: Supports `llmMerge`, `decisionSelect` (`gemini-decision-2` sentence selection), and `preferBatch`. Pressing the shortcut or clicking the island during `.refining` commits the streaming preview immediately while shadow refinement and hotword extraction finish silently.
-- **Permanent local Magpie & auto hotwords**: Bound to `http://127.0.0.1:3425/v1` by default (`group/fast` with reasoning disabled for cleanup/merge and bilingual term extraction; `gemini-decision-2` filters entries into `0600` `vocabulary.json`, capped at 500 terms) with a Settings management tab and live status line.
-- **Shortcuts & permission recovery**: Custom single-modifier or chord recording (default `Fn`, `toggle` or `hold` mode), 5-dimension permission model, pre-paste target verification via `Cmd+V` and clipboard safety diagnostics.
-- **Diagnostic CLI**: `quill --version`, `--skill`, `demo`, `config show|set`, `doctor [--strict]`, and `probe` (supporting `--json` and `--config-dir`).
+- **Dynamic Island & native feel**: Axially symmetric spindle waveform, frosted-glass UI with custom controls, quantized cached menu bar animation, multiline transcript layout, one-click copy on insertion failure, ready/connection and 4.5s no-audio alerts, and calm dismissal with zero flicker.
+- **Multiple engine modes**: `rtOnly` (`MAI-Transcribe-2-RT` streaming with warm WebSocket reuse), `batchOnly` (`MAI-Transcribe-2.5` batch only), and `hybrid` (default dual-engine RT + Batch).
+- **Hybrid merge, output language & skip-wait commit**: Supports `llmMerge`, `decisionSelect` (`gemini-decision-2` sentence selection), and `preferBatch`, plus `auto` / `english` / `chinese` output language and spoken language directives handled directly by the LLM. Pressing the shortcut or clicking the island during `.refining` commits the streaming preview immediately without translating while background hotword extraction finishes silently.
+- **Permanent local Magpie & auto hotwords**: Bound to `http://127.0.0.1:3425/v1` by default (`group/fast` with reasoning disabled for cleanup/merge and bilingual term extraction; `gemini-decision-2` filters entries into `0600` `vocabulary.json`, capped at 500 terms) with explicit `wrong -> right` correction mappings.
+- **Shortcuts, anti-interference & permission recovery**: Custom single-modifier or chord recording (default `Fn`, `toggle` or `hold` mode), automatic speaker mute and restore while recording, 5-dimension permission model, pre-paste target verification via `Cmd+V`, and clipboard safety diagnostics.
+- **Diagnostic CLI**: `quill --version`, `--skill`, `config show|set`, `doctor [--strict]`, and `probe` (supporting `--json` and `--config-dir`).
 
 **Prerequisites**: macOS 14.0+; a single Larky Gateway API key (`lky_...`) for cloud speech recognition; local Magpie gateway (`http://127.0.0.1:3425/v1`) for `batchOnly` / `hybrid` refinement and hotword extraction.
 
@@ -39,7 +39,7 @@ You can also save the key directly to Keychain from the Settings cloud engine ta
 
 ### Launch & CLI examples
 
-Fresh installs default to `engineMode: "demo"` (zero network calls) so you can verify the Dynamic Island and cursor insertion immediately:
+Fresh installs default to `engineMode: "hybrid"` (ready once a Larky API key is configured):
 
 ```sh
 # Build and launch locally (use --sign "<identity>" for persistent TCC permissions)
@@ -48,7 +48,7 @@ open build/release/Quill.app
 
 # Inspect status, switch to hybrid mode, or probe the gateway
 build/release/Quill.app/Contents/MacOS/quill --version
-build/release/Quill.app/Contents/MacOS/quill demo --json
+build/release/Quill.app/Contents/MacOS/quill config show --json
 build/release/Quill.app/Contents/MacOS/quill config set engineMode hybrid
 build/release/Quill.app/Contents/MacOS/quill config set hybridMergeStrategy llmMerge
 build/release/Quill.app/Contents/MacOS/quill doctor --strict --json

@@ -31,6 +31,7 @@ struct VoiceField: View {
                     endRadius: width * 0.62
                 )
                 WaveThreads(lift: lift)
+                    .drawingGroup()
                     .frame(width: width, height: proxy.size.height)
                     .mask {
                         LinearGradient(
@@ -75,8 +76,8 @@ private struct WaveThreads: View, Animatable {
                     glow.opacity = 0.58
                     glow.stroke(spine, with: spectrum, lineWidth: size.height * 0.16)
                 }
-                for strand in 0...24 {
-                    let spread = CGFloat(strand) / 24
+                for strand in 0...18 {
+                    let spread = CGFloat(strand) / 18
                     let line = curve(in: size, spread: spread, reverse: reverse)
                     context.opacity = 0.13 + 0.5 * pow(1 - Double(spread), 4)
                     context.stroke(line, with: spectrum, lineWidth: strand == 0 ? 1.7 : 0.7)

@@ -15,7 +15,10 @@ struct EngineSelector: View {
             }
         }
         .padding(4)
-        .background(QuillTheme.inset, in: .capsule)
+        .background(QuillTheme.inset.opacity(0.76), in: .capsule)
+        .overlay {
+            Capsule(style: .continuous).strokeBorder(QuillTheme.edge, lineWidth: 0.7)
+        }
         .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.12), value: vm.config.engineMode)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("识别模式")
@@ -36,7 +39,7 @@ struct EngineSelector: View {
             }
             .lineLimit(1)
             .foregroundStyle(selected ? QuillTheme.accent : QuillTheme.detail)
-            .frame(maxWidth: .infinity, minHeight: compact ? 29 : 36)
+            .frame(maxWidth: .infinity, minHeight: compact ? 32 : 38)
             .background {
                 if selected {
                     Capsule()

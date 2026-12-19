@@ -143,8 +143,9 @@ struct BatchAndHybridCoordinatorTests {
         coordinator.handleShortcutEvent(.uiStopTap)
         let outcome = await coordinator.finishActiveSession(wavData: Data([1]), pcmByteCount: 8_000)
         #expect(outcome == .pastedHID && coordinator.lastInsertedText == "Batch")
-        coordinator.startManualDemo()
+        coordinator.handleShortcutEvent(.uiStartTap)
         #expect(!coordinator.islandVM.isBatchFallback)
+        coordinator.cancelActiveSession()
     }
 
     @Test("coordinator guards batchOnly missing config, missing key, and silence")

@@ -53,12 +53,6 @@ public struct ShortcutSessionController: Sendable {
 
     public init() {}
 
-    public mutating func enterLatchedDemo() {
-        sessionGeneration &+= 1
-        networkStartedForCurrentHold = true
-        state = .latchedListening
-    }
-
     public mutating func handle(
         _ event: ShortcutEvent,
         activationMode: ActivationMode = .hold

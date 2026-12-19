@@ -43,7 +43,6 @@ public enum CLICommandSpec {
     public static let summaryLines: [String] = [
         "quill --version",
         "quill --skill",
-        "quill demo [--json] [--config-dir <path>]",
         "quill config show [--json] [--config-dir <path>]",
         "quill config set <key> <value> [--json] [--config-dir <path>]",
         "quill doctor [--strict] [--json] [--config-dir <path>]",

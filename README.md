@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/brand/icon-rounded.png" width="128" alt="Quill logo" /></p>
+<p align="center"><img src="assets/brand/readme-logo.png" width="128" alt="Quill logo" /></p>
 <h1 align="center">Quill</h1>
 <p align="center">面向 macOS 的极轻量灵动岛原生云端语音输入法（Typeless 平替）。</p>
 <p align="center"><a href="docs/README.en.md">English</a></p>
@@ -7,16 +7,16 @@
 
 Quill 是一款面向 macOS 14.0+ 的原生菜单栏语音听写应用与诊断 CLI（`quill`）。按下全局快捷键即可唤醒与物理刘海融合的 120Hz 灵动岛声波界面，将实时或双擎校对后的文字安全插入当前光标位置。
 
-工程上坚持零第三方 SwiftPM 依赖、零 Xcode 工程文件（纯 `Package.swift` + Swift 6 Strict Concurrency）。当前已落地 **M1–M3**（离线演示与灵动岛/权限/安全注入、`MAI-Transcribe-2-RT` 实时流式、`MAI-Transcribe-2.5` 批处理与双擎混合、常驻本机 Magpie 纠错与自动热词沉淀）；**M4（跨应用选中文字上下文捕获与语音指令改写）** 及历史记录列表 UI 尚未实现。
+工程上坚持零第三方 SwiftPM 依赖、零 Xcode 工程文件（纯 `Package.swift` + Swift 6 Strict Concurrency）。已集成 `MAI-Transcribe-2-RT` 实时流式、`MAI-Transcribe-2.5` 批处理与双擎混合、常驻本机 Magpie 纠错与自动热词沉淀、统一输出语言控制（自动/英文/中文）、录音自动静音防外放与长稿分段并发处理。
 
 ## 功能
 
-- **灵动岛与原生质感**：轴对称纺锤形波形、20 fps 模板化菜单栏动画图标、多行长文本排版、失败一键复制、就绪/建连提示、无闪烁平滑收起。
-- **多种识别模式**：支持 `demo`（离线演示）、`rtOnly`（`MAI-Transcribe-2-RT` 实时流式 + 热连接复用）、`batchOnly`（`MAI-Transcribe-2.5` 纯批处理）及 `hybrid`（双擎协同）。
-- **双路融合与即刻上屏**：`hybrid` 支持 `llmMerge`、`decisionSelect`（`gemini-decision-2` 逐句优选）与 `preferBatch`；等待润色时再次按键或点击灵动岛可立即提交流式草稿，后台透明跑完精校与提词。
-- **常驻本机 Magpie 与自动热词**：默认绑定 `http://127.0.0.1:3425/v1`（`group/fast` 关闭推理去口糊并输出中英候选词，`gemini-decision-2` 判定入库至 `0600` `vocabulary.json`，上限 500 条），支持设置页增删与状态观测。
-- **快捷键与权限自愈**：支持单修饰键/组合键自定义录入（默认 `Fn`，可选 `toggle` 或 `hold`）、5 维权限模型（麦克风、辅助功能、事件注入等）、剪贴板与 `Cmd+V` 安全回贴及诊断日志。
-- **诊断 CLI**：提供 `quill --version`、`--skill`、`demo`、`config show|set`、`doctor [--strict]` 与 `probe`（支持 `--json` 与 `--config-dir`）。
+- **灵动岛与原生质感**：轴对称纺锤形波形、毛玻璃界面与定制控件、量化缓存菜单栏动画图标、多行长文本排版、失败一键复制、就绪/建连与 4.5s 无声提醒、无闪烁平滑收起。
+- **多种识别模式**：支持 `rtOnly`（`MAI-Transcribe-2-RT` 实时流式 + 热连接复用）、`batchOnly`（`MAI-Transcribe-2.5` 纯批处理）及 `hybrid`（默认双擎协同）。
+- **双路融合、输出语言与即刻上屏**：`hybrid` 支持 `llmMerge`、`decisionSelect`（`gemini-decision-2` 逐句优选）与 `preferBatch`；支持 `auto` / `english` / `chinese` 输出语言与口述语言指令（全部交由 LLM 处理）；等待润色时再次按键或点击灵动岛可立即提交流式草稿（不翻译），后台透明完成提词。
+- **常驻本机 Magpie 与自动热词**：默认绑定 `http://127.0.0.1:3425/v1`（`group/fast` 关闭推理去口糊并输出中英候选词，`gemini-decision-2` 判定入库至 `0600` `vocabulary.json`，上限 500 条），支持显式 `错词 -> 正确词` 纠错映射与设置页增删管理。
+- **快捷键、防干扰与权限自愈**：支持单修饰键/组合键自定义录入（默认 `Fn`，可选 `toggle` 或 `hold`）、录音期间自动静音外放并恢复、5 维权限模型、剪贴板与 `Cmd+V` 安全回贴及诊断日志。
+- **诊断 CLI**：提供 `quill --version`、`--skill`、`config show|set`、`doctor [--strict]` 与 `probe`（支持 `--json` 与 `--config-dir`）。
 
 **前提条件**：macOS 14.0+；云端识别需自备单个 Larky Gateway API Key（`lky_...`）；`batchOnly` / `hybrid` 精校与热词提取需本机运行 Magpie 网关（`http://127.0.0.1:3425/v1`）。
 
@@ -39,7 +39,7 @@ chmod 600 ~/.config/larky/keys/quill.env
 
 ### 启动与 CLI 示例
 
-首次安装默认 `engineMode` 为 `demo`（零网络调用），可立即验证灵动岛与光标注入：
+首次安装默认 `engineMode` 为 `hybrid`（配置 Larky Key 后即可使用）：
 
 ```sh
 # 离线打包并启动（本地自签请使用 --sign "<identity>"）
@@ -48,7 +48,7 @@ open build/release/Quill.app
 
 # 使用内置 CLI 查看状态、切换双擎模式或探测网关
 build/release/Quill.app/Contents/MacOS/quill --version
-build/release/Quill.app/Contents/MacOS/quill demo --json
+build/release/Quill.app/Contents/MacOS/quill config show --json
 build/release/Quill.app/Contents/MacOS/quill config set engineMode hybrid
 build/release/Quill.app/Contents/MacOS/quill config set hybridMergeStrategy llmMerge
 build/release/Quill.app/Contents/MacOS/quill doctor --strict --json
