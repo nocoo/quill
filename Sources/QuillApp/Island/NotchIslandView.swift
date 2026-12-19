@@ -9,25 +9,27 @@ struct NotchIslandView: View {
     @State private var transcriptTrayHeight: CGFloat = 38
 
     static let expandedMaxTrayHeight: CGFloat = 156
+    static let innerHorizontalInset: CGFloat = 14
+    static let feedbackCopyTrayHeight: CGFloat = 84
+    static let feedbackCompactTrayHeight: CGFloat = 38
 
     private var notchWidth: CGFloat { CGFloat(vm.geometry?.notchWidth ?? 186) }
     private var notchHeight: CGFloat { CGFloat(vm.geometry?.notchHeight ?? 36) }
     private var topShoulder: CGFloat {
         vm.geometry?.isNotched == false ? 0 : CGFloat(vm.geometry?.topShoulderRadius ?? 12)
     }
+    private var contentHorizontalPadding: CGFloat { topShoulder + Self.innerHorizontalInset }
 
     private var islandWidth: CGFloat {
         switch vm.phase {
         case .hidden:
             return notchWidth + topShoulder * 2
         case .committed:
-            return vm.didCompletePulse ? notchWidth + 72 : notchWidth + topShoulder * 2
-        case .listeningCompact:
+            return vm.didCompletePulse ? notchWidth + 92 : notchWidth + topShoulder * 2
+        case .listeningCompact, .refining:
             return notchWidth + 152
         case .listeningExpanded:
             return min(520, max(420, notchWidth + 260))
-        case .refining:
-            return notchWidth + 104
         case .feedback:
             return vm.pendingCopyText != nil ? 468 : 376
         }
@@ -35,18 +37,15 @@ struct NotchIslandView: View {
 
     private var islandHeight: CGFloat {
         switch vm.phase {
-        case .hidden:
+        case .hidden, .committed, .listeningCompact:
             return notchHeight
-        case .committed:
-            return vm.didCompletePulse ? notchHeight + 4 : notchHeight
-        case .listeningCompact:
-            return notchHeight + 2
         case .listeningExpanded:
-            return notchHeight + transcriptTrayHeight + 10
+            return notchHeight + transcriptTrayHeight
         case .refining:
-            return notchHeight + 8
+            return notchHeight + 6
         case .feedback:
-            return notchHeight + (vm.pendingCopyText != nil ? 86 : 38)
+            let tray = vm.pendingCopyText != nil ? Self.feedbackCopyTrayHeight : Self.feedbackCompactTrayHeight
+            return notchHeight + tray
         }
     }
 
@@ -83,7 +82,7 @@ struct NotchIslandView: View {
     }
 
     private var shape: NotchIslandShape {
-        NotchIslandShape(topRadius: topShoulder, bottomRadius: descentProgress > 0.15 ? 22 : 13)
+        NotchIslandShape(topRadius: topShoulder, bottomRadius: 12 + 10 * descentProgress)
     }
 
     var body: some View {
@@ -121,23 +120,23 @@ struct NotchIslandView: View {
                             )
                     }
                 }
-                .padding(.horizontal, topShoulder + 12)
+                .padding(.horizontal, contentHorizontalPadding)
                 .frame(width: islandWidth, height: islandHeight, alignment: .top)
                 .clipShape(shape)
 
                 rimOverlay
                 refiningOverlay
             }
-            .frame(width: islandWidth, height: islandHeight)
+            .frame(width: islandWidth, height: islandHeight, alignment: .top)
             .animation(widthAnimation, value: islandWidth)
             .animation(heightAnimation, value: islandHeight)
+            .animation(.easeInOut(duration: 0.16), value: vm.phase)
         }
         .frame(
             width: CGFloat(NotchGeometryResolver.panelWidth),
             height: CGFloat(NotchGeometryResolver.panelHeight),
             alignment: .top
         )
-        .animation(heightAnimation, value: vm.phase)
         .onChange(of: vm.phase) { _, nextPhase in
             if nextPhase == .hidden || nextPhase == .listeningCompact {
                 transcriptTrayHeight = 38
@@ -168,6 +167,7 @@ struct NotchIslandView: View {
             glowGradient
                 .mask(LinearGradient(colors: [Color.clear, Color.black], startPoint: .top, endPoint: .bottom))
                 .allowsHitTesting(false)
+                .transition(.opacity)
                 .animation(.easeOut(duration: 0.16), value: energy)
         }
     }
@@ -190,11 +190,14 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var refiningOverlay: some View {
         if case .refining = vm.phase {
-            AuroraBeamBorder(shape: shape, reduceMotion: reduceMotion).allowsHitTesting(false)
+            AuroraBeamBorder(shape: shape, reduceMotion: reduceMotion)
+                .allowsHitTesting(false)
+                .transition(.opacity)
         } else if vm.isConnecting && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded) {
             AuroraBeamBorder(shape: shape, reduceMotion: reduceMotion)
                 .opacity(0.45)
                 .allowsHitTesting(false)
+                .transition(.opacity)
         }
     }
 
@@ -204,19 +207,18 @@ struct NotchIslandView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Color(red: 0.24, green: 0.88, blue: 0.56))
-                    .frame(width: 24, alignment: .leading)
+                    .frame(width: 14, height: 14, alignment: .center)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
-                Spacer(minLength: max(84, notchWidth - 40))
+                Spacer(minLength: 0)
             } else if vm.phase != .hidden && vm.phase != .committed {
                 SpectrumBarsView(frame: vm.spectrum, isCompact: vm.phase == .listeningCompact)
-                    .frame(width: 56, alignment: .leading)
                     .transition(.opacity.combined(with: .scale(scale: 0.84)))
-                Spacer(minLength: max(84, notchWidth - 26))
+                Spacer(minLength: max(40, notchWidth - 16))
                 rightWing
-                    .frame(width: 48, alignment: .trailing)
                     .transition(.opacity.combined(with: .scale(scale: 0.84)))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder
@@ -241,7 +243,6 @@ struct NotchIslandView: View {
             ) { measured in
                 transcriptTrayHeight = measured
             }
-            .padding(.top, 2)
         case .feedback(let message, let tone):
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -266,8 +267,8 @@ struct NotchIslandView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.top, vm.pendingCopyText != nil ? 4 : 6)
+            .padding(.bottom, 14)
         default:
             EmptyView()
         }

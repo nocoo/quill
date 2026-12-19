@@ -55,7 +55,7 @@ struct SpectrumBarsView: View {
         TimelineView(.animation(paused: !frame.isAudioAlive)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let hueDrift = Angle.degrees(sin(time * 0.95) * 18.0)
-            HStack(spacing: 3.2) {
+            HStack(spacing: 3.25) {
                 ForEach(0..<AudioSpectrumFrame.bandCount, id: \.self) { index in
                     let raw = index < frame.bands.count ? max(0, Double(frame.bands[index])) : 0
                     let boosted = pow(raw, 0.75) * 1.35
@@ -84,7 +84,7 @@ struct SpectrumBarsView: View {
                         )
                     Capsule(style: .continuous)
                         .fill(fill)
-                        .frame(width: 3.4, height: barHeight)
+                        .frame(width: 3.5, height: barHeight)
                         .shadow(
                             color: (frame.isAudioAlive ? palette.glow : Color.orange)
                                 .opacity(frame.isAudioAlive ? 0.58 : 0.45),
@@ -95,7 +95,7 @@ struct SpectrumBarsView: View {
             }
             .hueRotation(frame.isAudioAlive ? hueDrift : .zero)
         }
-        .frame(width: 48, height: 26)
+        .frame(width: 44, height: 24)
         .accessibilityLabel(frame.isAudioAlive ? "Live microphone spectrum" : "Dead microphone warning")
     }
 }
@@ -131,8 +131,8 @@ struct MultilineTranscriptView: View {
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .padding(.top, 4)
+                        .padding(.bottom, 14)
                         .background(
                             GeometryReader { geo in
                                 Color.clear.preference(key: TranscriptHeightKey.self, value: geo.size.height)
@@ -143,7 +143,7 @@ struct MultilineTranscriptView: View {
                         .id("transcriptTail")
                 }
             }
-            .frame(height: min(maxHeight, max(36, measuredPlaceholder)))
+            .frame(height: min(maxHeight, max(38, measuredPlaceholder)))
             .mask(
                 LinearGradient(
                     stops: [
@@ -156,9 +156,10 @@ struct MultilineTranscriptView: View {
                 )
             )
             .onPreferenceChange(TranscriptHeightKey.self) { height in
-                let clamped = min(maxHeight, max(36, ceil(height)))
-                measuredPlaceholder = ceil(height)
-                onHeightMeasured(clamped)
+                let rounded = ceil(height)
+                guard abs(measuredPlaceholder - rounded) > 0.5 else { return }
+                measuredPlaceholder = rounded
+                onHeightMeasured(min(maxHeight, max(38, rounded)))
             }
             .onChange(of: preview.combined) { _, _ in
                 withAnimation(.easeOut(duration: 0.14)) {
@@ -168,11 +169,11 @@ struct MultilineTranscriptView: View {
         }
     }
 
-    @State private var measuredPlaceholder: CGFloat = 36
+    @State private var measuredPlaceholder: CGFloat = 38
 }
 
 private struct TranscriptHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 36
+    static let defaultValue: CGFloat = 38
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
@@ -270,18 +271,20 @@ struct StopControlButton: View {
 
     var body: some View {
         Button(action: action) {
-            Circle()
-                .fill(Color(red: 0.96, green: 0.36, blue: 0.32))
-                .frame(width: 16, height: 16)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: 5.5, height: 5.5)
-                )
-                .shadow(color: Color.red.opacity(hovered ? 0.55 : 0.35), radius: hovered ? 6 : 4)
-                .scaleEffect(hovered ? 1.15 : 1.0)
+            ZStack(alignment: .center) {
+                Circle()
+                    .fill(Color(red: 0.96, green: 0.36, blue: 0.32))
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: 6, height: 6)
+            }
+            .frame(width: 20, height: 20, alignment: .center)
+            .contentShape(Circle())
+            .shadow(color: Color.red.opacity(hovered ? 0.52 : 0.32), radius: hovered ? 6 : 3, x: 0, y: 0)
+            .scaleEffect(hovered ? 1.12 : 1.0)
         }
         .buttonStyle(.plain)
+        .frame(width: 20, height: 20, alignment: .center)
         .onHover { hovering in
             withAnimation(.spring(response: 0.18, dampingFraction: 0.72)) { hovered = hovering }
         }

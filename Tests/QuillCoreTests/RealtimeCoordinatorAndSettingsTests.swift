@@ -33,6 +33,7 @@ private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Send
     private let lock = NSLock()
     var startError: Error?
     var finishResult: RealtimeTranscriptResult = .usable(text: "“你好  Quill ！”", completeness: .complete)
+    var emitPreviewDuringFinish: RealtimeTranscriptPreview?
     private var storage: [String] = []
     var onPreview: (@Sendable (RealtimeTranscriptPreview) -> Void)?
 
@@ -60,6 +61,10 @@ private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Send
 
     func finish() async -> RealtimeTranscriptResult {
         record("finish")
+        if let late = emitPreviewDuringFinish {
+            onPreview?(late)
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
         return finishResult
     }
 
@@ -135,6 +140,45 @@ struct RealtimeCoordinatorAndSettingsTests {
         } else {
             Issue.record("Expected partial warning toast")
         }
+    }
+
+    @Test("late preview emitted during finish does not reopen expanded island from refining")
+    @MainActor
+    func latePreviewIgnoredDuringRefining() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let creds = StubCredentialProvider(
+            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_1234", source: .envFile)
+        )
+        let client = FakeRealtimeClient()
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, onPreview in
+                client.onPreview = onPreview
+                return client
+            },
+            credentialProvider: creds
+        )
+        var reopenedDuringFinish = false
+        coordinator.onPhaseChanged = { [weak coordinator] in
+            if coordinator?.currentShortcutState == .refining(isCommand: false),
+               coordinator?.islandVM.phase == .listeningExpanded {
+                reopenedDuringFinish = true
+            }
+        }
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 120))
+        backend.generation = coordinator.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coordinator.currentGeneration)
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        client.emitPreviewDuringFinish = RealtimeTranscriptPreview(confirmed: "你好 Quill！", hypothesis: "")
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 400, doubleTapEnabled: false))
+        let outcome = await coordinator.finishActiveSession(tailPCM: Data(repeating: 2, count: 160))
+        #expect(outcome == .pastedHID)
+        #expect(!reopenedDuringFinish)
     }
 
     @Test("rtOnly mode rejects missing keys and aborts silent speech gate")

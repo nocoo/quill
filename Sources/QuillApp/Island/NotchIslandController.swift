@@ -89,13 +89,13 @@ final class NotchIslandController {
             let hitH: Double
             if isCopyInteractive {
                 hitW = 468
-                hitH = notchH + 86
+                hitH = notchH + Double(NotchIslandView.feedbackCopyTrayHeight)
             } else if vm.phase == .listeningExpanded {
                 hitW = min(520, max(420, notchW + 260))
-                hitH = notchH + Double(NotchIslandView.expandedMaxTrayHeight) + 10
+                hitH = notchH + Double(NotchIslandView.expandedMaxTrayHeight)
             } else {
                 hitW = notchW + 152
-                hitH = notchH + 2
+                hitH = notchH
             }
             let x = (NotchGeometryResolver.panelWidth - hitW) * 0.5
             let y = NotchGeometryResolver.panelHeight - hitH
@@ -111,7 +111,22 @@ final class NotchIslandController {
         let generation = vm.mountGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
             MainActor.assumeIsolated {
-                self?.teardownIfCurrent(generation: generation)
+                guard let self,
+                      self.vm.mountGeneration == generation,
+                      self.vm.phase == .committed else {
+                    return
+                }
+                if self.vm.didCompletePulse {
+                    self.vm.didCompletePulse = false
+                    self.vm.phase = .hidden
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.teardownIfCurrent(generation: generation)
+                        }
+                    }
+                } else {
+                    self.teardownIfCurrent(generation: generation)
+                }
             }
         }
     }
@@ -122,7 +137,13 @@ final class NotchIslandController {
             MainActor.assumeIsolated {
                 guard let self, self.vm.finalizeToastIfCurrent(toastGeneration: toastGeneration) else { return }
                 let mountGen = self.vm.mountGeneration
-                self.teardownIfCurrent(generation: mountGen)
+                self.panel?.ignoresMouseEvents = true
+                self.hostingView?.activeHitRect = .zero
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.teardownIfCurrent(generation: mountGen)
+                    }
+                }
             }
         }
     }

@@ -272,6 +272,9 @@ public final class DictationSessionCoordinator {
         let client = realtimeClientFactory(rtConfig) { [weak self] prev in
             Task { @MainActor in
                 guard let self, token == self.realtimeSessionToken else { return }
+                guard self.islandVM.phase == .listeningCompact || self.islandVM.phase == .listeningExpanded else {
+                    return
+                }
                 self.islandVM.isConnecting = false
                 self.islandVM.preview = prev
                 if self.configProvider().showLiveTranscript && !prev.combined.isEmpty {
