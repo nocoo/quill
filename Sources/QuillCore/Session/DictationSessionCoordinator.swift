@@ -133,7 +133,8 @@ public final class DictationSessionCoordinator {
         }
     }
 
-    public func restoreOwnedPasteboardOnTerminate() {
+    @discardableResult
+    public func restoreOwnedPasteboardOnTerminate() -> Bool {
         insertionEngine.pasteboardCoordinator.restoreAllOwned(backend: insertionBackend)
     }
 

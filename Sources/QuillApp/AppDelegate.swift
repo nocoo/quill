@@ -127,7 +127,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopConfigDirectoryWatcher()
         menuBarController?.dismiss()
         audioAdapter.abort()
-        coordinator.restoreOwnedPasteboardOnTerminate()
+        if !coordinator.restoreOwnedPasteboardOnTerminate() {
+            fputs("quill: failed to restore original pasteboard before exit\n", stderr)
+        }
         audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
         hotkeyAdapter.stop()
@@ -263,6 +265,7 @@ final class ConfigDirectoryWatcher: @unchecked Sendable {
     private let onChanged: @MainActor (Bool) -> Void
     private var source: DispatchSourceFileSystemObject?
     private var pendingItem: DispatchWorkItem?
+    private var stopped = false
 
     init?(
         directoryPath: String,
@@ -277,34 +280,42 @@ final class ConfigDirectoryWatcher: @unchecked Sendable {
     }
 
     func start() {
-        let fd = open(directoryPath, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let fsSource = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename],
-            queue: queue
-        )
-        fsSource.setEventHandler { [weak self] in
-            self?.scheduleReload()
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.source == nil else { return }
+            let fd = open(self.directoryPath, O_EVTONLY)
+            guard fd >= 0 else { return }
+            let fsSource = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename],
+                queue: self.queue
+            )
+            fsSource.setEventHandler { [weak self] in
+                self?.scheduleReloadLocked()
+            }
+            fsSource.setCancelHandler {
+                close(fd)
+            }
+            self.source = fsSource
+            fsSource.resume()
         }
-        fsSource.setCancelHandler {
-            close(fd)
-        }
-        source = fsSource
-        fsSource.resume()
     }
 
     func stop() {
-        pendingItem?.cancel()
-        pendingItem = nil
-        source?.cancel()
-        source = nil
+        queue.sync {
+            stopped = true
+            pendingItem?.cancel()
+            pendingItem = nil
+            source?.cancel()
+            source = nil
+        }
     }
 
-    private func scheduleReload() {
+    private func scheduleReloadLocked() {
+        guard !stopped else { return }
         pendingItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, !self.stopped else { return }
+            self.pendingItem = nil
             let nextCfg = try? self.store.loadConfig()
             let nextVocab = try? self.store.loadVocabulary()
             var configChanged = false
@@ -317,7 +328,7 @@ final class ConfigDirectoryWatcher: @unchecked Sendable {
                 self.snapshotCache.setVocabulary(nextVocab)
                 vocabChanged = true
             }
-            guard configChanged || vocabChanged else { return }
+            guard !self.stopped, configChanged || vocabChanged else { return }
             let callback = self.onChanged
             let cfgChanged = configChanged
             Task { @MainActor in callback(cfgChanged) }

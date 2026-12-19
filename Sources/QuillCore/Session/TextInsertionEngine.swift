@@ -202,26 +202,29 @@ private extension TextInsertionEngine {
         let sessionUUID = makeUUID()
         let tx = pasteboardCoordinator.begin(text: text, sessionUUID: sessionUUID, backend: backend)
         guard tx.accepted else {
+            scheduleIfPending(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
             backend.holdFallbackText(text, reason: "oversizedClipboard")
             return .heldHistoryOversizedClipboard
         }
         await settleDelay()
         backend.beforePasteKeyDown()
-        if let aborted = verifyBeforePaste(text: text, context: context, tx: tx, sessionUUID: sessionUUID) {
+        if let aborted = verifyBeforePaste(
+            text: text,
+            context: context,
+            tx: tx,
+            sessionUUID: sessionUUID,
+            scheduleRestore: scheduleRestore
+        ) {
             return aborted
         }
         let posted = await performGuardedCommandVAsync(
             text: text,
             context: context,
             tx: tx,
-            sessionUUID: sessionUUID
-        )
-        scheduleRestoreWithRetry(
-            expectedChangeCount: tx.changeCount,
             sessionUUID: sessionUUID,
-            backend: backend,
             scheduleRestore: scheduleRestore
         )
+        scheduleRestoreChain(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
         return posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
 
@@ -230,13 +233,20 @@ private extension TextInsertionEngine {
         text: String,
         context: ChannelBContext,
         tx: (changeCount: Int, accepted: Bool),
-        sessionUUID: String
+        sessionUUID: String,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) async -> Bool {
         let backend = context.backend
         guard await backend.postCommandDownAsync() else { return false }
         defer { backend.postCommandUp() }
         guard !Task.isCancelled,
-              verifyBeforePaste(text: text, context: context, tx: tx, sessionUUID: sessionUUID) == nil else {
+              verifyBeforePaste(
+                  text: text,
+                  context: context,
+                  tx: tx,
+                  sessionUUID: sessionUUID,
+                  scheduleRestore: scheduleRestore
+              ) == nil else {
             return false
         }
         // Keep verification and V Down in one uninterrupted @MainActor turn.
@@ -265,62 +275,114 @@ private extension TextInsertionEngine {
         let sessionUUID = makeUUID()
         let tx = pasteboardCoordinator.begin(text: text, sessionUUID: sessionUUID, backend: backend)
         guard tx.accepted else {
+            scheduleIfPending(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
             backend.holdFallbackText(text, reason: "oversizedClipboard")
             return .heldHistoryOversizedClipboard
         }
         settleDelay()
         backend.beforePasteKeyDown()
-        if let aborted = verifyBeforePaste(text: text, context: context, tx: tx, sessionUUID: sessionUUID) {
+        if let aborted = verifyBeforePaste(
+            text: text,
+            context: context,
+            tx: tx,
+            sessionUUID: sessionUUID,
+            scheduleRestore: scheduleRestore
+        ) {
             return aborted
         }
         let posted = performGuardedCommandV(backend: backend, capturedGeneration: context.captured.capturedGeneration)
-        scheduleRestoreWithRetry(
-            expectedChangeCount: tx.changeCount,
-            sessionUUID: sessionUUID,
-            backend: backend,
-            scheduleRestore: scheduleRestore
-        )
+        scheduleRestoreChain(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
         return posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
 
-    private func scheduleRestoreWithRetry(
-        expectedChangeCount: Int,
+    private func scheduleIfPending(
+        tx: (changeCount: Int, accepted: Bool),
         sessionUUID: String,
         backend: any TextInsertionBackend,
         scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) {
-        final class RetryState: @unchecked Sendable {
-            private let lock = NSLock()
-            var remaining = 3
-            var step: (@Sendable () -> Void)?
-            func shouldRetry() -> Bool {
-                lock.withLock {
-                    guard remaining > 0 else { return false }
-                    remaining -= 1
-                    return true
-                }
-            }
-        }
-        let coordinator = pasteboardCoordinator
-        let state = RetryState()
-        let attempt: @Sendable () -> Void = {
-            if !coordinator.restoreIfStillOwned(
-                expectedChangeCount: expectedChangeCount,
+        guard pasteboardCoordinator.hasPendingRestore(sessionUUID: sessionUUID) else { return }
+        scheduleRestoreChain(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
+    }
+
+    private func scheduleRestoreChain(
+        tx: (changeCount: Int, accepted: Bool),
+        sessionUUID: String,
+        backend: any TextInsertionBackend,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        Self.scheduleRestoreAttempt(
+            RestoreRetryRequest(
+                coordinator: pasteboardCoordinator,
+                expectedChangeCount: tx.changeCount,
                 sessionUUID: sessionUUID,
-                backend: backend
-            ), state.shouldRetry(), let next = state.step {
-                scheduleRestore(next)
-            }
+                backend: backend,
+                remaining: 3
+            ),
+            scheduleRestore: scheduleRestore
+        )
+    }
+
+    private struct RestoreRetryRequest: Sendable {
+        let coordinator: PasteboardTransactionCoordinator
+        let expectedChangeCount: Int
+        let sessionUUID: String
+        let backend: any TextInsertionBackend
+        let remaining: Int
+    }
+
+    private static func scheduleRestoreAttempt(
+        _ request: RestoreRetryRequest,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        scheduleRestore {
+            let restored = request.coordinator.restoreIfStillOwned(
+                expectedChangeCount: request.expectedChangeCount,
+                sessionUUID: request.sessionUUID,
+                backend: request.backend
+            )
+            guard !restored, request.remaining > 0 else { return }
+            let next = RestoreRetryRequest(
+                coordinator: request.coordinator,
+                expectedChangeCount: request.expectedChangeCount,
+                sessionUUID: request.sessionUUID,
+                backend: request.backend,
+                remaining: request.remaining - 1
+            )
+            scheduleRestoreAttempt(next, scheduleRestore: scheduleRestore)
         }
-        state.step = attempt
-        scheduleRestore(attempt)
+    }
+
+    private func restoreOrRetry(
+        tx: (changeCount: Int, accepted: Bool),
+        sessionUUID: String,
+        backend: any TextInsertionBackend,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        let restored = pasteboardCoordinator.restoreIfStillOwned(
+            expectedChangeCount: tx.changeCount,
+            sessionUUID: sessionUUID,
+            backend: backend
+        )
+        guard !restored else { return }
+        Self.scheduleRestoreAttempt(
+            RestoreRetryRequest(
+                coordinator: pasteboardCoordinator,
+                expectedChangeCount: tx.changeCount,
+                sessionUUID: sessionUUID,
+                backend: backend,
+                remaining: 3
+            ),
+            scheduleRestore: scheduleRestore
+        )
     }
 
     func verifyBeforePaste(
         text: String,
         context: ChannelBContext,
         tx: (changeCount: Int, accepted: Bool),
-        sessionUUID: String
+        sessionUUID: String,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) -> InsertionOutcome? {
         let backend = context.backend
         let finalAuth = authorizeWrite(
@@ -331,20 +393,12 @@ private extension TextInsertionEngine {
             requirePostEvent: true
         )
         if case .denied(let reason) = finalAuth {
-            pasteboardCoordinator.restoreIfStillOwned(
-                expectedChangeCount: tx.changeCount,
-                sessionUUID: sessionUUID,
-                backend: backend
-            )
+            restoreOrRetry(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
             backend.holdFallbackText(text, reason: "\(reason)")
             return .deniedNoWrite(reason)
         }
         if case .holdSelectionChanged = finalAuth {
-            pasteboardCoordinator.restoreIfStillOwned(
-                expectedChangeCount: tx.changeCount,
-                sessionUUID: sessionUUID,
-                backend: backend
-            )
+            restoreOrRetry(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
             backend.holdFallbackText(text, reason: "selectionChanged")
             return .heldOnClipboardUnverified
         }

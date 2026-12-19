@@ -296,6 +296,31 @@ struct RoundThreeRegressionsTests {
         #expect(out == .pastedHID && log.count == 4)
     }
 
+    @Test("begin clear failure schedules bounded restore retry automatically")
+    @MainActor
+    func beginClearFailureSchedulesRetry() async {
+        final class ScheduleLog: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            func bump() { lock.withLock { count += 1 } }
+        }
+        let clearFailPB = RetryRestoreBackend()
+        clearFailPB.failNextRestoreAfterClear = true
+        let clearLog = ScheduleLog()
+        let clearOut = await TextInsertionEngine().insertAsync(
+            text: "ClearFail",
+            captured: clearFailPB.liveSnapshot(),
+            mode: .dictation,
+            backend: clearFailPB,
+            settleDelay: {},
+            scheduleRestore: { work in
+                clearLog.bump()
+                work()
+            }
+        )
+        #expect(clearOut == .heldHistoryOversizedClipboard && clearLog.count == 1 && clearFailPB.pb.text == "OLD")
+    }
+
     @Test("probe scrubs exact key error code, handshake preserves error, and skip-wait honors pre-claim")
     @MainActor
     func probeHandshakeAndSkipWait() async throws {

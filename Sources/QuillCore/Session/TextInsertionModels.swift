@@ -381,9 +381,14 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         }
     }
 
-    public func restoreAllOwned(backend: any TextInsertionBackend) {
-        guard let tx = lock.withLock({ active }) else { return }
-        _ = restoreIfStillOwned(
+    public func hasPendingRestore(sessionUUID: String) -> Bool {
+        lock.withLock { active?.sessionUUID == sessionUUID }
+    }
+
+    @discardableResult
+    public func restoreAllOwned(backend: any TextInsertionBackend) -> Bool {
+        guard let tx = lock.withLock({ active }) else { return true }
+        return restoreIfStillOwned(
             expectedChangeCount: tx.state.expectedOwnership.changeCount,
             sessionUUID: tx.sessionUUID,
             backend: backend
