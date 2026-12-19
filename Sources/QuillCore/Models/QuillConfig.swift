@@ -1,37 +1,124 @@
 import Foundation
 
-public enum ShortcutBinding: String, Codable, Sendable, Equatable, CaseIterable {
-    case functionKey
-    case rightOption
-    case rightCommand
-    case f5Key
-    case optionSpace
-    case controlOptionSpace
+public enum ShortcutKind: String, Codable, Sendable, Equatable {
+    case modifierOnly
+    case keyCombo
+}
+
+public struct ShortcutSpec: Codable, Sendable, Equatable {
+    public static let modifierShift: UInt64 = 1 << 17
+    public static let modifierControl: UInt64 = 1 << 18
+    public static let modifierOption: UInt64 = 1 << 19
+    public static let modifierCommand: UInt64 = 1 << 20
+    public static let modifierFunction: UInt64 = 1 << 23
+    public static let relevantModifierMask: UInt64 =
+        modifierShift | modifierControl | modifierOption | modifierCommand | modifierFunction
+
+    public static let defaultPrimary = ShortcutSpec(
+        kind: .modifierOnly,
+        keyCode: 63,
+        modifiers: modifierFunction,
+        displayName: "Fn"
+    )
+    public static let defaultCommand = ShortcutSpec(
+        kind: .keyCombo,
+        keyCode: 49,
+        modifiers: modifierControl | modifierOption,
+        displayName: "⌃ + ⌥ + Space"
+    )
+    public static let rightOption = ShortcutSpec(
+        kind: .modifierOnly,
+        keyCode: 61,
+        modifiers: modifierOption,
+        displayName: "Right ⌥"
+    )
+    public static let optionSpace = ShortcutSpec(
+        kind: .keyCombo,
+        keyCode: 49,
+        modifiers: modifierOption,
+        displayName: "⌥ + Space"
+    )
+    public static let f5Key = ShortcutSpec(
+        kind: .keyCombo,
+        keyCode: 96,
+        modifiers: 0,
+        displayName: "F5"
+    )
+
+    public let kind: ShortcutKind
+    public let keyCode: Int
+    public let modifiers: UInt64
+    public let displayName: String
+
+    public init(kind: ShortcutKind, keyCode: Int, modifiers: UInt64, displayName: String) {
+        self.kind = kind
+        self.keyCode = keyCode
+        self.modifiers = modifiers & Self.relevantModifierMask
+        self.displayName = displayName
+    }
 
     public var isSingleModifier: Bool {
-        switch self {
-        case .functionKey, .rightOption, .rightCommand:
-            return true
-        case .f5Key, .optionSpace, .controlOptionSpace:
-            return false
+        kind == .modifierOnly
+    }
+
+    public func matchesCLIValue(_ raw: String) -> Bool {
+        raw == displayName
+    }
+
+    public static func parseCLI(_ raw: String) -> ShortcutSpec? {
+        switch raw {
+        case "functionKey", "Fn":
+            return .defaultPrimary
+        case "rightOption", "Right ⌥":
+            return .rightOption
+        case "rightCommand", "Right ⌘":
+            return ShortcutSpec(kind: .modifierOnly, keyCode: 54, modifiers: modifierCommand, displayName: "Right ⌘")
+        case "f5Key", "F5":
+            return .f5Key
+        case "optionSpace", "⌥ + Space":
+            return .optionSpace
+        case "controlOptionSpace", "⌃ + ⌥ + Space":
+            return .defaultCommand
+        default:
+            return nil
         }
     }
 
-    public var displayName: String {
-        switch self {
-        case .functionKey:
-            return "Fn"
-        case .rightOption:
-            return "Right ⌥"
-        case .rightCommand:
-            return "Right ⌘"
-        case .f5Key:
-            return "F5"
-        case .optionSpace:
-            return "⌥ + Space"
-        case .controlOptionSpace:
-            return "⌃ + ⌥ + Space"
+    public static func modifierLabel(for keyCode: Int) -> String? {
+        switch keyCode {
+        case 63: return "Fn"
+        case 61: return "Right ⌥"
+        case 58: return "Left ⌥"
+        case 54: return "Right ⌘"
+        case 55: return "Left ⌘"
+        case 60: return "Right ⇧"
+        case 56: return "Left ⇧"
+        case 62: return "Right ⌃"
+        case 59: return "Left ⌃"
+        default: return nil
         }
+    }
+
+    public static func modifierFlag(for keyCode: Int) -> UInt64 {
+        switch keyCode {
+        case 63: return modifierFunction
+        case 58, 61: return modifierOption
+        case 54, 55: return modifierCommand
+        case 56, 60: return modifierShift
+        case 59, 62: return modifierControl
+        default: return 0
+        }
+    }
+
+    public static func formatCombo(keyCode: Int, modifiers: UInt64, keyLabel: String) -> String {
+        var parts: [String] = []
+        if modifiers & modifierFunction != 0 { parts.append("Fn") }
+        if modifiers & modifierControl != 0 { parts.append("⌃") }
+        if modifiers & modifierOption != 0 { parts.append("⌥") }
+        if modifiers & modifierShift != 0 { parts.append("⇧") }
+        if modifiers & modifierCommand != 0 { parts.append("⌘") }
+        parts.append(keyLabel)
+        return parts.joined(separator: " + ")
     }
 }
 
@@ -49,7 +136,7 @@ public enum IslandDisplayMode: String, Codable, Sendable, Equatable, CaseIterabl
 
 public struct QuillConfig: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
-    public static let defaultDemoPhrase = "你好，这是 Quill 灵动岛演示输出。"
+    public static let defaultDemoPhrase = "你好，这是 Quill 灵动岛的流畅实时演示。"
     public static let defaultLarkyBaseURL = "https://larky.hexly.ai/mai"
     public static let defaultLLMBaseURL = "http://127.0.0.1:3425/v1"
     public static let defaultLLMModel = "group/coding"
@@ -63,8 +150,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var llmModel: String
     public var llmTimeoutMs: Int
     public var allowRemoteContext: Bool
-    public var primaryShortcut: ShortcutBinding
-    public var commandShortcut: ShortcutBinding
+    public var primaryShortcut: ShortcutSpec
+    public var commandShortcut: ShortcutSpec
     public var doubleTapLatchEnabled: Bool
     public var islandDisplayMode: IslandDisplayMode
     public var showLiveTranscript: Bool
@@ -80,8 +167,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         llmModel: String = QuillConfig.defaultLLMModel,
         llmTimeoutMs: Int = QuillConfig.defaultLLMTimeoutMs,
         allowRemoteContext: Bool = false,
-        primaryShortcut: ShortcutBinding = .functionKey,
-        commandShortcut: ShortcutBinding = .controlOptionSpace,
+        primaryShortcut: ShortcutSpec = .defaultPrimary,
+        commandShortcut: ShortcutSpec = .defaultCommand,
         doubleTapLatchEnabled: Bool = true,
         islandDisplayMode: IslandDisplayMode = .followFocusedScreen,
         showLiveTranscript: Bool = true,
@@ -118,6 +205,12 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         guard !demoPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigError.invalidValue(key: "demoPhrase", value: demoPhrase)
         }
+        guard !primaryShortcut.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ConfigError.invalidValue(key: "primaryShortcut", value: primaryShortcut.displayName)
+        }
+        guard !commandShortcut.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ConfigError.invalidValue(key: "commandShortcut", value: commandShortcut.displayName)
+        }
     }
 
     public mutating func apply(key: String, value: String) throws {
@@ -131,9 +224,15 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         case "engineMode":
             candidate.engineMode = try Self.parseRaw(EngineMode.self, key: key, value: value)
         case "primaryShortcut":
-            candidate.primaryShortcut = try Self.parseRaw(ShortcutBinding.self, key: key, value: value)
+            guard let spec = ShortcutSpec.parseCLI(value) else {
+                throw ConfigError.invalidValue(key: key, value: value)
+            }
+            candidate.primaryShortcut = spec
         case "commandShortcut":
-            candidate.commandShortcut = try Self.parseRaw(ShortcutBinding.self, key: key, value: value)
+            guard let spec = ShortcutSpec.parseCLI(value) else {
+                throw ConfigError.invalidValue(key: key, value: value)
+            }
+            candidate.commandShortcut = spec
         case "islandDisplayMode":
             candidate.islandDisplayMode = try Self.parseRaw(IslandDisplayMode.self, key: key, value: value)
         default:

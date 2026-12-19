@@ -150,6 +150,28 @@ public final class SettingsViewModel {
         }
     }
 
+    public func updatePrimaryShortcut(_ spec: ShortcutSpec) {
+        do {
+            config = try store.updateConfig { cfg in
+                cfg.primaryShortcut = spec
+            }
+            statusMessage = nil
+        } catch {
+            statusMessage = "\(error)"
+        }
+    }
+
+    public func updateCommandShortcut(_ spec: ShortcutSpec) {
+        do {
+            config = try store.updateConfig { cfg in
+                cfg.commandShortcut = spec
+            }
+            statusMessage = nil
+        } catch {
+            statusMessage = "\(error)"
+        }
+    }
+
     public func handleMicrophoneButton() {
         let machine = PermissionsStateMachine(initial: permissions)
         switch machine.actionForMicrophoneButton() {

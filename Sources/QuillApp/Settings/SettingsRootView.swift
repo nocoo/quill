@@ -3,6 +3,9 @@ import SwiftUI
 
 struct SettingsRootView: View {
     @Bindable var vm: SettingsViewModel
+    let onShortcutChanged: (ShortcutSpec, ShortcutSpec) -> Void
+    let onRevealApp: () -> Void
+    let onOpenAccessibilitySettings: () -> Void
     let onRunDemo: () -> Void
     @State private var selectedTab = 0
 
@@ -22,12 +25,12 @@ struct SettingsRootView: View {
                 .tag(3)
         }
         .padding(16)
-        .frame(width: 560, height: 420)
+        .frame(width: 580, height: 470)
     }
 
     private var generalTab: some View {
         Form {
-            Section("权限状态") {
+            Section("权限状态（授予后自动重挂热键，无需重启）") {
                 permissionRow(
                     title: "麦克风权限",
                     isReady: vm.permissions.canCaptureRealAudio,
@@ -40,32 +43,61 @@ struct SettingsRootView: View {
                     title: "辅助功能与光标注入",
                     isReady: vm.permissions.canInsertAtCursor,
                     status: vm.permissions.canInsertAtCursor ? "已就绪" : "待授权",
-                    buttonTitle: "授权"
+                    buttonTitle: "打开辅助功能设置"
                 ) {
                     vm.handleAccessibilityButton()
+                }
+                if !vm.permissions.accessibilityTrusted {
+                    HStack(spacing: 8) {
+                        Text("若列表未出现 Quill，可定位应用后手动拖入勾选：")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("在 Finder 中显示") { onRevealApp() }
+                            .controlSize(.small)
+                        Button("直达系统设置") { onOpenAccessibilitySettings() }
+                            .controlSize(.small)
+                    }
                 }
                 HStack {
                     Text("全局快捷键后端")
                     Spacer()
                     Text(hotkeyStatusText)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(vm.permissions.canInterceptGlobalHotkey ? .green : .orange)
                     Button("刷新") { vm.refreshPermissions() }
+                        .controlSize(.small)
                 }
             }
 
-            Section("快捷键与灵动岛") {
-                Picker("按住说话快捷键", selection: Binding(
-                    get: { vm.config.primaryShortcut },
-                    set: { vm.applyConfig(key: "primaryShortcut", value: $0.rawValue) }
-                )) {
-                    ForEach(ShortcutBinding.allCases.filter { $0 != .controlOptionSpace }, id: \.self) { binding in
-                        Text(binding.displayName).tag(binding)
+            Section("快捷键录入（点击即可录制单修饰键或组合键）") {
+                HStack {
+                    Text("按住说话快捷键")
+                    Spacer()
+                    ShortcutRecorderButton(spec: vm.config.primaryShortcut) { spec in
+                        vm.updatePrimaryShortcut(spec)
+                        onShortcutChanged(spec, vm.config.commandShortcut)
+                    }
+                    Button("恢复 Fn") {
+                        vm.updatePrimaryShortcut(.defaultPrimary)
+                        onShortcutChanged(.defaultPrimary, vm.config.commandShortcut)
+                    }
+                    .controlSize(.small)
+                }
+                HStack {
+                    Text("语音指令改写键 (M4)")
+                    Spacer()
+                    ShortcutRecorderButton(spec: vm.config.commandShortcut) { spec in
+                        vm.updateCommandShortcut(spec)
+                        onShortcutChanged(vm.config.primaryShortcut, spec)
                     }
                 }
                 Toggle("短按双击锁定免提", isOn: Binding(
                     get: { vm.config.doubleTapLatchEnabled },
                     set: { vm.applyConfig(key: "doubleTapLatchEnabled", value: $0 ? "true" : "false") }
                 ))
+            }
+
+            Section("灵动岛与 M1 演示") {
                 Picker("显示屏幕", selection: Binding(
                     get: { vm.config.islandDisplayMode },
                     set: { vm.applyConfig(key: "islandDisplayMode", value: $0.rawValue) }
@@ -77,9 +109,6 @@ struct SettingsRootView: View {
                     get: { vm.config.showLiveTranscript },
                     set: { vm.applyConfig(key: "showLiveTranscript", value: $0 ? "true" : "false") }
                 ))
-            }
-
-            Section("M1 本地演示") {
                 TextField("演示插入短语", text: Binding(
                     get: { vm.config.demoPhrase },
                     set: { vm.applyConfig(key: "demoPhrase", value: $0) }
@@ -138,9 +167,9 @@ struct SettingsRootView: View {
 
     private var hotkeyStatusText: String {
         switch vm.permissions.hotkeyBackend {
-        case .hidTap: "HID 事件拦截已就绪"
-        case .sessionTapFallback: "Session 回退拦截"
-        case .unavailable: "未就绪（可从菜单触发）"
+        case .hidTap: "HID 拦截已就绪"
+        case .sessionTapFallback: "Session 拦截已就绪"
+        case .unavailable: "等待辅助功能授权"
         }
     }
 
@@ -159,6 +188,7 @@ struct SettingsRootView: View {
             Text(status).foregroundStyle(.secondary)
             if !isReady {
                 Button(buttonTitle, action: action)
+                    .controlSize(.small)
             }
         }
     }

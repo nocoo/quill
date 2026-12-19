@@ -12,12 +12,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let hotkeyAdapter = CGEventTapAdapter()
     private var statusItem: NSStatusItem?
     private var settingsWindow: SettingsWindowController?
+    private weak var activeSettingsVM: SettingsViewModel?
     private var demoTimer: DispatchSourceTimer?
     private var elapsedTimer: DispatchSourceTimer?
     private var chordTimer: DispatchSourceTimer?
+    private var permissionPollTimer: DispatchSourceTimer?
 
     private lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     private lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
+    private lazy var islandController: NotchIslandController = makeIslandController()
 
     override init() {
         let resolvedPaths = QuillPaths.resolve()
@@ -26,11 +29,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupStatusBarItem()
+        startHotkeyMonitor()
+        syncPermissionPollTimer()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        refreshPermissionsAndReattach()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopTimers()
+        stopPermissionPollTimer()
+        audioAdapter.abort()
+        hotkeyAdapter.stop()
+    }
+
     private func makePasteboardAdapter() -> AXPasteboardAdapter {
         AXPasteboardAdapter { [weak self] in
-            MainActor.assumeIsolated {
-                self?.coordinator.currentGeneration ?? 0
-            }
+            MainActor.assumeIsolated { self?.coordinator.currentGeneration ?? 0 }
         }
     }
 
@@ -39,44 +57,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let capturedAdapter = pasteboardAdapter
         return DictationSessionCoordinator(
             insertionBackend: capturedAdapter,
-            configProvider: {
-                (try? capturedStore.loadConfig()) ?? QuillConfig()
-            },
-            snapshotProvider: {
-                capturedAdapter.liveSnapshot()
-            },
+            configProvider: { (try? capturedStore.loadConfig()) ?? QuillConfig() },
+            snapshotProvider: { capturedAdapter.liveSnapshot() },
             geometryProvider: {
                 let mode = (try? capturedStore.loadConfig().islandDisplayMode) ?? .followFocusedScreen
-                return MainActor.assumeIsolated {
-                    NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode)
-                }
+                return MainActor.assumeIsolated { NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode) }
             },
             pasteSettleDelay: { usleep(25_000) },
-            restoreScheduler: { work in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
-            }
+            restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work) }
         )
     }
 
-    private lazy var islandController = NotchIslandController(
-        vm: coordinator.islandVM,
-        modeProvider: { [weak self] in
-            (try? self?.store.loadConfig().islandDisplayMode) ?? .followFocusedScreen
-        },
-        onStopTapped: { [weak self] in
-            self?.finishSession()
-        }
-    )
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        setupStatusBarItem()
-        startHotkeyMonitor()
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        stopTimers()
-        audioAdapter.abort()
-        hotkeyAdapter.stop()
+    private func makeIslandController() -> NotchIslandController {
+        NotchIslandController(
+            vm: coordinator.islandVM,
+            modeProvider: { [weak self] in
+                (try? self?.store.loadConfig().islandDisplayMode) ?? .followFocusedScreen
+            },
+            onStopTapped: { [weak self] in self?.finishSession() }
+        )
     }
 
     private func setupStatusBarItem() {
@@ -112,11 +111,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             primary: cfg.primaryShortcut,
             command: cfg.commandShortcut
         ) { [weak self] event in
-            Task { @MainActor in
-                self?.handleShortcut(event)
-            }
+            Task { @MainActor in self?.handleShortcut(event) }
         }
         permissionsAdapter.updateHotkeyBackend(status)
+        activeSettingsVM?.refreshPermissions()
+    }
+
+    private func refreshPermissionsAndReattach() {
+        let snap = permissionsAdapter.snapshot()
+        if snap.accessibilityTrusted && snap.hotkeyBackend == .unavailable {
+            startHotkeyMonitor()
+        }
+        activeSettingsVM?.refreshPermissions()
+        syncPermissionPollTimer()
+    }
+
+    private func syncPermissionPollTimer() {
+        let needsPoll = activeSettingsVM != nil || !permissionsAdapter.snapshot().canInterceptGlobalHotkey
+        if !needsPoll {
+            stopPermissionPollTimer()
+            return
+        }
+        guard permissionPollTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
+        }
+        permissionPollTimer = timer
+        timer.resume()
+    }
+
+    private func stopPermissionPollTimer() {
+        permissionPollTimer?.cancel()
+        permissionPollTimer = nil
     }
 
     private func handleShortcut(_ event: ShortcutEvent) {
@@ -131,14 +159,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cancelChordTimer()
             hotkeyAdapter.setEscapeActive(true)
             islandController.presentIfNeeded()
-            startDemoPreviewTimer()
+            startDemoPreviewTimer(initialDelayMs: 420)
             startAudioAndElapsed()
         case .latchToHandsFree:
             cancelChordTimer()
             hotkeyAdapter.setEscapeActive(true)
             islandController.presentIfNeeded()
             islandController.updateMousePassthrough()
-            startDemoPreviewTimer()
+            startDemoPreviewTimer(initialDelayMs: 360)
         case .finishAndTranscribe:
             finishSession()
         case .rejectCommandBeforeNetwork:
@@ -172,27 +200,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startAudioAndElapsed() {
         audioAdapter.start { [weak self] frame in
-            Task { @MainActor in
-                self?.coordinator.updateSpectrum(frame)
-            }
+            Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
         }
-        if elapsedTimer == nil {
-            let timer = DispatchSource.makeTimerSource(queue: .main)
-            timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
-            timer.setEventHandler { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.coordinator.islandVM.elapsedSeconds += 1
-                }
-            }
-            elapsedTimer = timer
-            timer.resume()
+        guard elapsedTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.coordinator.islandVM.elapsedSeconds += 1 }
         }
+        elapsedTimer = timer
+        timer.resume()
     }
 
-    private func startDemoPreviewTimer() {
+    private func startDemoPreviewTimer(initialDelayMs: Int) {
         demoTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .milliseconds(120), repeating: .milliseconds(120))
+        timer.schedule(deadline: .now() + .milliseconds(initialDelayMs), repeating: .milliseconds(135))
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -236,10 +259,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func runDemoAction() {
+        stopTimers()
         coordinator.startManualDemo()
         hotkeyAdapter.setEscapeActive(true)
         islandController.presentIfNeeded()
-        startDemoPreviewTimer()
+        startDemoPreviewTimer(initialDelayMs: 520)
         startAudioAndElapsed()
     }
 
@@ -253,9 +277,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() {
         if let settingsWindow {
             settingsWindow.show()
+            syncPermissionPollTimer()
             return
         }
-        let vm = SettingsViewModel(
+        let vm = makeSettingsViewModel()
+        activeSettingsVM = vm
+        let controller = SettingsWindowController(
+            vm: vm,
+            onShortcutChanged: { [weak self] primary, command in
+                self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
+            },
+            onRevealApp: { [weak self] in self?.permissionsAdapter.revealAppInFinder() },
+            onOpenAccessibilitySettings: { [weak self] in
+                self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
+            },
+            onRunDemo: { [weak self] in self?.runDemoAction() },
+            onClose: { [weak self] in
+                self?.settingsWindow = nil
+                self?.activeSettingsVM = nil
+                self?.syncPermissionPollTimer()
+            }
+        )
+        settingsWindow = controller
+        controller.show()
+        syncPermissionPollTimer()
+    }
+
+    private func makeSettingsViewModel() -> SettingsViewModel {
+        SettingsViewModel(
             store: store,
             permissionsReader: { [weak self] in
                 MainActor.assumeIsolated {
@@ -269,34 +318,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             micRequester: { [weak self] in
                 Task { @MainActor in
-                    self?.permissionsAdapter.requestMicrophoneAccess { _ in }
+                    self?.permissionsAdapter.requestMicrophoneAccess { _ in
+                        self?.activeSettingsVM?.refreshPermissions()
+                    }
                 }
             },
             axPrompter: { [weak self] in
                 Task { @MainActor in
                     self?.permissionsAdapter.promptAccessibilityTrust()
+                    self?.syncPermissionPollTimer()
                 }
             },
             openSettings: { [weak self] action in
-                Task { @MainActor in
-                    self?.permissionsAdapter.openPrivacyPane(action)
-                }
+                Task { @MainActor in self?.permissionsAdapter.openPrivacyPane(action) }
             }
         )
-        let controller = SettingsWindowController(
-            vm: vm,
-            onRunDemo: { [weak self] in self?.runDemoAction() },
-            onClose: { [weak self] in self?.settingsWindow = nil }
-        )
-        settingsWindow = controller
-        controller.show()
     }
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
+}
 
-    private static func makeTemplateIcon() -> NSImage {
+private extension AppDelegate {
+    static func makeTemplateIcon() -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setFill()

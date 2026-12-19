@@ -3,35 +3,117 @@ import SwiftUI
 
 private struct SpectrumBarsView: View {
     let frame: AudioSpectrumFrame
+    let isCompact: Bool
 
     private var activeGradient: LinearGradient {
         if frame.isAudioAlive {
             return LinearGradient(
-                colors: [Color(red: 1.0, green: 0.98, blue: 0.94), Color(red: 0.87, green: 0.77, blue: 0.60)],
+                colors: [
+                    Color(red: 1.0, green: 0.99, blue: 0.96),
+                    Color(red: 0.90, green: 0.79, blue: 0.60)
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
         }
         return LinearGradient(
-            colors: [Color(red: 0.96, green: 0.72, blue: 0.30), Color(red: 0.88, green: 0.56, blue: 0.22)],
+            colors: [
+                Color(red: 0.99, green: 0.76, blue: 0.32),
+                Color(red: 0.90, green: 0.54, blue: 0.18)
+            ],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
+    private let restHeights: [CGFloat] = [0.22, 0.36, 0.54, 0.68, 0.52, 0.34, 0.22]
+
     var body: some View {
-        HStack(spacing: 2.5) {
-            ForEach(0..<AudioSpectrumFrame.bandCount, id: \.self) { index in
-                let raw = index < frame.bands.count ? frame.bands[index] : 0
-                let normalized = frame.isAudioAlive ? max(0.16, min(1.0, CGFloat(raw))) : 0.14
-                Capsule()
-                    .fill(activeGradient)
-                    .frame(width: 2.6, height: 3 + normalized * 14)
-                    .animation(.interpolatingSpring(stiffness: 320, damping: 24), value: normalized)
+        TimelineView(.animation(paused: !frame.isAudioAlive)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2.6) {
+                ForEach(0..<AudioSpectrumFrame.bandCount, id: \.self) { index in
+                    let raw = index < frame.bands.count ? CGFloat(frame.bands[index]) : 0
+                    let breathe = 0.08 * CGFloat(sin(time * 4.4 + Double(index) * 0.75))
+                    let idle = max(0.18, restHeights[index] * (0.48 + breathe))
+                    let target = frame.isAudioAlive ? max(idle, min(1.0, raw * 1.15)) : 0.14
+                    let barHeight = (isCompact ? 3.0 : 2.5) + target * (isCompact ? 13.5 : 11.5)
+                    Capsule(style: .continuous)
+                        .fill(activeGradient)
+                        .frame(width: 2.7, height: barHeight)
+                        .shadow(
+                            color: frame.isAudioAlive
+                                ? Color(red: 0.96, green: 0.85, blue: 0.64).opacity(Double(target) * 0.35)
+                                : Color.orange.opacity(0.45),
+                            radius: 3
+                        )
+                        .animation(.interpolatingSpring(stiffness: 340, damping: 22), value: target)
+                }
             }
         }
-        .frame(width: 36, height: 18)
+        .frame(width: 38, height: 18)
         .accessibilityLabel(frame.isAudioAlive ? "Live microphone spectrum" : "Dead microphone warning")
+    }
+}
+
+private struct KineticTokenView: View {
+    let token: TranscriptToken
+    @State private var appeared = false
+
+    var body: some View {
+        Text(token.text)
+            .font(.system(size: 13.5, weight: token.isConfirmed ? .medium : .regular))
+            .foregroundStyle(
+                token.isConfirmed
+                    ? Color.white.opacity(0.95)
+                    : Color(red: 0.88, green: 0.84, blue: 0.76).opacity(0.62)
+            )
+            .opacity(appeared ? 1 : 0)
+            .blur(radius: appeared ? 0 : 3.2)
+            .offset(y: appeared ? 0 : 4.5)
+            .scaleEffect(appeared ? 1 : 0.92)
+            .onAppear {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    appeared = true
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: token.isConfirmed)
+    }
+}
+
+private struct KineticTranscriptLine: View {
+    let preview: RealtimeTranscriptPreview
+
+    private var tokens: [TranscriptToken] {
+        StreamingTokenSegmenter.tokens(from: preview)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                ForEach(tokens) { token in
+                    KineticTokenView(token: token)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .animation(.smooth(duration: 0.24), value: preview.combined)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(height: 32)
+        .padding(.horizontal, 14)
+        .clipped()
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: 0.14),
+                    .init(color: .black, location: 1.0)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
     }
 }
 
@@ -44,32 +126,36 @@ private struct AuroraBeamBorder: View {
             shape.stroke(
                 LinearGradient(
                     colors: [
-                        Color.white.opacity(0.0),
-                        Color(red: 0.95, green: 0.86, blue: 0.68).opacity(0.65),
-                        Color.white.opacity(0.0)
+                        Color.clear,
+                        Color(red: 0.96, green: 0.86, blue: 0.66).opacity(0.68),
+                        Color.clear
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
                 ),
-                lineWidth: 1.2
+                lineWidth: 1.3
             )
         } else {
             TimelineView(.animation) { context in
-                let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
-                shape.stroke(
-                    AngularGradient(
-                        gradient: Gradient(colors: [
-                            Color.clear,
-                            Color(red: 0.96, green: 0.87, blue: 0.68).opacity(0.92),
-                            Color.white.opacity(0.95),
-                            Color(red: 0.80, green: 0.72, blue: 0.56).opacity(0.35),
-                            Color.clear
-                        ]),
-                        center: .center,
-                        angle: .degrees(phase * 360.0)
-                    ),
-                    lineWidth: 1.4
+                let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.25) / 1.25
+                let gradient = AngularGradient(
+                    gradient: Gradient(colors: [
+                        Color.clear,
+                        Color(red: 0.96, green: 0.86, blue: 0.64).opacity(0.92),
+                        Color.white.opacity(0.98),
+                        Color(red: 0.82, green: 0.74, blue: 0.56).opacity(0.42),
+                        Color.clear,
+                        Color.clear
+                    ]),
+                    center: .center,
+                    angle: .degrees(phase * 360.0)
                 )
+                ZStack {
+                    shape.stroke(gradient, lineWidth: 4.0)
+                        .blur(radius: 3.5)
+                        .opacity(0.62)
+                    shape.stroke(gradient, lineWidth: 1.2)
+                }
             }
         }
     }
@@ -79,7 +165,6 @@ struct NotchIslandView: View {
     let vm: IslandViewModel
     let onStopTapped: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showTrayContent = false
 
     private var notchWidth: CGFloat {
         CGFloat(vm.geometry?.notchWidth ?? 186)
@@ -90,21 +175,21 @@ struct NotchIslandView: View {
     }
 
     private var topShoulder: CGFloat {
-        CGFloat(vm.geometry?.topShoulderRadius ?? 10)
+        vm.geometry?.isNotched == false ? 0 : CGFloat(vm.geometry?.topShoulderRadius ?? 12)
     }
 
     private var islandWidth: CGFloat {
         switch vm.phase {
         case .hidden, .committed:
-            return notchWidth
+            return notchWidth + topShoulder * 2
         case .listeningCompact:
-            return notchWidth + 112
+            return notchWidth + 128
         case .listeningExpanded:
-            return min(460, max(320, notchWidth + 180))
+            return min(468, max(356, notchWidth + 216))
         case .refining:
-            return notchWidth + 84
+            return notchWidth + 96
         case .feedback:
-            return 340
+            return 376
         }
     }
 
@@ -113,43 +198,54 @@ struct NotchIslandView: View {
         case .hidden, .committed:
             return notchHeight
         case .listeningCompact:
-            return notchHeight
+            return notchHeight + 2
         case .listeningExpanded:
-            return notchHeight + 36
+            return notchHeight + 44
         case .refining:
-            return notchHeight + 4
+            return notchHeight + 8
         case .feedback:
-            return notchHeight + 34
+            return notchHeight + 38
         }
     }
 
     private var descentProgress: CGFloat {
-        let descent = max(0, islandHeight - notchHeight)
-        return min(1.0, descent / 16.0)
+        min(1.0, max(0, islandHeight - notchHeight) / 14.0)
     }
 
-    private var islandAnimation: Animation {
-        if reduceMotion {
-            return .easeInOut(duration: 0.12)
-        }
+    private var isTrayVisible: Bool {
         switch vm.phase {
-        case .listeningCompact:
-            return .spring(response: 0.24, dampingFraction: 0.84)
-        case .listeningExpanded:
-            return .spring(response: 0.28, dampingFraction: 0.86)
-        case .refining:
-            return .spring(response: 0.22, dampingFraction: 0.94)
-        case .feedback:
-            return .spring(response: 0.26, dampingFraction: 0.86)
-        case .committed, .hidden:
-            return .smooth(duration: 0.14)
+        case .listeningExpanded, .feedback:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var widthAnimation: Animation {
+        if reduceMotion { return .easeInOut(duration: 0.14) }
+        switch vm.phase {
+        case .listeningCompact: return .spring(response: 0.30, dampingFraction: 0.78)
+        case .listeningExpanded: return .spring(response: 0.34, dampingFraction: 0.80)
+        case .refining: return .spring(response: 0.28, dampingFraction: 0.88)
+        case .feedback: return .spring(response: 0.32, dampingFraction: 0.82)
+        case .committed, .hidden: return .smooth(duration: 0.16)
+        }
+    }
+
+    private var heightAnimation: Animation {
+        if reduceMotion { return .easeInOut(duration: 0.14) }
+        switch vm.phase {
+        case .listeningExpanded: return .spring(response: 0.40, dampingFraction: 0.84)
+        case .feedback: return .spring(response: 0.34, dampingFraction: 0.84)
+        case .committed, .hidden: return .smooth(duration: 0.16)
+        default: return .spring(response: 0.28, dampingFraction: 0.86)
         }
     }
 
     private var shape: NotchIslandShape {
         NotchIslandShape(
-            topRadius: vm.geometry?.isNotched == false ? 0 : topShoulder,
-            bottomRadius: descentProgress > 0 ? 18 : 12
+            topRadius: topShoulder,
+            bottomRadius: descentProgress > 0.15 ? 22 : 13
         )
     }
 
@@ -157,62 +253,92 @@ struct NotchIslandView: View {
         ZStack(alignment: .top) {
             Color.clear
             ZStack(alignment: .top) {
+                // Shadows must stay outside clipShape so macOS contact depth is not clipped off.
                 shape
                     .fill(Color.black)
                     .shadow(
-                        color: Color.black.opacity(0.42 * descentProgress),
-                        radius: 4 * descentProgress,
+                        color: Color.black.opacity(0.46 * descentProgress),
+                        radius: 6 * descentProgress,
                         x: 0,
-                        y: 2 * descentProgress
+                        y: 3 * descentProgress
                     )
                     .shadow(
-                        color: Color.black.opacity(0.28 * descentProgress),
-                        radius: 16 * descentProgress,
+                        color: Color.black.opacity(0.32 * descentProgress),
+                        radius: 22 * descentProgress,
                         x: 0,
-                        y: 8 * descentProgress
+                        y: 12 * descentProgress
                     )
-                    .overlay(rimOverlay)
-                    .overlay(refiningOverlay)
+
+                ambientGlow
+                    .clipShape(shape)
 
                 VStack(spacing: 0) {
                     wingHeader
                         .frame(height: notchHeight)
-                    if showTrayContent {
+                    if isTrayVisible {
                         trayContent
-                            .transition(.opacity)
+                            .transition(
+                                .asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .scale(scale: 0.94, anchor: .top))
+                                        .combined(with: .offset(y: -4)),
+                                    removal: .opacity
+                                )
+                            )
                     }
                 }
                 .padding(.horizontal, topShoulder + 12)
                 .frame(width: islandWidth, height: islandHeight, alignment: .top)
+                .clipShape(shape)
+
+                rimOverlay
+                refiningOverlay
             }
             .frame(width: islandWidth, height: islandHeight)
-            .clipShape(shape)
+            .animation(widthAnimation, value: islandWidth)
+            .animation(heightAnimation, value: islandHeight)
         }
         .frame(
             width: CGFloat(NotchGeometryResolver.panelWidth),
             height: CGFloat(NotchGeometryResolver.panelHeight),
             alignment: .top
         )
-        .animation(islandAnimation, value: vm.phase)
-        .onChange(of: vm.phase) { _, next in
-            updateTrayVisibility(for: next)
-        }
-        .onAppear {
-            updateTrayVisibility(for: vm.phase)
+        .animation(heightAnimation, value: vm.phase)
+    }
+
+    @ViewBuilder
+    private var ambientGlow: some View {
+        if vm.phase == .listeningCompact || vm.phase == .listeningExpanded {
+            let energy = CGFloat(min(1.0, max(0.08, vm.spectrum.level)))
+            RadialGradient(
+                colors: [
+                    (vm.spectrum.isAudioAlive
+                        ? Color(red: 0.95, green: 0.84, blue: 0.62)
+                        : Color(red: 0.96, green: 0.56, blue: 0.16))
+                        .opacity(0.14 * Double(energy) * Double(max(0.35, descentProgress))),
+                    Color.clear
+                ],
+                center: .bottom,
+                startRadius: 4,
+                endRadius: 110
+            )
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.18), value: energy)
         }
     }
 
     @ViewBuilder
     private var rimOverlay: some View {
-        if descentProgress > 0.01 {
+        if descentProgress > 0.02 {
             shape.stroke(
                 LinearGradient(
-                    colors: [Color.clear, Color.white.opacity(0.11 * descentProgress)],
+                    colors: [Color.clear, Color.white.opacity(0.13 * descentProgress)],
                     startPoint: .top,
                     endPoint: .bottom
                 ),
                 lineWidth: 0.5
             )
+            .allowsHitTesting(false)
         }
     }
 
@@ -220,17 +346,20 @@ struct NotchIslandView: View {
     private var refiningOverlay: some View {
         if case .refining = vm.phase {
             AuroraBeamBorder(shape: shape, reduceMotion: reduceMotion)
+                .allowsHitTesting(false)
         }
     }
 
     private var wingHeader: some View {
         HStack(spacing: 0) {
             if vm.phase != .hidden && vm.phase != .committed {
-                SpectrumBarsView(frame: vm.spectrum)
+                SpectrumBarsView(frame: vm.spectrum, isCompact: vm.phase == .listeningCompact)
                     .frame(width: 44, alignment: .leading)
-                Spacer(minLength: max(80, notchWidth - 28))
+                    .transition(.opacity.combined(with: .scale(scale: 0.82)))
+                Spacer(minLength: max(84, notchWidth - 26))
                 rightWing
                     .frame(width: 44, alignment: .trailing)
+                    .transition(.opacity.combined(with: .scale(scale: 0.82)))
             }
         }
     }
@@ -240,20 +369,22 @@ struct NotchIslandView: View {
         if vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded) {
             Button(action: onStopTapped) {
                 Circle()
-                    .fill(Color(red: 0.96, green: 0.38, blue: 0.34))
-                    .frame(width: 14, height: 14)
+                    .fill(Color(red: 0.96, green: 0.36, blue: 0.32))
+                    .frame(width: 15, height: 15)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 1.5)
+                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
                             .fill(Color.white)
-                            .frame(width: 5, height: 5)
+                            .frame(width: 5.5, height: 5.5)
                     )
+                    .shadow(color: Color.red.opacity(0.35), radius: 4)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop dictation")
         } else {
             Text(Self.formatElapsed(vm.elapsedSeconds))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(Color.white.opacity(0.76))
+                .contentTransition(.numericText())
         }
     }
 
@@ -261,69 +392,23 @@ struct NotchIslandView: View {
     private var trayContent: some View {
         switch vm.phase {
         case .listeningExpanded:
-            HStack(spacing: 0) {
-                Text(vm.preview.confirmed)
-                    .foregroundStyle(Color.white.opacity(0.92))
-                Text(vm.preview.hypothesis)
-                    .foregroundStyle(Color.white.opacity(0.52))
-            }
-            .font(.system(size: 12.5, weight: .regular))
-            .lineLimit(1)
-            .truncationMode(.head)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.08),
-                        .init(color: .black, location: 1.0)
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
+            KineticTranscriptLine(preview: vm.preview)
+                .padding(.top, 2)
         case .feedback(let message, let tone):
             HStack(spacing: 6) {
                 Image(systemName: iconName(for: tone))
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(iconColor(for: tone))
                 Text(message)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.90))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.92))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .center)
-            .frame(height: 28)
+            .frame(height: 30)
         default:
             EmptyView()
         }
-    }
-
-    private func updateTrayVisibility(for next: IslandPhase) {
-        switch next {
-        case .listeningExpanded, .feedback:
-            if reduceMotion {
-                showTrayContent = true
-            } else {
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 55_000_000)
-                    if vm.phase == .listeningExpanded || isFeedback(vm.phase) {
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            showTrayContent = true
-                        }
-                    }
-                }
-            }
-        default:
-            showTrayContent = false
-        }
-    }
-
-    private func isFeedback(_ phase: IslandPhase) -> Bool {
-        if case .feedback = phase { return true }
-        return false
     }
 
     private func iconName(for tone: FeedbackTone) -> String {
@@ -336,15 +421,13 @@ struct NotchIslandView: View {
 
     private func iconColor(for tone: FeedbackTone) -> Color {
         switch tone {
-        case .info: Color(red: 0.94, green: 0.85, blue: 0.66)
-        case .warning: Color(red: 0.98, green: 0.72, blue: 0.28)
+        case .info: Color(red: 0.96, green: 0.86, blue: 0.66)
+        case .warning: Color(red: 0.99, green: 0.72, blue: 0.28)
         case .error: Color(red: 0.96, green: 0.38, blue: 0.34)
         }
     }
 
     private static func formatElapsed(_ seconds: Int) -> String {
-        let mins = seconds / 60
-        let secs = seconds % 60
-        return String(format: "%d:%02d", mins, secs)
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

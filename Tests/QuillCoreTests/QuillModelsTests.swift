@@ -11,24 +11,38 @@ struct QuillModelsTests {
         #expect(cfg.engineMode == .demo)
         #expect(cfg.llmEnabled == false)
         #expect(cfg.llmTimeoutMs == 5_000)
-        #expect(cfg.primaryShortcut == .functionKey)
-        #expect(cfg.commandShortcut == .controlOptionSpace)
+        #expect(cfg.primaryShortcut == .defaultPrimary)
+        #expect(cfg.commandShortcut == .defaultCommand)
         #expect(cfg.doubleTapLatchEnabled == true)
         #expect(cfg.historyLimit == 50)
         try cfg.validate()
     }
 
-    @Test("shortcut binding properties and display names")
+    @Test("shortcut specs support modifiers, combos, and formatting")
     func shortcutBindings() {
-        #expect(ShortcutBinding.functionKey.isSingleModifier)
-        #expect(ShortcutBinding.rightOption.isSingleModifier)
-        #expect(ShortcutBinding.rightCommand.isSingleModifier)
-        #expect(!ShortcutBinding.f5Key.isSingleModifier)
-        #expect(!ShortcutBinding.optionSpace.isSingleModifier)
-        #expect(!ShortcutBinding.controlOptionSpace.isSingleModifier)
-        for binding in ShortcutBinding.allCases {
-            #expect(!binding.displayName.isEmpty)
-        }
+        #expect(ShortcutSpec.defaultPrimary.isSingleModifier)
+        #expect(ShortcutSpec.rightOption.isSingleModifier)
+        #expect(!ShortcutSpec.f5Key.isSingleModifier)
+        #expect(!ShortcutSpec.optionSpace.isSingleModifier)
+        #expect(!ShortcutSpec.defaultCommand.isSingleModifier)
+        #expect(ShortcutSpec.defaultPrimary.matchesCLIValue("Fn"))
+        #expect(ShortcutSpec.parseCLI("rightCommand")?.keyCode == 54)
+        #expect(ShortcutSpec.parseCLI("controlOptionSpace") == .defaultCommand)
+        #expect(ShortcutSpec.parseCLI("nope") == nil)
+        #expect(ShortcutSpec.modifierLabel(for: 63) == "Fn")
+        #expect(ShortcutSpec.modifierLabel(for: 61) == "Right ⌥")
+        #expect(ShortcutSpec.modifierLabel(for: 99) == nil)
+        #expect(ShortcutSpec.modifierFlag(for: 63) == ShortcutSpec.modifierFunction)
+        #expect(ShortcutSpec.modifierFlag(for: 55) == ShortcutSpec.modifierCommand)
+        #expect(ShortcutSpec.modifierFlag(for: 56) == ShortcutSpec.modifierShift)
+        #expect(ShortcutSpec.modifierFlag(for: 59) == ShortcutSpec.modifierControl)
+        #expect(ShortcutSpec.modifierFlag(for: 99) == 0)
+        let label = ShortcutSpec.formatCombo(
+            keyCode: 49,
+            modifiers: ShortcutSpec.modifierControl | ShortcutSpec.modifierOption,
+            keyLabel: "Space"
+        )
+        #expect(label == "⌃ + ⌥ + Space")
     }
 
     @Test("config apply updates valid keys")
@@ -48,7 +62,7 @@ struct QuillModelsTests {
         #expect(cfg.llmTimeoutMs == 3_000)
         #expect(cfg.engineMode == .rtOnly)
         #expect(cfg.primaryShortcut == .optionSpace)
-        #expect(cfg.commandShortcut == .rightCommand)
+        #expect(cfg.commandShortcut.keyCode == 54)
         #expect(cfg.islandDisplayMode == .primaryScreen)
         #expect(!cfg.doubleTapLatchEnabled)
         #expect(!cfg.showLiveTranscript)

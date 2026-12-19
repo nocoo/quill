@@ -6,8 +6,8 @@ import QuillCore
 final class CGEventTapAdapter: @unchecked Sendable {
     private var tapPort: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var primaryBinding: ShortcutBinding = .functionKey
-    private var commandBinding: ShortcutBinding = .controlOptionSpace
+    private var primarySpec: ShortcutSpec = .defaultPrimary
+    private var commandSpec: ShortcutSpec = .defaultCommand
     private var isModifierPressed = false
     private var isEscapeActive = false
     private var onEvent: (@Sendable (ShortcutEvent) -> Void)?
@@ -15,13 +15,13 @@ final class CGEventTapAdapter: @unchecked Sendable {
     private(set) var backendStatus: HotkeyBackendStatus = .unavailable
 
     func start(
-        primary: ShortcutBinding,
-        command: ShortcutBinding,
+        primary: ShortcutSpec,
+        command: ShortcutSpec,
         onEvent: @escaping @Sendable (ShortcutEvent) -> Void
     ) -> HotkeyBackendStatus {
         stop()
-        primaryBinding = primary
-        commandBinding = command
+        primarySpec = primary
+        commandSpec = command
         self.onEvent = onEvent
 
         let mask = (1 << CGEventType.flagsChanged.rawValue)
@@ -69,9 +69,10 @@ final class CGEventTapAdapter: @unchecked Sendable {
         return backendStatus
     }
 
-    func updateBindings(primary: ShortcutBinding, command: ShortcutBinding) {
-        primaryBinding = primary
-        commandBinding = command
+    func updateBindings(primary: ShortcutSpec, command: ShortcutSpec) {
+        primarySpec = primary
+        commandSpec = command
+        isModifierPressed = false
     }
 
     func setEscapeActive(_ active: Bool) {
@@ -130,13 +131,22 @@ final class CGEventTapAdapter: @unchecked Sendable {
         nowMs: Int64,
         event: CGEvent
     ) -> Unmanaged<CGEvent>? {
-        guard let target = targetModifierKeyCode(for: primaryBinding), keyCode == target else {
+        let masked = flags.rawValue & ShortcutSpec.relevantModifierMask
+        if commandSpec.kind == .modifierOnly && keyCode == commandSpec.keyCode {
+            let cmdActive = (masked & ShortcutSpec.modifierFlag(for: commandSpec.keyCode)) != 0
+            if cmdActive {
+                onEvent?(.commandShortcutDown(hasReadableSelection: false, nowMs: nowMs))
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        guard primarySpec.kind == .modifierOnly, keyCode == primarySpec.keyCode else {
             if isModifierPressed {
                 onEvent?(.otherKeyOrMouse(nowMs: nowMs))
             }
             return Unmanaged.passUnretained(event)
         }
-        let pressed = isModifierFlagActive(for: primaryBinding, flags: flags)
+        let flag = ShortcutSpec.modifierFlag(for: primarySpec.keyCode)
+        let pressed = (masked & flag) != 0
         if pressed && !isModifierPressed {
             isModifierPressed = true
             onEvent?(.modifierPrimaryDown(nowMs: nowMs))
@@ -154,13 +164,17 @@ final class CGEventTapAdapter: @unchecked Sendable {
         nowMs: Int64,
         event: CGEvent
     ) -> Unmanaged<CGEvent>? {
-        if type == .keyDown && isCommandCombo(keyCode: keyCode, flags: flags) {
+        let masked = flags.rawValue & ShortcutSpec.relevantModifierMask
+        if type == .keyDown && matchesKeyCombo(spec: commandSpec, keyCode: keyCode, maskedFlags: masked) {
             onEvent?(.commandShortcutDown(hasReadableSelection: false, nowMs: nowMs))
             return nil
         }
-        if isPrimaryKeyCombo(keyCode: keyCode, flags: flags) {
+        if matchesKeyCombo(spec: primarySpec, keyCode: keyCode, maskedFlags: masked) {
             if type == .keyDown {
-                onEvent?(.nonModifierPrimaryDown(nowMs: nowMs))
+                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                if !isRepeat {
+                    onEvent?(.nonModifierPrimaryDown(nowMs: nowMs))
+                }
             } else {
                 onEvent?(.primaryUp(nowMs: nowMs, doubleTapEnabled: true))
             }
@@ -172,38 +186,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
         return Unmanaged.passUnretained(event)
     }
 
-    private func targetModifierKeyCode(for binding: ShortcutBinding) -> Int? {
-        switch binding {
-        case .functionKey: return kVK_Function
-        case .rightOption: return kVK_RightOption
-        case .rightCommand: return kVK_RightCommand
-        default: return nil
-        }
-    }
-
-    private func isModifierFlagActive(for binding: ShortcutBinding, flags: CGEventFlags) -> Bool {
-        switch binding {
-        case .functionKey: return flags.contains(.maskSecondaryFn)
-        case .rightOption: return flags.contains(.maskAlternate)
-        case .rightCommand: return flags.contains(.maskCommand)
-        default: return false
-        }
-    }
-
-    private func isPrimaryKeyCombo(keyCode: Int, flags: CGEventFlags) -> Bool {
-        switch primaryBinding {
-        case .f5Key:
-            let noMods = flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift])
-            return noMods && (keyCode == kVK_F5 || keyCode == 176)
-        case .optionSpace:
-            return keyCode == kVK_Space && flags.contains(.maskAlternate) && !flags.contains(.maskControl)
-        default:
-            return false
-        }
-    }
-
-    private func isCommandCombo(keyCode: Int, flags: CGEventFlags) -> Bool {
-        guard commandBinding == .controlOptionSpace else { return false }
-        return keyCode == kVK_Space && flags.contains(.maskControl) && flags.contains(.maskAlternate)
+    private func matchesKeyCombo(spec: ShortcutSpec, keyCode: Int, maskedFlags: UInt64) -> Bool {
+        guard spec.kind == .keyCombo else { return false }
+        let codeMatches = keyCode == spec.keyCode || (spec.keyCode == kVK_F5 && keyCode == 176)
+        return codeMatches && maskedFlags == spec.modifiers
     }
 }

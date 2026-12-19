@@ -26,7 +26,12 @@ final class NotchIslandController {
         vm.geometry = geometry
         let frame = geometry.map {
             NSRect(x: $0.panelFrame.x, y: $0.panelFrame.y, width: $0.panelFrame.width, height: $0.panelFrame.height)
-        } ?? NSRect(x: 400, y: 700, width: NotchGeometryResolver.panelWidth, height: NotchGeometryResolver.panelHeight)
+        } ?? NSRect(
+            x: 400,
+            y: 700,
+            width: NotchGeometryResolver.panelWidth,
+            height: NotchGeometryResolver.panelHeight
+        )
 
         if let panel {
             panel.setFrameOrigin(frame.origin)
@@ -34,6 +39,12 @@ final class NotchIslandController {
             panel.orderFrontRegardless()
             return
         }
+
+        // Mount initially in collapsed notch state, lay out, show, then trigger expansion on the next tick
+        // so the island visibly blooms out of the physical notch instead of popping in.
+        let targetPhase = vm.phase
+        let mountGen = vm.mountGeneration
+        vm.phase = .hidden
 
         let newPanel = NotchIslandPanel(contentRect: frame)
         let host = PassThroughHostingView(rootView: NotchIslandView(vm: vm, onStopTapped: onStopTapped))
@@ -43,9 +54,16 @@ final class NotchIslandController {
 
         panel = newPanel
         hostingView = host
-        updateMousePassthrough()
         installObservers()
         newPanel.orderFrontRegardless()
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.vm.mountGeneration == mountGen else { return }
+                self.vm.phase = targetPhase
+                self.updateMousePassthrough()
+            }
+        }
     }
 
     func updateMousePassthrough() {
@@ -54,9 +72,9 @@ final class NotchIslandController {
         panel.ignoresMouseEvents = !interactive
         if interactive {
             let notchW = vm.geometry?.notchWidth ?? 186
-            let hitW = vm.phase == .listeningExpanded ? min(460, max(320, notchW + 180)) : notchW + 112
+            let hitW = vm.phase == .listeningExpanded ? min(468, max(356, notchW + 216)) : notchW + 128
             let notchH = vm.geometry?.notchHeight ?? 36
-            let hitH = vm.phase == .listeningExpanded ? notchH + 36 : notchH
+            let hitH = vm.phase == .listeningExpanded ? notchH + 44 : notchH + 2
             let x = (NotchGeometryResolver.panelWidth - hitW) * 0.5
             let y = NotchGeometryResolver.panelHeight - hitH
             hostingView.activeHitRect = CGRect(x: x, y: y, width: hitW, height: hitH)
@@ -65,7 +83,7 @@ final class NotchIslandController {
         }
     }
 
-    func scheduleCollapse(after delaySeconds: Double = 0.16) {
+    func scheduleCollapse(after delaySeconds: Double = 0.20) {
         let generation = vm.mountGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
             MainActor.assumeIsolated {
