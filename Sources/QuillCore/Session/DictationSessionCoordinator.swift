@@ -210,7 +210,10 @@ public final class DictationSessionCoordinator {
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()
+            let mode = configProvider().engineMode
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+            islandVM.isLocalOnly = mode == .demo || mode == .batchOnly
+            islandVM.isConnecting = mode == .rtOnly || mode == .hybrid
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
             beginConfiguredSession(isLatched: false)
         case .latchToHandsFree:
@@ -257,6 +260,7 @@ public final class DictationSessionCoordinator {
         let base = capturedSnapshot ?? snapshotProvider()
         capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+        islandVM.isLocalOnly = true
         islandVM.isLatched = isLatched
     }
 
@@ -300,6 +304,7 @@ public final class DictationSessionCoordinator {
         activeRealtimeClient = client
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+        islandVM.isLocalOnly = true
         islandVM.isLatched = isLatched
         islandVM.isConnecting = true
         onPhaseChanged?()
@@ -361,7 +366,6 @@ extension DictationSessionCoordinator {
                     geometry: geometryProvider()
                 )
             } else {
-                islandVM.didCompletePulse = true
                 _ = islandVM.beginCollapse()
             }
         default:

@@ -21,6 +21,7 @@ extension DictationSessionCoordinator {
         activeEngineMode = .batchOnly
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+        islandVM.isLocalOnly = true
         islandVM.isLatched = isLatched
         islandVM.isConnecting = false
         onPhaseChanged?()

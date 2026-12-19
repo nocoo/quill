@@ -25,9 +25,9 @@ extension AppDelegate {
             return
         }
         if case .insertedAX = outcome {
-            islandController.scheduleCollapse(after: 0.24)
+            islandController.scheduleCollapse(after: 0.04)
         } else if case .pastedHID = outcome {
-            islandController.scheduleCollapse(after: 0.24)
+            islandController.scheduleCollapse(after: 0.04)
         } else {
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
@@ -291,10 +291,10 @@ extension AppDelegate {
         )
     }
 
-    private static let idleMenuHeights: [CGFloat] = [5.0, 9.5, 14.5, 10.0, 4.5]
+    private static let idleMenuHeights: [CGFloat] = [5.0, 9.5, 14.5, 9.5, 5.0]
 
     static func animatedMenuHeights(time: TimeInterval, bands: [Float]) -> [CGFloat] {
-        let crest: [Double] = [0.46, 0.78, 1.00, 0.82, 0.42]
+        let crest: [Double] = [0.46, 0.78, 1.00, 0.78, 0.46]
         return (0..<5).map { idx in
             let bandIdx = min(bands.count - 1, idx + 1)
             let raw = bandIdx >= 0 ? max(0, Double(bands[bandIdx])) : 0
@@ -315,15 +315,9 @@ extension AppDelegate {
             let gap: CGFloat = 1.2
             let totalW = CGFloat(barHeights.count) * width + CGFloat(barHeights.count - 1) * gap
             let startX = (size.width - totalW) * 0.5
-            let offsets: [CGFloat] = [-0.7, -0.2, 0.4, 0.0, -0.6]
             for (index, height) in barHeights.enumerated() {
                 let x = startX + CGFloat(index) * (width + gap)
-                let rect = NSRect(
-                    x: x,
-                    y: (size.height - height) * 0.5 + offsets[index],
-                    width: width,
-                    height: height
-                )
+                let rect = NSRect(x: x, y: (size.height - height) * 0.5, width: width, height: height)
                 quillSpindlePath(in: rect).fill()
             }
             return true
@@ -334,28 +328,29 @@ extension AppDelegate {
 
     private static func quillSpindlePath(in rect: NSRect) -> NSBezierPath {
         let midX = rect.midX
-        let waistY = rect.minY + rect.height * 0.54
+        let midY = rect.midY
+        let halfH = rect.height * 0.5
         let path = NSBezierPath()
         path.move(to: NSPoint(x: midX, y: rect.maxY))
         path.curve(
-            to: NSPoint(x: rect.maxX, y: waistY),
-            controlPoint1: NSPoint(x: midX + rect.width * 0.36, y: rect.maxY - rect.height * 0.14),
-            controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY - rect.height * 0.30)
+            to: NSPoint(x: rect.maxX, y: midY),
+            controlPoint1: NSPoint(x: midX + rect.width * 0.36, y: rect.maxY - halfH * 0.34),
+            controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY - halfH * 0.68)
         )
         path.curve(
             to: NSPoint(x: midX, y: rect.minY),
-            controlPoint1: NSPoint(x: rect.maxX, y: rect.minY + rect.height * 0.34),
-            controlPoint2: NSPoint(x: midX + rect.width * 0.36, y: rect.minY + rect.height * 0.14)
+            controlPoint1: NSPoint(x: rect.maxX, y: rect.minY + halfH * 0.68),
+            controlPoint2: NSPoint(x: midX + rect.width * 0.36, y: rect.minY + halfH * 0.34)
         )
         path.curve(
-            to: NSPoint(x: rect.minX, y: waistY),
-            controlPoint1: NSPoint(x: midX - rect.width * 0.36, y: rect.minY + rect.height * 0.14),
-            controlPoint2: NSPoint(x: rect.minX, y: rect.minY + rect.height * 0.34)
+            to: NSPoint(x: rect.minX, y: midY),
+            controlPoint1: NSPoint(x: midX - rect.width * 0.36, y: rect.minY + halfH * 0.34),
+            controlPoint2: NSPoint(x: rect.minX, y: rect.minY + halfH * 0.68)
         )
         path.curve(
             to: NSPoint(x: midX, y: rect.maxY),
-            controlPoint1: NSPoint(x: rect.minX, y: rect.maxY - rect.height * 0.30),
-            controlPoint2: NSPoint(x: midX - rect.width * 0.36, y: rect.maxY - rect.height * 0.14)
+            controlPoint1: NSPoint(x: rect.minX, y: rect.maxY - halfH * 0.68),
+            controlPoint2: NSPoint(x: midX - rect.width * 0.36, y: rect.maxY - halfH * 0.34)
         )
         path.close()
         return path

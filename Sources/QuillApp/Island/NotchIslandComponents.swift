@@ -4,39 +4,40 @@ import SwiftUI
 private struct QuillSpindleShape: Shape {
     func path(in rect: CGRect) -> Path {
         let midX = rect.midX
-        let waistY = rect.minY + rect.height * 0.46
+        let midY = rect.midY
         let halfW = rect.width * 0.5
-        let tipR = min(halfW * 0.34, rect.height * 0.08)
+        let halfH = rect.height * 0.5
+        let tipR = min(halfW * 0.30, halfH * 0.14)
 
         var path = Path()
-        path.move(to: CGPoint(x: midX - tipR, y: rect.minY + tipR * 0.6))
+        path.move(to: CGPoint(x: midX - tipR, y: rect.minY + tipR * 0.5))
         path.addQuadCurve(
-            to: CGPoint(x: midX + tipR, y: rect.minY + tipR * 0.6),
-            control: CGPoint(x: midX, y: rect.minY - tipR * 0.3)
+            to: CGPoint(x: midX + tipR, y: rect.minY + tipR * 0.5),
+            control: CGPoint(x: midX, y: rect.minY)
         )
         path.addCurve(
-            to: CGPoint(x: rect.maxX, y: waistY),
-            control1: CGPoint(x: midX + halfW * 0.72, y: rect.minY + rect.height * 0.16),
-            control2: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.32)
+            to: CGPoint(x: rect.maxX, y: midY),
+            control1: CGPoint(x: midX + halfW * 0.72, y: rect.minY + halfH * 0.34),
+            control2: CGPoint(x: rect.maxX, y: rect.minY + halfH * 0.68)
         )
         path.addCurve(
-            to: CGPoint(x: midX + tipR, y: rect.maxY - tipR * 0.6),
-            control1: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.66),
-            control2: CGPoint(x: midX + halfW * 0.72, y: rect.maxY - rect.height * 0.18)
+            to: CGPoint(x: midX + tipR, y: rect.maxY - tipR * 0.5),
+            control1: CGPoint(x: rect.maxX, y: rect.maxY - halfH * 0.68),
+            control2: CGPoint(x: midX + halfW * 0.72, y: rect.maxY - halfH * 0.34)
         )
         path.addQuadCurve(
-            to: CGPoint(x: midX - tipR, y: rect.maxY - tipR * 0.6),
-            control: CGPoint(x: midX, y: rect.maxY + tipR * 0.3)
+            to: CGPoint(x: midX - tipR, y: rect.maxY - tipR * 0.5),
+            control: CGPoint(x: midX, y: rect.maxY)
         )
         path.addCurve(
-            to: CGPoint(x: rect.minX, y: waistY),
-            control1: CGPoint(x: midX - halfW * 0.72, y: rect.maxY - rect.height * 0.18),
-            control2: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.66)
+            to: CGPoint(x: rect.minX, y: midY),
+            control1: CGPoint(x: midX - halfW * 0.72, y: rect.maxY - halfH * 0.34),
+            control2: CGPoint(x: rect.minX, y: rect.maxY - halfH * 0.68)
         )
         path.addCurve(
-            to: CGPoint(x: midX - tipR, y: rect.minY + tipR * 0.6),
-            control1: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.32),
-            control2: CGPoint(x: midX - halfW * 0.72, y: rect.minY + rect.height * 0.16)
+            to: CGPoint(x: midX - tipR, y: rect.minY + tipR * 0.5),
+            control1: CGPoint(x: rect.minX, y: rect.minY + halfH * 0.68),
+            control2: CGPoint(x: midX - halfW * 0.72, y: rect.minY + halfH * 0.34)
         )
         path.closeSubpath()
         return path
@@ -91,8 +92,7 @@ struct SpectrumBarsView: View {
         )
     ]
 
-    private let restHeights: [CGFloat] = [0.28, 0.56, 0.88, 1.00, 0.78, 0.48, 0.24]
-    private let crestOffsets: [CGFloat] = [1.4, 0.4, -0.7, -1.2, -0.4, 0.7, 1.6]
+    private let restHeights: [CGFloat] = [0.34, 0.62, 0.88, 1.00, 0.88, 0.62, 0.34]
 
     var body: some View {
         TimelineView(.animation(paused: !frame.isAudioAlive)) { context in
@@ -128,7 +128,6 @@ struct SpectrumBarsView: View {
                     QuillSpindleShape()
                         .fill(fill)
                         .frame(width: 4.0, height: barHeight)
-                        .offset(y: frame.isAudioAlive ? crestOffsets[index] : 0)
                         .shadow(
                             color: (frame.isAudioAlive ? palette.glow : Color.orange)
                                 .opacity(frame.isAudioAlive ? 0.62 : 0.45),
@@ -143,6 +142,44 @@ struct SpectrumBarsView: View {
         }
         .frame(width: 44, height: 24)
         .accessibilityLabel(frame.isAudioAlive ? "Live microphone spectrum" : "Dead microphone warning")
+    }
+}
+
+struct ListeningReadyPromptView: View {
+    let isConnecting: Bool
+    let isLocalOnly: Bool
+    let reduceMotion: Bool
+
+    private var dotColor: Color {
+        if isConnecting { return Color(red: 0.56, green: 0.78, blue: 1.00) }
+        return Color(red: 0.24, green: 0.88, blue: 0.56)
+    }
+
+    private var label: String {
+        if isConnecting { return "正在建立连接…" }
+        return isLocalOnly ? "已就绪 · 请开始说话" : "已连接 · 请开始说话"
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: !isConnecting || reduceMotion)) { context in
+            let pulse = isConnecting && !reduceMotion
+                ? 0.45 + 0.50 * max(0, sin(context.date.timeIntervalSinceReferenceDate * 5.2))
+                : 0.95
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(dotColor.opacity(pulse))
+                    .frame(width: 6, height: 6)
+                    .shadow(color: dotColor.opacity(0.55 * pulse), radius: 3, x: 0, y: 0)
+                Text(label)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(isConnecting ? 0.64 : 0.80))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
+        }
+        .accessibilityLabel(label)
     }
 }
 

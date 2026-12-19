@@ -22,7 +22,7 @@ public final class IslandViewModel {
     public var phase: IslandPhase = .hidden
     public var isLatched = false
     public var isConnecting = false
-    public var didCompletePulse = false
+    public var isLocalOnly = false
     public var pendingCopyText: String?
     public var elapsedSeconds = 0
     public var spectrum: AudioSpectrumFrame = .silence
@@ -40,7 +40,7 @@ public final class IslandViewModel {
         self.phase = phase
         self.isLatched = false
         self.isConnecting = false
-        self.didCompletePulse = false
+        self.isLocalOnly = false
         self.pendingCopyText = nil
         self.elapsedSeconds = 0
         self.preview = RealtimeTranscriptPreview()
@@ -61,6 +61,7 @@ public final class IslandViewModel {
         self.phase = .feedback(message: message, tone: tone)
         self.isLatched = false
         self.isConnecting = false
+        self.isLocalOnly = false
         self.pendingCopyText = copyableText.flatMap { $0.isEmpty ? nil : $0 }
         return toastGeneration
     }
@@ -78,7 +79,7 @@ public final class IslandViewModel {
         phase = .hidden
         isLatched = false
         isConnecting = false
-        didCompletePulse = false
+        isLocalOnly = false
         pendingCopyText = nil
         spectrum = .silence
         preview = RealtimeTranscriptPreview()

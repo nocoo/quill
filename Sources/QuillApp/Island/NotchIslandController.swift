@@ -96,7 +96,7 @@ final class NotchIslandController {
                 hitH = notchH + Double(NotchIslandView.expandedMaxTrayHeight)
             } else {
                 hitW = notchW + 152
-                hitH = notchH
+                hitH = notchH + Double(NotchIslandView.compactPromptTrayHeight)
             }
             let x = (NotchGeometryResolver.panelWidth - hitW) * 0.5
             let y = NotchGeometryResolver.panelHeight - hitH
@@ -106,7 +106,7 @@ final class NotchIslandController {
         }
     }
 
-    func scheduleCollapse(after delaySeconds: Double = 0.20) {
+    func scheduleCollapse(after delaySeconds: Double = 0.04) {
         panel?.ignoresMouseEvents = true
         hostingView?.activeHitRect = .zero
         let generation = vm.mountGeneration
@@ -117,16 +117,11 @@ final class NotchIslandController {
                       self.vm.phase == .committed else {
                     return
                 }
-                if self.vm.didCompletePulse {
-                    self.vm.didCompletePulse = false
-                    self.vm.phase = .hidden
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                        MainActor.assumeIsolated {
-                            self?.teardownIfCurrent(generation: generation)
-                        }
+                self.vm.phase = .hidden
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.teardownIfCurrent(generation: generation)
                     }
-                } else {
-                    self.teardownIfCurrent(generation: generation)
                 }
             }
         }

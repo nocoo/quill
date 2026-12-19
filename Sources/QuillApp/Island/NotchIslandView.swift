@@ -9,6 +9,7 @@ struct NotchIslandView: View {
     @State private var transcriptTrayHeight: CGFloat = 38
 
     static let expandedMaxTrayHeight: CGFloat = 156
+    static let compactPromptTrayHeight: CGFloat = 32
     static let innerHorizontalInset: CGFloat = 14
     static let feedbackCopyTrayHeight: CGFloat = 84
     static let feedbackCompactTrayHeight: CGFloat = 38
@@ -23,10 +24,8 @@ struct NotchIslandView: View {
 
     private var islandWidth: CGFloat {
         switch vm.phase {
-        case .hidden:
+        case .hidden, .committed:
             return notchWidth + topShoulder * 2
-        case .committed:
-            return vm.didCompletePulse ? notchWidth + 92 : notchWidth + topShoulder * 2
         case .listeningCompact:
             return notchWidth + 152
         case .refining:
@@ -40,8 +39,10 @@ struct NotchIslandView: View {
 
     private var islandHeight: CGFloat {
         switch vm.phase {
-        case .hidden, .committed, .listeningCompact:
+        case .hidden, .committed:
             return notchHeight
+        case .listeningCompact:
+            return notchHeight + Self.compactPromptTrayHeight
         case .listeningExpanded:
             return notchHeight + transcriptTrayHeight
         case .refining:
@@ -58,7 +59,7 @@ struct NotchIslandView: View {
 
     private var isTrayVisible: Bool {
         switch vm.phase {
-        case .listeningExpanded, .feedback: return true
+        case .listeningCompact, .listeningExpanded, .feedback: return true
         case .refining: return hasRefiningTranscript
         default: return false
         }
@@ -215,14 +216,7 @@ struct NotchIslandView: View {
 
     private var wingHeader: some View {
         HStack(spacing: 0) {
-            if vm.phase == .committed && vm.didCompletePulse {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.24, green: 0.88, blue: 0.56))
-                    .frame(width: 14, height: 14, alignment: .center)
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-                Spacer(minLength: 0)
-            } else if vm.phase != .hidden && vm.phase != .committed {
+            if vm.phase != .hidden && vm.phase != .committed {
                 SpectrumBarsView(frame: vm.spectrum, isCompact: vm.phase == .listeningCompact)
                     .opacity(vm.phase == .refining ? 0.42 : 1.0)
                     .transition(.opacity.combined(with: .scale(scale: 0.84)))
@@ -251,6 +245,12 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var trayContent: some View {
         switch vm.phase {
+        case .listeningCompact:
+            ListeningReadyPromptView(
+                isConnecting: vm.isConnecting,
+                isLocalOnly: vm.isLocalOnly,
+                reduceMotion: reduceMotion
+            )
         case .listeningExpanded, .refining:
             MultilineTranscriptView(
                 preview: vm.preview,
