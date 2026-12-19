@@ -15,9 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let permissionsAdapter = PermissionsAdapter()
     let audioAdapter = AVAudioCaptureAdapter()
     let hotkeyAdapter = CGEventTapAdapter()
-    var statusItem: NSStatusItem?
     var menuBarController: MenuBarPanelController?
-    weak var activeMenuBarVM: SettingsViewModel?
     var warmStatus: WarmConnectionStatus = .cold
     var settingsWindow: SettingsWindowController?
     weak var activeSettingsVM: SettingsViewModel?
@@ -27,7 +25,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chordTimer: DispatchSourceTimer?
     var doubleTapTimer: DispatchSourceTimer?
     var permissionPollTimer: DispatchSourceTimer?
-    var menuBarWaveTimer: DispatchSourceTimer?
     var activeFinishTask: Task<Void, Never>?
     var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
@@ -162,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    func updateStatusMenuTitle() {
+    func configurationChanged() {
         refreshTelemetryUI()
         prewarmRealtimeIfNeeded()
     }
@@ -316,7 +313,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func runDemoAction() {
+    func runDemoAction() {
+        guard coordinator.currentShortcutState == .idle else { return }
         stopTimers()
         pendingPCMFrames.removeAll(keepingCapacity: true)
         coordinator.startManualDemo()
@@ -327,18 +325,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshMenuBarIcon()
     }
 
-    @objc func copyLastResult() {
-        guard let text = coordinator.lastInsertedText ?? pasteboardAdapter.heldText else { return }
+    var lastResult: String? {
+        coordinator.islandVM.pendingCopyText ?? coordinator.lastInsertedText ?? pasteboardAdapter.heldText
+    }
+
+    func copyLastResult() {
+        guard let text = lastResult else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-    }
-
-    @objc func openSettings() {
-        openSettingsWindow()
-    }
-
-    @objc func quitApp() {
-        NSApp.terminate(nil)
     }
 }
