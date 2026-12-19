@@ -23,6 +23,7 @@ public final class SettingsViewModel {
 
     private let store: any QuillConfigStoreProviding
     private let hotwordStore: (any HotwordStoreProviding)?
+    private let onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)?
     private let permissionsReader: @Sendable () -> PermissionsSnapshot
     private let micRequester: @Sendable () -> Void
     private let axPrompter: @Sendable () -> Void
@@ -41,10 +42,12 @@ public final class SettingsViewModel {
         probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)? = nil,
         diagnosticProvider: (@Sendable () -> String)? = nil,
         credentialProvider: (any LarkyCredentialProviding)? = nil,
+        onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)? = nil,
         hotwordStore: (any HotwordStoreProviding)? = nil
     ) {
         self.store = store
         self.hotwordStore = hotwordStore
+        self.onShortcutChanged = onShortcutChanged
         self.permissionsReader = permissionsReader
         self.micRequester = micRequester
         self.axPrompter = axPrompter
@@ -52,29 +55,29 @@ public final class SettingsViewModel {
         self.credentialProvider = credentialProvider
         self.probeRunner = probeRunner
         self.diagnosticProvider = diagnosticProvider
-        self.config = (try? store.loadConfig()) ?? QuillConfig()
+        let savedConfig = try? store.loadConfig()
+        self.config = savedConfig ?? QuillConfig()
         self.permissions = permissionsReader()
         if let diagnosticProvider {
             self.lastInsertionDiagnostic = diagnosticProvider()
         }
+        if let savedConfig { onShortcutChanged?(savedConfig.primaryShortcut, savedConfig.commandShortcut) }
         refreshCredentialStatus()
         refreshHotwords()
     }
 
     public func reload() {
-        let oldBaseURL = config.larkyBaseURL
-        let oldMode = config.engineMode
-        config = (try? store.loadConfig()) ?? config
-        if config.larkyBaseURL != oldBaseURL || config.engineMode != oldMode {
-            invalidateProbe()
-        }
-        permissions = permissionsReader()
-        refreshCredentialStatus()
+        applyStoredConfig((try? store.loadConfig()) ?? config, reloading: true)
+        refreshPermissions()
         refreshHotwords()
     }
 
     public func refreshHotwords() {
-        hotwords = (try? hotwordStore?.loadVocabulary().terms) ?? []
+        do {
+            hotwords = try hotwordStore?.loadVocabulary().terms ?? []
+        } catch {
+            statusMessage = "读取热词失败 · \(error)"
+        }
     }
 
     public func updateHotwordStatus(_ status: String) {
@@ -82,23 +85,24 @@ public final class SettingsViewModel {
     }
 
     public func addHotword(_ raw: String) {
-        guard let hotwordStore else { return }
-        if let updated = try? hotwordStore.updateVocabulary({ $0.merge([raw]) }) {
-            hotwords = updated.terms
-        }
+        updateVocabulary { $0.merge([raw]) }
     }
 
     public func removeHotword(_ term: String) {
-        guard let hotwordStore else { return }
-        if let updated = try? hotwordStore.updateVocabulary({ $0.remove(term) }) {
-            hotwords = updated.terms
-        }
+        updateVocabulary { $0.remove(term) }
     }
 
     public func clearHotwords() {
+        updateVocabulary { $0.clear() }
+    }
+
+    private func updateVocabulary(_ transform: (inout HotwordVocabulary) -> Void) {
         guard let hotwordStore else { return }
-        if let updated = try? hotwordStore.updateVocabulary({ $0.clear() }) {
-            hotwords = updated.terms
+        do {
+            hotwords = try hotwordStore.updateVocabulary(transform).terms
+            statusMessage = nil
+        } catch {
+            statusMessage = "保存热词失败 · \(error)"
         }
     }
 
@@ -148,41 +152,35 @@ public final class SettingsViewModel {
     }
 
     public func applyConfig(key: String, value: String) {
-        do {
-            config = try store.updateConfig { cfg in
-                try cfg.apply(key: key, value: value)
-            }
-            statusMessage = nil
-            if key == "larkyBaseURL" || key == "engineMode" {
-                invalidateProbe()
-            }
-            if key == "larkyBaseURL" {
-                refreshCredentialStatus()
-            }
-        } catch {
-            statusMessage = "\(error)"
-        }
+        updateConfig { try $0.apply(key: key, value: value) }
     }
 
     public func updatePrimaryShortcut(_ spec: ShortcutSpec) {
+        updateConfig { $0.primaryShortcut = spec }
+    }
+
+    public func updateCommandShortcut(_ spec: ShortcutSpec) {
+        updateConfig { $0.commandShortcut = spec }
+    }
+
+    private func updateConfig(_ transform: (inout QuillConfig) throws -> Void) {
         do {
-            config = try store.updateConfig { cfg in
-                cfg.primaryShortcut = spec
-            }
+            applyStoredConfig(try store.updateConfig(transform))
             statusMessage = nil
         } catch {
             statusMessage = "\(error)"
         }
     }
 
-    public func updateCommandShortcut(_ spec: ShortcutSpec) {
-        do {
-            config = try store.updateConfig { cfg in
-                cfg.commandShortcut = spec
-            }
-            statusMessage = nil
-        } catch {
-            statusMessage = "\(error)"
+    private func applyStoredConfig(_ updated: QuillConfig, reloading: Bool = false) {
+        let previous = config
+        config = updated
+        let gatewayChanged = previous.larkyBaseURL != updated.larkyBaseURL
+        if gatewayChanged || previous.engineMode != updated.engineMode { invalidateProbe() }
+        if gatewayChanged { keyFeedbackMessage = nil }
+        if gatewayChanged || reloading { refreshCredentialStatus() }
+        if previous.primaryShortcut != updated.primaryShortcut || previous.commandShortcut != updated.commandShortcut {
+            onShortcutChanged?(updated.primaryShortcut, updated.commandShortcut)
         }
     }
 

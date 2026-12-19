@@ -113,6 +113,40 @@ struct SettingsTelemetryTests {
         #expect(rtOnly.recentLatencyMetrics.count == 1)
     }
 
+    @Test("menu reloads and edits synchronize hotkeys only after a stored change")
+    @MainActor
+    func shortcutSynchronization() {
+        let store = InMemoryConfigStore()
+        store.config.primaryShortcut = .rightOption
+        var bindings: [[ShortcutSpec]] = []
+        let vm = SettingsViewModel(
+            store: store,
+            permissionsReader: {
+                PermissionsSnapshot(
+                    microphone: .authorized,
+                    accessibilityTrusted: true,
+                    postEventAccess: true,
+                    hotkeyBackend: .hidTap
+                )
+            },
+            micRequester: {},
+            axPrompter: {},
+            openSettings: { _ in },
+            onShortcutChanged: { bindings.append([$0, $1]) }
+        )
+        vm.reload()
+        vm.applyConfig(key: "historyLimit", value: "20")
+        #expect(bindings == [[.rightOption, .defaultCommand]])
+        store.config.primaryShortcut = .defaultPrimary
+        vm.reload()
+        vm.updateCommandShortcut(.optionSpace)
+        #expect(bindings.suffix(2) == [[.defaultPrimary, .defaultCommand], [.defaultPrimary, .optionSpace]])
+        store.shouldThrowOnUpdate = ConfigError.lockTimeout
+        vm.updatePrimaryShortcut(.f5Key)
+        #expect(bindings.count == 3 && vm.statusMessage != nil)
+        #expect(vm.config.primaryShortcut == .defaultPrimary)
+    }
+
     @Test("SettingsViewModel invalidates probe report on config change and reload")
     @MainActor
     func probeInvalidationOnChangeAndReload() async {
@@ -146,8 +180,10 @@ struct SettingsTelemetryTests {
         #expect(vm.probeReport == nil)
         await vm.runRealtimeProbe()
         #expect(vm.probeReport?.isRealtimeOK == true)
+        vm.keyFeedbackMessage = "previous gateway"
         _ = try? store.updateConfig { $0.larkyBaseURL = "https://other.hexly.ai/mai" }
         vm.reload()
         #expect(vm.probeReport == nil)
+        #expect(vm.keyFeedbackMessage == nil)
     }
 }

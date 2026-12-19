@@ -73,6 +73,22 @@ private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Send
     }
 }
 
+private final class InMemoryHotwordStore: HotwordStoreProviding, @unchecked Sendable {
+    var vocab = HotwordVocabulary()
+    var locked = false
+
+    func loadVocabulary() throws -> HotwordVocabulary {
+        if locked { throw ConfigError.lockTimeout }
+        return vocab
+    }
+
+    func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
+        if locked { throw ConfigError.lockTimeout }
+        try transform(&vocab)
+        return vocab
+    }
+}
+
 @Suite("RealtimeCoordinatorAndSettings")
 struct RealtimeCoordinatorAndSettingsTests {
     private static func makeSnapshot(generation: UInt64 = 0) -> TargetIdentitySnapshot {
@@ -367,14 +383,6 @@ struct RealtimeCoordinatorAndSettingsTests {
     @Test("records latency metrics and updates settings telemetry and hotwords")
     @MainActor
     func telemetryAndMetrics() {
-        final class InMemoryHotwordStore: HotwordStoreProviding, @unchecked Sendable {
-            var vocab = HotwordVocabulary()
-            func loadVocabulary() throws -> HotwordVocabulary { vocab }
-            func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
-                try transform(&vocab)
-                return vocab
-            }
-        }
         let store = InMemoryConfigStore()
         let hotwordStore = InMemoryHotwordStore()
         let settingsVM = SettingsViewModel(
@@ -394,7 +402,14 @@ struct RealtimeCoordinatorAndSettingsTests {
         )
         settingsVM.addHotword("Larky")
         #expect(settingsVM.hotwords == ["Larky"])
+        hotwordStore.locked = true
+        settingsVM.refreshHotwords()
+        #expect(settingsVM.hotwords == ["Larky"] && settingsVM.statusMessage != nil)
+        settingsVM.clearHotwords()
+        #expect(settingsVM.hotwords == ["Larky"] && settingsVM.statusMessage != nil)
+        hotwordStore.locked = false
         settingsVM.removeHotword("larky")
+        #expect(settingsVM.statusMessage == nil)
         #expect(settingsVM.hotwords.isEmpty)
         settingsVM.addHotword("Quill")
         settingsVM.clearHotwords()
