@@ -245,7 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 let outcome = await self.coordinator.finishActiveSession(
                     tailPCM: summary.tailChunk,
-                    passesSpeechGate: summary.passesSpeechGate
+                    passesSpeechGate: summary.passesSpeechGate,
+                    pcmByteCount: summary.pcmByteCount
                 )
                 self.presentFinishOutcome(outcome)
                 self.prewarmRealtimeIfNeeded()

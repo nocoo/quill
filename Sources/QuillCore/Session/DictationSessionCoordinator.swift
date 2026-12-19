@@ -220,7 +220,8 @@ public final class DictationSessionCoordinator {
 
     public func finishActiveSession(
         tailPCM: Data? = nil,
-        passesSpeechGate: Bool = true
+        passesSpeechGate: Bool = true,
+        pcmByteCount: Int = 0
     ) async -> InsertionOutcome {
         guard activeEngineMode == .rtOnly else {
             return finishActiveDemo()
@@ -232,7 +233,10 @@ public final class DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         let token = realtimeSessionToken
-        if !passesSpeechGate {
+        let hasCloudText = !islandVM.preview.combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasEnoughAudio = pcmByteCount >= 6_400 // >= 200ms @ 16kHz Int16 mono
+        // Never discard a live session when cloud ASR already produced text or substantial audio arrived.
+        if !passesSpeechGate && !hasCloudText && !hasEnoughAudio {
             await client.abort()
             guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
             resetActiveSessionState()

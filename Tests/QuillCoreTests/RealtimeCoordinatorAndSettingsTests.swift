@@ -169,8 +169,18 @@ struct RealtimeCoordinatorAndSettingsTests {
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 600))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 720))
         _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 900, doubleTapEnabled: false))
-        _ = await coordinator.finishActiveSession(passesSpeechGate: false)
+        _ = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 0)
         #expect(client.events.contains("abort"))
+
+        // Low-RMS speech with already-streamed preview or >=200ms audio must NOT be aborted locally.
+        client.finishResult = .usable(text: "低音量识别成功", completeness: .complete)
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_100))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_220))
+        backend.generation = coordinator.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coordinator.currentGeneration)
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_400, doubleTapEnabled: false))
+        let rescued = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 16_000)
+        #expect(rescued == .pastedHID && coordinator.lastInsertedText == "低音量识别成功")
     }
 
     @Test("rtOnly mode handles empty transcript, 403, timeout, and cancel")

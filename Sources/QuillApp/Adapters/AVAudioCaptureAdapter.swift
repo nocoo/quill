@@ -17,7 +17,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private static let segmentSilenceMs = 850.0
     private static let segmentMinSpeechMs = 320.0
     private static let segmentMaxDurationMs = 15_000.0
-    private static let speechRMSFloor: Float = 0.012
+    private static let speechRMSFloor: Float = 0.003
 
     private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control")
     private let consumerQueue = DispatchQueue(label: "com.nocoo.quill.audio.consumer", qos: .userInteractive)
