@@ -58,14 +58,15 @@ public enum LarkyProbeService {
         do {
             endpoints = try LarkyEndpointResolver.resolve(credentials.baseURL)
         } catch {
+            let safeOrigin = ErrorSanitizer.endpointSummary(credentials.baseURL, apiKey: credentials.apiKey ?? "")
             return LarkyProbeReport(
-                gatewayOrigin: credentials.baseURL,
+                gatewayOrigin: safeOrigin,
                 keySource: credentials.source.rawValue,
                 maskedKey: credentials.maskedKey,
                 maiRealtime: ProbeCheckResult(
                     status: "error",
                     errorCode: "invalid_url",
-                    message: ErrorSanitizer.endpointSummary(credentials.baseURL, apiKey: credentials.apiKey ?? "")
+                    message: safeOrigin
                 ),
                 exitCodeValue: CLIExitCode.configOrAuthError.rawValue
             )

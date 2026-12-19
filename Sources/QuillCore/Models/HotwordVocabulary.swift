@@ -34,8 +34,9 @@ public struct HotwordVocabulary: Codable, Sendable, Equatable {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         let rawTerms = try box.decodeIfPresent([String].self, forKey: .terms) ?? []
         let rawMappings = try box.decodeIfPresent([VocabularyMapping].self, forKey: .mappings) ?? []
-        // merge(_:) prepends newest-first, so replay persisted arrays in reverse to preserve on-disk order.
-        self.init(terms: rawTerms.reversed(), mappings: rawMappings.reversed())
+        // Decode persisted order linearly without re-running mergeMapping so deleted target terms stay deleted.
+        self.terms = Self.dedupeTermsPreservingOrder(rawTerms)
+        self.mappings = Self.dedupeMappingsPreservingOrder(rawMappings)
     }
 
     public static func parseMapping(_ raw: String) -> VocabularyMapping? {
@@ -83,24 +84,74 @@ public struct HotwordVocabulary: Codable, Sendable, Equatable {
 
     @discardableResult
     public mutating func merge(_ candidates: [String]) -> [String] {
-        var added: [String] = []
+        var indexByKey: [String: Int] = [:]
+        indexByKey.reserveCapacity(terms.count + candidates.count)
+        for (idx, term) in terms.enumerated() {
+            indexByKey[term.lowercased()] = idx
+        }
+        var prepended: [String] = []
+        var updatedTerms = terms
         for raw in candidates {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed.count <= Self.maxTermLength else { continue }
             let key = trimmed.lowercased()
-            if let existingIndex = terms.firstIndex(where: { $0.lowercased() == key }) {
-                if Self.hasMoreUppercase(trimmed, than: terms[existingIndex]) {
-                    terms[existingIndex] = trimmed
+            if let existingIndex = indexByKey[key] {
+                if existingIndex >= 0, Self.hasMoreUppercase(trimmed, than: updatedTerms[existingIndex]) {
+                    updatedTerms[existingIndex] = trimmed
+                } else if existingIndex < 0 {
+                    let prepIdx = -existingIndex - 1
+                    if Self.hasMoreUppercase(trimmed, than: prepended[prepIdx]) {
+                        prepended[prepIdx] = trimmed
+                    }
                 }
                 continue
             }
-            terms.insert(trimmed, at: 0)
-            added.append(trimmed)
+            indexByKey[key] = -(prepended.count + 1)
+            prepended.append(trimmed)
         }
-        if terms.count > Self.maxTerms {
-            terms.removeLast(terms.count - Self.maxTerms)
+        let added = prepended
+        if !prepended.isEmpty {
+            updatedTerms = Array(prepended.reversed()) + updatedTerms
         }
+        if updatedTerms.count > Self.maxTerms {
+            updatedTerms.removeLast(updatedTerms.count - Self.maxTerms)
+        }
+        terms = updatedTerms
         return added
+    }
+
+    private static func dedupeTermsPreservingOrder(_ rawTerms: [String]) -> [String] {
+        var indexByKey: [String: Int] = [:]
+        var result: [String] = []
+        for raw in rawTerms {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= maxTermLength else { continue }
+            let key = trimmed.lowercased()
+            if let idx = indexByKey[key] {
+                if hasMoreUppercase(trimmed, than: result[idx]) { result[idx] = trimmed }
+                continue
+            }
+            guard result.count < maxTerms else { break }
+            indexByKey[key] = result.count
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    private static func dedupeMappingsPreservingOrder(_ rawMappings: [VocabularyMapping]) -> [VocabularyMapping] {
+        var seen = Set<String>()
+        var result: [VocabularyMapping] = []
+        for mapping in rawMappings {
+            let wrong = mapping.wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+            let right = mapping.right.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wrong.isEmpty, !right.isEmpty,
+                  wrong.count <= maxTermLength, right.count <= maxTermLength,
+                  wrong.lowercased() != right.lowercased(),
+                  seen.insert(wrong.lowercased()).inserted else { continue }
+            guard result.count < maxMappings else { break }
+            result.append(VocabularyMapping(wrong: wrong, right: right))
+        }
+        return result
     }
 
     public mutating func remove(_ term: String) {

@@ -22,6 +22,12 @@ struct AudioPipelineTests {
 
         #expect(ring.writeFrame(samples: tailMarker, sampleRate: 16_000, channelCount: 1))
         let abortedEpoch = ring.advanceSessionEpoch()
+        #expect(!ring.writeFrame(
+            samples: tailMarker,
+            sampleRate: 16_000,
+            channelCount: 1,
+            sessionEpoch: sealed.sessionEpoch
+        ))
         let afterAbort = ring.drain(activeSessionEpoch: abortedEpoch)
         #expect(afterAbort.isEmpty)
         #expect(ring.currentSessionEpoch == abortedEpoch)
@@ -57,6 +63,49 @@ struct AudioPipelineTests {
         #expect(AudioDownmixer.toMono(channels: []).isEmpty)
         #expect(AudioDownmixer.toMono(channels: [[0.3, 0.7]]) == [0.3, 0.7])
         #expect(AudioDownmixer.toMono(channels: [[0.2, 0.8], [0.6, 0.0]]) == [0.4, 0.4])
+    }
+
+    @Test("pointer downmixer handles planar and interleaved stereo without allocating")
+    func pointerDownmixer() {
+        var dest = [Float](repeating: 0, count: 2)
+        let interleaved: [Float] = [0.2, 0.6, 1.0, 0.0]
+        interleaved.withUnsafeBufferPointer { src in
+            dest.withUnsafeMutableBufferPointer { dst in
+                guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
+                AudioDownmixer.downmixInterleaved(source: sBase, channelCount: 2, frameCount: 2, into: dBase)
+            }
+        }
+        #expect(dest == [0.4, 0.5])
+        [Float(0.25), 0.75].withUnsafeBufferPointer { src in
+            dest.withUnsafeMutableBufferPointer { dst in
+                guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
+                AudioDownmixer.downmixInterleaved(source: sBase, channelCount: 1, frameCount: 2, into: dBase)
+            }
+        }
+        #expect(dest == [0.25, 0.75])
+
+        var ch0: [Float] = [0.2, 0.8]
+        var ch1: [Float] = [0.6, 0.0]
+        ch0.withUnsafeMutableBufferPointer { b0 in
+            ch1.withUnsafeMutableBufferPointer { b1 in
+                guard let p0 = b0.baseAddress, let p1 = b1.baseAddress else { return }
+                var ptrs: [UnsafeMutablePointer<Float>] = [p0, p1]
+                ptrs.withUnsafeMutableBufferPointer { pp in
+                    dest.withUnsafeMutableBufferPointer { dst in
+                        guard let pBase = pp.baseAddress, let dBase = dst.baseAddress else { return }
+                        AudioDownmixer.downmixPlanar(channels: pBase, channelCount: 2, frameCount: 2, into: dBase)
+                    }
+                }
+                var monoPtrs: [UnsafeMutablePointer<Float>] = [p0]
+                monoPtrs.withUnsafeMutableBufferPointer { mp in
+                    dest.withUnsafeMutableBufferPointer { dst in
+                        guard let mBase = mp.baseAddress, let dBase = dst.baseAddress else { return }
+                        AudioDownmixer.downmixPlanar(channels: mBase, channelCount: 1, frameCount: 2, into: dBase)
+                    }
+                }
+            }
+        }
+        #expect(dest == [0.2, 0.8])
     }
 
     @Test("resampler preserves phase across chunks and handles sample rate changes")
@@ -116,5 +165,21 @@ struct AudioPipelineTests {
         analyzer.reset()
         let recovered = analyzer.analyze(samples: sine, sampleRate: 16_000)
         #expect(recovered.isAudioAlive)
+    }
+
+    @Test("spectrum analyzer handles low and standard sample rates without crashing", arguments: [
+        8_000.0, 11_025.0, 16_000.0, 44_100.0, 48_000.0
+    ])
+    func spectrumLowAndHighSampleRates(sampleRate: Double) {
+        let analyzer = SpeechSpectrumAnalyzer()
+        let sine = (0..<1_024).map { Float(sin(2.0 * .pi * 440.0 * Double($0) / sampleRate)) * 0.5 }
+        let frame = analyzer.analyze(samples: sine, sampleRate: sampleRate)
+        #expect(frame.bands.count == 7)
+        #expect(frame.bands.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 1 })
+        if sampleRate == 8_000.0 {
+            #expect(frame.bands[6] == 0)
+        }
+        #expect(analyzer.analyze(samples: sine, sampleRate: .nan) == .silence)
+        #expect(analyzer.analyze(samples: sine, sampleRate: .infinity) == .silence)
     }
 }

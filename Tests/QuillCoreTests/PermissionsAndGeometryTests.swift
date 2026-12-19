@@ -18,8 +18,6 @@ struct PermissionsAndGeometryTests {
         #expect(!initial.isFullyReady)
 
         var machine = PermissionsStateMachine(initial: initial)
-        #expect(machine.startupActions().isEmpty)
-        #expect(machine.canRunManualSession())
         #expect(machine.actionForMicrophoneButton() == .requestMicrophoneAccess)
         #expect(machine.actionForAccessibilityButton() == .none)
 

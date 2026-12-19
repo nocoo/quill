@@ -35,4 +35,47 @@ public enum AudioDownmixer {
         }
         return mono
     }
+
+    public static func downmixPlanar(
+        channels: UnsafePointer<UnsafeMutablePointer<Float>>,
+        channelCount: Int,
+        frameCount: Int,
+        into destination: UnsafeMutablePointer<Float>
+    ) {
+        guard channelCount > 0, frameCount > 0 else { return }
+        if channelCount == 1 {
+            destination.update(from: channels[0], count: frameCount)
+            return
+        }
+        let scale = 1.0 / Float(channelCount)
+        for frame in 0..<frameCount {
+            var sum: Float = 0
+            for ch in 0..<channelCount {
+                sum += channels[ch][frame]
+            }
+            destination[frame] = sum * scale
+        }
+    }
+
+    public static func downmixInterleaved(
+        source: UnsafePointer<Float>,
+        channelCount: Int,
+        frameCount: Int,
+        into destination: UnsafeMutablePointer<Float>
+    ) {
+        guard channelCount > 0, frameCount > 0 else { return }
+        if channelCount == 1 {
+            destination.update(from: source, count: frameCount)
+            return
+        }
+        let scale = 1.0 / Float(channelCount)
+        for frame in 0..<frameCount {
+            let base = frame * channelCount
+            var sum: Float = 0
+            for ch in 0..<channelCount {
+                sum += source[base + ch]
+            }
+            destination[frame] = sum * scale
+        }
+    }
 }

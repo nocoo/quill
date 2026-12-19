@@ -1,29 +1,5 @@
 import Foundation
 
-public protocol NetworkRequestGuard: Sendable {
-    var attemptCount: Int { get }
-    func rejectOutboundRequest(endpoint: String) throws
-}
-
-public struct M1NetworkDisabledError: Error, Sendable, Equatable {
-    public let endpoint: String
-
-    public init(endpoint: String) {
-        self.endpoint = endpoint
-    }
-}
-
-public final class RejectingNetworkGuard: NetworkRequestGuard, @unchecked Sendable {
-    public private(set) var attemptCount = 0
-
-    public init() {}
-
-    public func rejectOutboundRequest(endpoint: String) throws {
-        attemptCount += 1
-        throw M1NetworkDisabledError(endpoint: endpoint)
-    }
-}
-
 public protocol RealtimeDictationClient: Sendable {
     func start() async throws
     func appendPCM(_ data: Data) async
@@ -36,8 +12,14 @@ extension MaiRealtimeStreamClient: RealtimeDictationClient {}
 
 @MainActor
 public final class DictationSessionCoordinator {
+    public enum SessionEndReason: Sendable, Equatable {
+        case completed
+        case committedPreview
+        case cancelled
+        case superseded
+    }
+
     public let islandVM: IslandViewModel
-    public let networkGuard: any NetworkRequestGuard
     public private(set) var lastTranscript: String?
     public private(set) var lastInsertedText: String?
     public private(set) var lastOutcome: InsertionOutcome?
@@ -67,17 +49,20 @@ public final class DictationSessionCoordinator {
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient
     )?
-    private let pasteSettleDelay: @Sendable () -> Void
+    private let pasteSettleDelay: @Sendable () async -> Void
     private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     var capturedSnapshot: TargetIdentitySnapshot?
     var activeRealtimeClient: (any RealtimeDictationClient)?
     var realtimeStartError: String?
     var realtimeSessionToken: UInt64 = 0
+    var activeSessionAPIKey: String = ""
+    var endedReasons: [UInt64: SessionEndReason] = [:]
+    var fastStartedTokens: Set<UInt64> = []
+    var shadowOwnerTokens: Set<UInt64> = []
 
     public init(
         islandVM: IslandViewModel = IslandViewModel(),
-        networkGuard: any NetworkRequestGuard = RejectingNetworkGuard(),
         insertionEngine: TextInsertionEngine = TextInsertionEngine(),
         insertionBackend: any TextInsertionBackend,
         configProvider: @escaping @Sendable () -> QuillConfig,
@@ -91,12 +76,11 @@ public final class DictationSessionCoordinator {
         postProcessor: (any TranscriptPostProcessor)? = nil,
         vocabularyProvider: (@Sendable () -> [String])? = nil,
         vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])? = nil,
-        pasteSettleDelay: @escaping @Sendable () -> Void = {},
+        pasteSettleDelay: @escaping @Sendable () async -> Void = {},
         restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
         credentialProvider: (any LarkyCredentialProviding)? = nil
     ) {
         self.islandVM = islandVM
-        self.networkGuard = networkGuard
         self.insertionEngine = insertionEngine
         self.configProvider = configProvider
         self.snapshotProvider = snapshotProvider
@@ -171,12 +155,7 @@ public final class DictationSessionCoordinator {
     }
 
     public func cancelActiveSession() {
-        let client = activeRealtimeClient
-        resetActiveSessionState()
-        if let client {
-            Task { await client.abort() }
-        }
-        _ = shortcutController.handle(.escapeDown(isAutoRepeat: false))
+        teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .escape)
         _ = islandVM.beginCollapse()
     }
 
@@ -189,7 +168,12 @@ public final class DictationSessionCoordinator {
         } else {
             effectiveEvent = event
         }
-        let action = shortcutController.handle(effectiveEvent, activationMode: cfg.activationMode)
+        let hasPreview = !TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined).isEmpty
+        let action = shortcutController.handle(
+            effectiveEvent,
+            activationMode: cfg.activationMode,
+            hasCommitablePreview: hasPreview
+        )
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()
@@ -206,11 +190,11 @@ public final class DictationSessionCoordinator {
                 islandVM.isLatched = true
             }
         case .rejectCommandBeforeNetwork:
-            cancelRunningClientOnly()
+            teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .none)
             let msg = "当前无可读选区 · 请从菜单触发剪贴板指令"
             _ = islandVM.showFeedback(message: msg, tone: .info, geometry: geometryProvider())
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
-            cancelRunningClientOnly()
+            teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .none)
             _ = islandVM.beginCollapse()
         default:
             break
@@ -229,25 +213,25 @@ public final class DictationSessionCoordinator {
     }
 
     private func beginRealtimeSession(config: QuillConfig, mode: EngineMode, isLatched: Bool) {
-        cancelRunningClientOnly()
+        teardownSession(reason: .superseded, clearSnapshot: false, shortcutDisposition: .none)
         activeEngineMode = mode
         let base = capturedSnapshot ?? snapshotProvider()
         capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
         guard let credentialProvider, let realtimeClientFactory else {
-            abortToIdle()
+            teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .escape)
             realtimeStartError = "实时引擎未配置"
             _ = islandVM.showFeedback(message: "实时引擎未配置", tone: .error, geometry: geometryProvider())
             return
         }
         let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
         guard let apiKey = creds.apiKey, !apiKey.isEmpty else {
-            abortToIdle()
+            teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .escape)
             let msg = "未配置 Larky API Key · 请在偏好设置录入"
             realtimeStartError = msg
             _ = islandVM.showFeedback(message: msg, tone: .warning, geometry: geometryProvider())
             return
         }
-        realtimeSessionToken &+= 1
+        activeSessionAPIKey = apiKey
         let token = realtimeSessionToken
         pendingRealtimeMetrics = nil
         activeMetricsSession = (token, mode)
@@ -277,9 +261,10 @@ public final class DictationSessionCoordinator {
         launchRealtimeClient(client, token: token)
     }
 
-    func performInsertion(text: String) -> InsertionOutcome {
-        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(shortcutController.sessionGeneration)
-        let outcome = insertionEngine.insert(
+    func performInsertion(text: String, capturedOverride: TargetIdentitySnapshot? = nil) async -> InsertionOutcome {
+        let captured = (capturedOverride ?? capturedSnapshot ?? snapshotProvider())
+            .withGeneration(capturedOverride?.capturedGeneration ?? shortcutController.sessionGeneration)
+        let outcome = await insertionEngine.insertAsync(
             text: text,
             captured: captured,
             mode: .dictation,
@@ -291,32 +276,49 @@ public final class DictationSessionCoordinator {
         return outcome
     }
 
-    func resetActiveSessionState() {
+    enum ShortcutDisposition {
+        case none
+        case finish
+        case escape
+    }
+
+    func teardownSession(
+        reason: SessionEndReason,
+        clearSnapshot: Bool,
+        shortcutDisposition: ShortcutDisposition
+    ) {
+        let endingToken = realtimeSessionToken
+        endedReasons[endingToken] = reason
+        if endedReasons.count > 16, let oldest = endedReasons.keys.min() {
+            endedReasons.removeValue(forKey: oldest)
+        }
         realtimeSessionToken &+= 1
+        let client = activeRealtimeClient
         activeRealtimeClient = nil
         activeEngineMode = nil
         realtimeStartError = nil
-        capturedSnapshot = nil
-        _ = shortcutController.handle(.sessionFinished)
+        pendingRealtimeMetrics = nil
+        activeMetricsSession = nil
+        if clearSnapshot {
+            capturedSnapshot = nil
+            activeSessionAPIKey = ""
+        }
+        if let client, reason != .completed {
+            Task { await client.abort() }
+        }
+        switch shortcutDisposition {
+        case .none: break
+        case .finish: _ = shortcutController.handle(.sessionFinished)
+        case .escape: _ = shortcutController.handle(.escapeDown(isAutoRepeat: false))
+        }
+    }
+
+    func resetActiveSessionState(reason: SessionEndReason = .completed) {
+        teardownSession(reason: reason, clearSnapshot: true, shortcutDisposition: .finish)
     }
 
     func abortToIdle() {
-        cancelRunningClientOnly()
-        _ = shortcutController.handle(.escapeDown(isAutoRepeat: false))
-    }
-
-    func cancelRunningClientOnly() {
-        let client = activeRealtimeClient
-        realtimeSessionToken &+= 1
-        pendingRealtimeMetrics = nil
-        activeMetricsSession = nil
-        activeRealtimeClient = nil
-        activeEngineMode = nil
-        realtimeStartError = nil
-        capturedSnapshot = nil
-        if let client {
-            Task { await client.abort() }
-        }
+        teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .escape)
     }
 }
 
@@ -365,7 +367,7 @@ extension DictationSessionCoordinator {
         }
     }
 
-    public static func formatRealtimeError(_ raw: String) -> String {
+    public static func formatRealtimeError(_ raw: String, apiKey: String = "") -> String {
         if raw.contains("ip_not_allowed") {
             return "网关拦截 (403) · 请检查 IP/IPv6 白名单"
         }
@@ -378,6 +380,6 @@ extension DictationSessionCoordinator {
         if raw.contains("handshakeTimeout") || raw.contains("Timed out") {
             return "Larky 握手超时 · 请检查网络"
         }
-        return "实时识别失败 · \(ErrorSanitizer.redact(raw).prefix(40))"
+        return "实时识别失败 · \(ErrorSanitizer.redact(raw, apiKey: apiKey).prefix(40))"
     }
 }

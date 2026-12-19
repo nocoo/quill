@@ -61,10 +61,6 @@ public struct ShortcutSpec: Codable, Sendable, Equatable {
         kind == .modifierOnly
     }
 
-    public func matchesCLIValue(_ raw: String) -> Bool {
-        raw == displayName
-    }
-
     public static func parseCLI(_ raw: String) -> ShortcutSpec? {
         switch raw {
         case "functionKey", "Fn":
@@ -409,7 +405,10 @@ public enum ConfigError: Error, Sendable, Equatable, CustomStringConvertible {
         case .unknownKey(let key):
             return "Unknown config key: \(key)"
         case .invalidValue(let key, let value):
-            return "Invalid value '\(value)' for config key '\(key)'"
+            let safeValue = key.lowercased().contains("url")
+                ? ErrorSanitizer.endpointSummary(value)
+                : ErrorSanitizer.redact(value)
+            return "Invalid value '\(safeValue)' for config key '\(key)'"
         case .futureSchemaVersion(let found, let supported):
             return "Config schemaVersion \(found) is newer than supported \(supported)"
         case .lockTimeout:

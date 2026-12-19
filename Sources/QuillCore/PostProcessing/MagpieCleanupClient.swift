@@ -51,6 +51,12 @@ public protocol TranscriptPostProcessor: Sendable {
         existing: [String],
         config: QuillConfig
     ) async -> [String]
+
+    func extractHotwords(
+        from text: String,
+        candidates: [String],
+        config: QuillConfig
+    ) async -> [String]
 }
 
 public extension TranscriptPostProcessor {
@@ -61,6 +67,14 @@ public extension TranscriptPostProcessor {
         config: QuillConfig
     ) async -> [String] {
         []
+    }
+
+    func extractHotwords(
+        from text: String,
+        candidates: [String],
+        config: QuillConfig
+    ) async -> [String] {
+        await extractHotwords(from: text, proposedTerms: candidates, existing: [], config: config)
     }
 }
 
@@ -93,7 +107,7 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
         9. No markdown fences, no extra keys, no explanations.
         """
 
-    private let transport: any BatchHTTPTransport
+    let transport: any BatchHTTPTransport
 
     public init(transport: any BatchHTTPTransport) {
         self.transport = transport
@@ -107,18 +121,27 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
         mappings: [VocabularyMapping] = []
     ) async -> CleanupResult {
         let fallback = preferredFallback(rtText: rtText, batchText: batchText)
-        guard !fallback.isEmpty else { return CleanupResult(text: "", outcome: .skipped) }
+        guard !fallback.isEmpty, config.llmEnabled else {
+            return CleanupResult(text: fallback, outcome: .skipped)
+        }
         guard let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/chat/completions") else {
             return CleanupResult(text: fallback, outcome: .rawFallback)
+        }
+        var effectiveConfig = config
+        if effectiveConfig.outputLanguage == .auto,
+           let directive = Self.detectExplicitLanguageDirective(fallback)
+            ?? rtText.flatMap(Self.detectExplicitLanguageDirective) {
+            effectiveConfig.outputLanguage = directive
         }
         let chunks = TranscriptChunker.split(
             fallback,
             thresholdChars: Self.chunkThresholdChars,
             targetChars: Self.chunkTargetChars
         )
-        let batch = ChunkBatchConfig(url: url, config: config, vocabulary: vocabulary, mappings: mappings)
+        let batch = ChunkBatchConfig(url: url, config: effectiveConfig, vocabulary: vocabulary, mappings: mappings)
         if chunks.count > 1 {
-            return await runChunkedCleanup(chunks: chunks, fallback: fallback, batch: batch)
+            let rtPaired = Self.alignChunkRTCandidates(rtText: rtText, batchText: batchText, chunks: chunks)
+            return await runChunkedCleanup(chunks: chunks, rtChunks: rtPaired, fallback: fallback, batch: batch)
         }
         return await runSingleCleanup(
             SingleCleanupRequest(rtText: rtText, batchText: batchText, fallback: fallback, batch: batch, chunk: nil)
@@ -134,7 +157,7 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
         let rtClean = TextNormalizer.cleanRealtimeOutput(rtText)
         let batchClean = TextNormalizer.cleanRealtimeOutput(batchText)
         let fallback = batchClean.isEmpty ? rtClean : batchClean
-        guard !rtClean.isEmpty, !batchClean.isEmpty, rtClean != batchClean else {
+        guard config.llmEnabled, !rtClean.isEmpty, !batchClean.isEmpty, rtClean != batchClean else {
             return CleanupResult(text: fallback, outcome: .skipped)
         }
         guard let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/decisions") else {
@@ -173,12 +196,21 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
         existing: [String] = [],
         config: QuillConfig
     ) async -> [String] {
+        guard config.llmEnabled else { return [] }
         let candidates = Self.mergeHotwordCandidates(
             proposed: proposedTerms,
             transcript: text,
             existing: existing
         )
-        guard !candidates.isEmpty,
+        return await extractHotwords(from: text, candidates: candidates, config: config)
+    }
+
+    public func extractHotwords(
+        from text: String,
+        candidates: [String],
+        config: QuillConfig
+    ) async -> [String] {
+        guard config.llmEnabled, !candidates.isEmpty, !Task.isCancelled,
               let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/decisions") else {
             return []
         }
@@ -190,6 +222,7 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
                 body: body,
                 timeoutSeconds: TimeInterval(config.llmTimeoutMs) / 1_000.0
               ),
+              !Task.isCancelled,
               response.statusCode == 200 else {
             return []
         }
@@ -246,9 +279,28 @@ public extension MagpieCleanupClient {
     }
 
     static func hasLanguageSwitchCue(_ text: String) -> Bool {
+        detectExplicitLanguageDirective(text) != nil
+    }
+
+    static func detectExplicitLanguageDirective(_ text: String) -> OutputLanguage? {
         let lower = text.lowercased()
-        let cues = ["英文", "英语", "english", "中文", "汉语", "chinese", "翻译", "translate"]
-        return cues.contains { lower.contains($0) }
+        let englishPhrases = [
+            "输出为英文", "输出英文", "翻译成英文", "翻译为英文", "用英文输出", "用英文说", "改成英文",
+            "output in english", "output as english", "translate to english", "translate into english",
+            "reply in english", "write in english", "in english please"
+        ]
+        if englishPhrases.contains(where: { lower.contains($0) }) {
+            return .english
+        }
+        let chinesePhrases = [
+            "输出为中文", "输出中文", "翻译成中文", "翻译为中文", "用中文输出", "用中文说", "改成中文",
+            "output in chinese", "output as chinese", "translate to chinese", "translate into chinese",
+            "reply in chinese", "write in chinese", "in chinese please"
+        ]
+        if chinesePhrases.contains(where: { lower.contains($0) }) {
+            return .chinese
+        }
+        return nil
     }
 
     static func parseCleanupPayload(from raw: String) -> (text: String, terms: [String]) {
@@ -270,202 +322,5 @@ public extension MagpieCleanupClient {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && $0.count <= 40 }
         return (text, Array(cleanTerms.prefix(20)))
-    }
-}
-
-private extension MagpieCleanupClient {
-    struct ChunkBatchConfig {
-        let url: URL
-        let config: QuillConfig
-        let vocabulary: [String]
-        let mappings: [VocabularyMapping]
-    }
-
-    struct SingleCleanupRequest {
-        let rtText: String?
-        let batchText: String?
-        let fallback: String
-        let batch: ChunkBatchConfig
-        let chunk: TranscriptChunk?
-    }
-
-    func runSingleCleanup(_ req: SingleCleanupRequest) async -> CleanupResult {
-        let userMessage = Self.buildUserMessage(for: req)
-        var payload: [String: Any] = [
-            "model": req.batch.config.llmModel,
-            "temperature": 0,
-            "messages": [
-                ["role": "system", "content": Self.systemPrompt],
-                ["role": "user", "content": userMessage]
-            ]
-        ]
-        if Self.supportsReasoningNone(model: req.batch.config.llmModel) {
-            payload["reasoning_effort"] = "none"
-        }
-        let start = Date()
-        guard let body = try? JSONSerialization.data(withJSONObject: payload),
-              let response = try? await transport.post(
-                url: req.batch.url,
-                headers: ["Content-Type": "application/json"],
-                body: body,
-                timeoutSeconds: TimeInterval(req.batch.config.llmTimeoutMs) / 1_000.0
-              ),
-              response.statusCode == 200,
-              let content = Self.parseChatContent(from: response.body) else {
-            return CleanupResult(text: req.fallback, outcome: .rawFallback, latencyMs: elapsedMs(since: start))
-        }
-        let parsed = Self.parseCleanupPayload(from: content)
-        let normalized = TextNormalizer.cleanRealtimeOutput(parsed.text)
-        let guarded = Self.applySafetyGuard(
-            candidate: normalized,
-            rawReference: req.fallback,
-            outputLanguage: req.batch.config.outputLanguage
-        )
-        guard let safeText = guarded else {
-            return CleanupResult(text: req.fallback, outcome: .rawFallback, latencyMs: elapsedMs(since: start))
-        }
-        return CleanupResult(
-            text: safeText,
-            outcome: .cleaned,
-            latencyMs: elapsedMs(since: start),
-            model: req.batch.config.llmModel,
-            candidateTerms: parsed.terms
-        )
-    }
-
-    func runChunkedCleanup(
-        chunks: [TranscriptChunk],
-        fallback: String,
-        batch: ChunkBatchConfig
-    ) async -> CleanupResult {
-        let start = Date()
-        var ordered = Array(repeating: "", count: chunks.count)
-        var terms: [String] = []
-        var nextIndex = 0
-        var failed = false
-        await withTaskGroup(of: (Int, CleanupResult).self) { group in
-            let initial = min(Self.maxConcurrentChunks, chunks.count)
-            for _ in 0..<initial {
-                enqueueChunk(chunks[nextIndex], batch: batch, into: &group)
-                nextIndex += 1
-            }
-            while let (idx, res) = await group.next() {
-                guard res.outcome == .cleaned else {
-                    failed = true
-                    group.cancelAll()
-                    break
-                }
-                ordered[idx] = res.text
-                terms.append(contentsOf: res.candidateTerms)
-                if nextIndex < chunks.count {
-                    enqueueChunk(chunks[nextIndex], batch: batch, into: &group)
-                    nextIndex += 1
-                }
-            }
-        }
-        let elapsed = elapsedMs(since: start)
-        let merged = TranscriptChunker.merge(
-            chunks: chunks,
-            outputs: ordered,
-            outputLanguage: batch.config.outputLanguage
-        )
-        guard !failed, !merged.isEmpty else {
-            return CleanupResult(text: fallback, outcome: .rawFallback, latencyMs: elapsed)
-        }
-        return CleanupResult(
-            text: merged,
-            outcome: .cleaned,
-            latencyMs: elapsed,
-            model: batch.config.llmModel,
-            candidateTerms: Array(terms.prefix(24))
-        )
-    }
-
-    func enqueueChunk(
-        _ chunk: TranscriptChunk,
-        batch: ChunkBatchConfig,
-        into group: inout TaskGroup<(Int, CleanupResult)>
-    ) {
-        group.addTask {
-            let req = SingleCleanupRequest(
-                rtText: nil,
-                batchText: chunk.text,
-                fallback: chunk.text,
-                batch: batch,
-                chunk: chunk
-            )
-            return (chunk.index, await self.runSingleCleanup(req))
-        }
-    }
-
-    func preferredFallback(rtText: String?, batchText: String?) -> String {
-        let batch = batchText.map(TextNormalizer.cleanRealtimeOutput) ?? ""
-        if !batch.isEmpty { return batch }
-        return rtText.map(TextNormalizer.cleanRealtimeOutput) ?? ""
-    }
-
-    func resolveEndpoint(baseURL: String, path: String) -> URL? {
-        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty, (try? LarkyEndpointResolver.resolve(trimmed)) != nil else {
-            return nil
-        }
-        return URL(string: "\(trimmed)\(path)")
-    }
-
-    func elapsedMs(since start: Date) -> Int {
-        max(0, Int(Date().timeIntervalSince(start) * 1_000.0))
-    }
-
-    static func supportsReasoningNone(model: String) -> Bool {
-        model == "group/fast"
-            || model == "group/steering"
-            || model == "auto/deepseek-v4-pro"
-            || model == "auto/gpt-6-luna"
-    }
-
-    static func buildUserMessage(for req: SingleCleanupRequest) -> String {
-        var lines: [String] = []
-        let langTag: String = switch req.batch.config.outputLanguage {
-        case .auto: "auto"
-        case .english: "English"
-        case .chinese: "Simplified Chinese"
-        }
-        lines.append("<output_language>\(langTag)</output_language>")
-        if !req.batch.vocabulary.isEmpty {
-            let escaped = req.batch.vocabulary.map(escapeXML).joined(separator: ", ")
-            lines.append("<vocabulary>\(escaped)</vocabulary>")
-        }
-        if !req.batch.mappings.isEmpty {
-            let rules = req.batch.mappings
-                .map { "\(escapeXML($0.wrong)) -> \(escapeXML($0.right))" }
-                .joined(separator: "; ")
-            lines.append("<corrections>\(rules)</corrections>")
-        }
-        if let context = req.chunk?.precedingContext, !context.isEmpty {
-            lines.append("<context>\(escapeXML(context))</context>")
-        }
-        if req.chunk?.leadingSeam?.isMidSentence == true || req.chunk?.trailingSeam?.isMidSentence == true {
-            lines.append("<seam>mid-sentence split; preserve boundary clauses</seam>")
-        }
-        let rt = req.rtText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let batch = req.batchText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !rt.isEmpty && !batch.isEmpty && rt != batch {
-            lines.append("<candidates>\n<rt>\(escapeXML(rt))</rt>\n<batch>\(escapeXML(batch))</batch>\n</candidates>")
-        } else {
-            let single = batch.isEmpty ? rt : batch
-            lines.append("<transcript>\(escapeXML(single))</transcript>")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func parseChatContent(from data: Data) -> String? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              obj["error"] == nil,
-              let choices = obj["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String else {
-            return nil
-        }
-        return content
     }
 }

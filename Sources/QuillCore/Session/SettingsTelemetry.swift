@@ -43,7 +43,6 @@ public struct SettingsTelemetrySummary: Sendable, Equatable {
     public let latestBatchMs: Int?
     public let latestLLMMs: Int?
     public let latestFirstTextMs: Int?
-    public let latestConnectMs: Int?
     public let latestReused: Bool
 
     public static let empty = SettingsTelemetrySummary(metrics: [])
@@ -61,7 +60,6 @@ public struct SettingsTelemetrySummary: Sendable, Equatable {
         self.latestBatchMs = latest?.batchMs
         self.latestLLMMs = latest?.llmMs
         self.latestFirstTextMs = latest?.firstTextMs
-        self.latestConnectMs = latest?.connectMs
         self.latestReused = latest?.reusedConnection ?? false
     }
 

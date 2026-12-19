@@ -24,9 +24,9 @@ private struct StubCredsProvider: LarkyCredentialProviding {
 
 @Suite("DictationSessionCoordinator")
 struct DictationSessionCoordinatorTests {
-    @Test("runs hold lifecycle with spectrum updates and enforces network guard rejection")
+    @Test("runs hold lifecycle with spectrum updates and ignores shortcut tap on empty refining")
     @MainActor
-    func holdLifecycleAndNetworkGuard() async {
+    func holdLifecycleAndEmptyRefiningGuard() async {
         let snap = TargetIdentitySnapshot(
             capturedGeneration: 0,
             pid: 77,
@@ -38,9 +38,7 @@ struct DictationSessionCoordinatorTests {
             axObservation: .opaqueUnsupported
         )
         let backend = FakeInsertionBackend(snapshot: snap)
-        let networkGuard = RejectingNetworkGuard()
         let coordinator = DictationSessionCoordinator(
-            networkGuard: networkGuard,
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false, activationMode: .hold) },
             snapshotProvider: { snap },
@@ -61,15 +59,11 @@ struct DictationSessionCoordinatorTests {
 
         let finishAction = coordinator.handleShortcutEvent(.primaryUp(nowMs: 800, doubleTapEnabled: true))
         #expect(finishAction == .finishAndTranscribe(isCommand: false, generation: coordinator.currentGeneration))
+        #expect(coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 900)) == .none)
         let outcome = await coordinator.finishActiveSession(wavData: Data([1, 2]), pcmByteCount: 8_000)
         #expect(outcome == .pastedHID)
         #expect(coordinator.currentShortcutState == .idle)
         #expect(coordinator.lastInsertedText == "Hello Quill")
-        #expect(networkGuard.attemptCount == 0)
-        #expect(throws: M1NetworkDisabledError(endpoint: "https://example.com")) {
-            try networkGuard.rejectOutboundRequest(endpoint: "https://example.com")
-        }
-        #expect(networkGuard.attemptCount == 1)
     }
 
     @Test("copy last result keeps the latest transcript after an insertion failure toast expires")

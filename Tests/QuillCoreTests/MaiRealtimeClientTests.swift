@@ -6,6 +6,7 @@ final class ScriptedRealtimeSession: RealtimeWebSocketSession, @unchecked Sendab
     private let lock = NSLock()
     var sent: [String] = []
     var closedNormal: Bool?
+    var sendError: Error?
     private var incoming: [String]
     private var waiters: [CheckedContinuation<String, Error>] = []
 
@@ -36,6 +37,9 @@ final class ScriptedRealtimeSession: RealtimeWebSocketSession, @unchecked Sendab
     }
 
     func sendText(_ text: String) async throws {
+        if let err = lock.withLock({ sendError }) {
+            throw err
+        }
         lock.withLock { sent.append(text) }
     }
 

@@ -89,12 +89,4 @@ public struct PermissionsStateMachine: Sendable {
     public func actionForAccessibilityButton() -> PermissionAction {
         snapshot.accessibilityTrusted ? .none : .promptAccessibilityTrust
     }
-
-    public func startupActions() -> [PermissionAction] {
-        []
-    }
-
-    public func canRunManualSession() -> Bool {
-        true
-    }
 }

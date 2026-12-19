@@ -27,17 +27,32 @@ let runner = CLIRunner(
         )
     },
     probeHandler: { config in
-        final class Box: @unchecked Sendable { var report: LarkyProbeReport? }
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: LarkyProbeReport?
+            func set(_ report: LarkyProbeReport) { lock.withLock { stored = report } }
+            func get() -> LarkyProbeReport? { lock.withLock { stored } }
+        }
         let box = Box()
         let sem = DispatchSemaphore(value: 0)
         let creds = credStore.resolve(preferredBaseURL: config.larkyBaseURL)
-        Task {
-            box.report = await LarkyProbeService.probeRealtime(credentials: creds, transport: network)
+        let probeTask = Task {
+            let report = await LarkyProbeService.probeRealtime(credentials: creds, transport: network)
+            box.set(report)
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + 10.0)
-        return box.report ?? LarkyProbeReport(
-            gatewayOrigin: creds.baseURL,
+        if sem.wait(timeout: .now() + 10.0) == .timedOut {
+            probeTask.cancel()
+            return LarkyProbeReport(
+                gatewayOrigin: ErrorSanitizer.endpointSummary(creds.baseURL, apiKey: creds.apiKey ?? ""),
+                keySource: creds.source.rawValue,
+                maskedKey: creds.maskedKey,
+                maiRealtime: ProbeCheckResult(status: "error", errorCode: "timeout", message: "Probe timed out"),
+                exitCodeValue: CLIExitCode.upstreamOrNetworkError.rawValue
+            )
+        }
+        return box.get() ?? LarkyProbeReport(
+            gatewayOrigin: ErrorSanitizer.endpointSummary(creds.baseURL, apiKey: creds.apiKey ?? ""),
             keySource: creds.source.rawValue,
             maskedKey: creds.maskedKey,
             maiRealtime: ProbeCheckResult(status: "error", errorCode: "timeout", message: "Probe timed out"),

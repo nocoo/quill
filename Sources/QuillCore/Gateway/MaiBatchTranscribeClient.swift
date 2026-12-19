@@ -67,7 +67,8 @@ public struct MaiBatchTranscribeClient: BatchTranscriptionClient, Sendable {
     }
 
     public static func buildMultipartBody(wavData: Data, phrases: [String], boundary: String) -> Data {
-        var out = Data()
+        let definitionData = buildDefinitionJSON(phrases: phrases)
+        var out = Data(capacity: wavData.count + definitionData.count + 512)
         out.appendUTF8("--\(boundary)\r\n")
         out.appendUTF8("Content-Disposition: form-data; name=\"audio\"; filename=\"audio.wav\"\r\n")
         out.appendUTF8("Content-Type: audio/wav\r\n\r\n")
@@ -75,7 +76,7 @@ public struct MaiBatchTranscribeClient: BatchTranscriptionClient, Sendable {
         out.appendUTF8("\r\n--\(boundary)\r\n")
         out.appendUTF8("Content-Disposition: form-data; name=\"definition\"\r\n")
         out.appendUTF8("Content-Type: application/json\r\n\r\n")
-        out.append(buildDefinitionJSON(phrases: phrases))
+        out.append(definitionData)
         out.appendUTF8("\r\n--\(boundary)--\r\n")
         return out
     }

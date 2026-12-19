@@ -56,10 +56,14 @@ public actor ReusableRealtimeSession {
     nonisolated public let language: String?
     public static let maxTurnsPerSocket = 12
 
+    public enum SessionEvent: Sendable {
+        case text(String)
+        case failed(Error)
+    }
+
     private let session: any RealtimeWebSocketSession
     private var readerTask: Task<Void, Never>?
-    private var activeHandler: (@Sendable (String) -> Void)?
-    private var activeFailureHandler: (@Sendable (Error) -> Void)?
+    private var activeContinuation: AsyncStream<SessionEvent>.Continuation?
     private var activeTurnID: UInt64 = 0
     private var turnsCompleted = 0
     private var isAlive = true
@@ -113,17 +117,15 @@ public actor ReusableRealtimeSession {
         }
     }
 
-    public func attachTurn(
-        onText: @escaping @Sendable (String) -> Void,
-        onFailure: @escaping @Sendable (Error) -> Void
-    ) -> UInt64? {
+    public func attachTurn() -> (turnID: UInt64, events: AsyncStream<SessionEvent>)? {
         guard isAlive, sessionUpdated, turnsCompleted < Self.maxTurnsPerSocket else { return nil }
         startReaderIfNeeded()
+        activeContinuation?.finish()
         activeTurnID &+= 1
-        activeHandler = onText
-        activeFailureHandler = onFailure
+        let (stream, continuation) = AsyncStream<SessionEvent>.makeStream()
+        activeContinuation = continuation
         lastActivityAt = Date()
-        return activeTurnID
+        return (activeTurnID, stream)
     }
 
     public func sendText(_ text: String) async throws {
@@ -134,8 +136,8 @@ public actor ReusableRealtimeSession {
 
     public func detachTurn(turnID: UInt64, reusable: Bool, now: Date = Date()) -> Bool {
         guard turnID == activeTurnID else { return false }
-        activeHandler = nil
-        activeFailureHandler = nil
+        activeContinuation?.finish()
+        activeContinuation = nil
         lastActivityAt = now
         if reusable && isAlive {
             turnsCompleted += 1
@@ -155,14 +157,16 @@ public actor ReusableRealtimeSession {
 
     public func close(normal: Bool) {
         isAlive = false
-        let fail = activeFailureHandler
-        activeHandler = nil
-        activeFailureHandler = nil
+        let cont = activeContinuation
+        activeContinuation = nil
         readerTask?.cancel()
         readerTask = nil
         resumeReadyWaiters(false)
         session.close(normal: normal)
-        fail?(TransportError.connectionClosed("closed"))
+        if let cont {
+            cont.yield(.failed(TransportError.connectionClosed("closed")))
+            cont.finish()
+        }
     }
 
     private func handleIncoming(_ text: String) {
@@ -179,17 +183,19 @@ public actor ReusableRealtimeSession {
                 return
             }
         }
-        activeHandler?(text)
+        activeContinuation?.yield(.text(text))
     }
 
     private func handleClosed(_ error: Error) {
         isAlive = false
-        let fail = activeFailureHandler
-        activeHandler = nil
-        activeFailureHandler = nil
+        let cont = activeContinuation
+        activeContinuation = nil
         readerTask = nil
         resumeReadyWaiters(false)
-        fail?(error)
+        if let cont {
+            cont.yield(.failed(error))
+            cont.finish()
+        }
     }
 
     private func resumeReadyWaiters(_ ready: Bool) {

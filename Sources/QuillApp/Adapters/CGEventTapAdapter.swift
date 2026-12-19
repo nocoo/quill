@@ -10,6 +10,7 @@ final class CGEventTapAdapter: @unchecked Sendable {
     private var commandSpec: ShortcutSpec = .defaultCommand
     private var pendingBindings: (primary: ShortcutSpec, command: ShortcutSpec)?
     private var isModifierPressed = false
+    private var pressedPrimaryKeyCode: Int?
     private var isEscapeActive = false
     private var isRecordingShortcut = false
     private var onEvent: (@Sendable (ShortcutEvent) -> Void)?
@@ -80,6 +81,7 @@ final class CGEventTapAdapter: @unchecked Sendable {
         primarySpec = primary
         commandSpec = command
         isModifierPressed = false
+        pressedPrimaryKeyCode = nil
     }
 
     func setEscapeActive(_ active: Bool) {
@@ -94,6 +96,7 @@ final class CGEventTapAdapter: @unchecked Sendable {
         guard active != isRecordingShortcut else { return }
         isRecordingShortcut = active
         isModifierPressed = false
+        pressedPrimaryKeyCode = nil
     }
 
     func stop() {
@@ -107,6 +110,7 @@ final class CGEventTapAdapter: @unchecked Sendable {
             self.tapPort = nil
         }
         isModifierPressed = false
+        pressedPrimaryKeyCode = nil
         isEscapeActive = false
         isRecordingShortcut = false
         pendingBindings = nil
@@ -115,8 +119,13 @@ final class CGEventTapAdapter: @unchecked Sendable {
 
     private func handleCGEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            let hadActivePress = isModifierPressed || pressedPrimaryKeyCode != nil
             if let tapPort { CGEvent.tapEnable(tap: tapPort, enable: true) }
             isModifierPressed = false
+            pressedPrimaryKeyCode = nil
+            if hadActivePress && isEscapeActive {
+                onEvent?(.escapeDown(isAutoRepeat: false))
+            }
             return Unmanaged.passUnretained(event)
         }
         if isRecordingShortcut ||
@@ -189,15 +198,22 @@ final class CGEventTapAdapter: @unchecked Sendable {
             onEvent?(.commandShortcutDown(hasReadableSelection: false, nowMs: nowMs))
             return nil
         }
-        if matchesKeyCombo(spec: primarySpec, keyCode: keyCode, maskedFlags: masked) {
-            if type == .keyDown {
-                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-                if !isRepeat {
-                    onEvent?(.nonModifierPrimaryDown(nowMs: nowMs))
-                }
-            } else {
-                onEvent?(.primaryUp(nowMs: nowMs, doubleTapEnabled: true))
+        if type == .keyUp, let tracked = pressedPrimaryKeyCode, keyCode == tracked {
+            pressedPrimaryKeyCode = nil
+            onEvent?(.primaryUp(nowMs: nowMs, doubleTapEnabled: true))
+            return nil
+        }
+        if type == .keyDown && matchesKeyCombo(spec: primarySpec, keyCode: keyCode, maskedFlags: masked) {
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !isRepeat {
+                pressedPrimaryKeyCode = keyCode
+                onEvent?(.nonModifierPrimaryDown(nowMs: nowMs))
             }
+            return nil
+        }
+        if matchesKeyCombo(spec: primarySpec, keyCode: keyCode, maskedFlags: masked) {
+            pressedPrimaryKeyCode = nil
+            onEvent?(.primaryUp(nowMs: nowMs, doubleTapEnabled: true))
             return nil
         }
         if type == .keyDown && isModifierPressed {

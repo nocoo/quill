@@ -48,17 +48,11 @@ public enum MaiRealtimeProtocol {
     }
 
     public static func appendAudioJSON(pcmData: Data) -> String {
-        serializeJSON([
-            "type": "input_audio_buffer.append",
-            "audio": pcmData.base64EncodedString()
-        ])
+        "{\"audio\":\"\(pcmData.base64EncodedString())\",\"type\":\"input_audio_buffer.append\"}"
     }
 
     public static func commitJSON(eventID: String) -> String {
-        serializeJSON([
-            "type": "input_audio_buffer.commit",
-            "event_id": eventID
-        ])
+        "{\"event_id\":\"\(eventID)\",\"type\":\"input_audio_buffer.commit\"}"
     }
 
     public static func extractGatewayError(from data: Data) -> (code: String?, message: String?) {
@@ -81,40 +75,53 @@ public enum MaiRealtimeProtocol {
 public actor MaiRealtimeStreamClient {
     public static let maxPrebufferFrames = 512
 
-    private let transport: any RealtimeWebSocketTransport
-    private let config: MaiRealtimeConfig
-    private let warmPool: LarkyWarmConnectionPool?
-    private let onPreview: @Sendable (RealtimeTranscriptPreview) -> Void
-    private let onMetrics: (@Sendable (RealtimeLatencyMetrics) -> Void)?
+    enum StreamPhase {
+        case connecting
+        case flushing
+        case streaming
+        case finishing
+        case closed
+    }
 
-    private var reusableSession: ReusableRealtimeSession?
-    private var activeTurnID: UInt64?
-    private var directSession: (any RealtimeWebSocketSession)?
-    private var prewarmedSession: (any RealtimeWebSocketSession)?
-    private var receiveTask: Task<Void, Never>?
-    private var ledger = RealtimeCommitLedger()
-    private var prebuffer: [Data] = []
-    private var sessionReady = false
-    private var aborted = false
-    private var reusedConnection = false
-    private var startRequestedAt = Date()
-    private var connectMs = 0
-    private var firstTextMs: Int?
-    private var lastError: String?
-    private var readyWaiters: [CheckedContinuation<Void, Error>] = []
-    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    enum OutboundCommand {
+        case append(Data)
+        case commitSegment
+        case finish
+    }
+
+    let transport: any RealtimeWebSocketTransport
+    let config: MaiRealtimeConfig
+    let warmPool: LarkyWarmConnectionPool?
+    let onPreview: @Sendable (RealtimeTranscriptPreview) -> Void
+    let onMetrics: (@Sendable (RealtimeLatencyMetrics) -> Void)?
+
+    var phase: StreamPhase = .connecting
+    var reusableSession: ReusableRealtimeSession?
+    var activeTurnID: UInt64?
+    var directSession: (any RealtimeWebSocketSession)?
+    var receiveTask: Task<Void, Never>?
+    var ledger = RealtimeCommitLedger()
+    var outboundQueue: [OutboundCommand] = []
+    var isDrainingOutbound = false
+    var outboundIdleWaiters: [CheckedContinuation<Void, Never>] = []
+    var readyWaiters: [CheckedContinuation<Void, Error>] = []
+    var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    var sendFailed = false
+    var reusedConnection = false
+    var startRequestedAt = Date()
+    var connectMs = 0
+    var firstTextMs: Int?
+    var lastError: String?
 
     public init(
         config: MaiRealtimeConfig,
         transport: any RealtimeWebSocketTransport,
-        prewarmedSession: (any RealtimeWebSocketSession)? = nil,
         warmPool: LarkyWarmConnectionPool? = nil,
         onPreview: @escaping @Sendable (RealtimeTranscriptPreview) -> Void = { _ in },
         onMetrics: (@Sendable (RealtimeLatencyMetrics) -> Void)? = nil
     ) {
         self.config = config
         self.transport = transport
-        self.prewarmedSession = prewarmedSession
         self.warmPool = warmPool
         self.onMetrics = onMetrics
         self.onPreview = onPreview
@@ -123,47 +130,41 @@ public actor MaiRealtimeStreamClient {
     public func start() async throws {
         startRequestedAt = Date()
         if let warmPool, let pooled = await warmPool.acquireSession(for: config) {
+            guard phase != .closed else {
+                await pooled.close(normal: false)
+                return
+            }
             reusedConnection = true
             try await bindReusableSession(pooled)
             return
         }
-        if let warm = prewarmedSession {
-            prewarmedSession = nil
-            reusedConnection = true
-            let wrapped = ReusableRealtimeSession(
-                baseURL: config.baseURL,
-                apiKey: config.apiKey,
-                language: config.language,
-                session: warm,
-                alreadyReady: true
-            )
-            try await bindReusableSession(wrapped)
-            return
-        }
+        guard phase != .closed else { return }
         try await startColdSession()
     }
 
     public func appendPCM(_ data: Data) async {
-        guard !aborted, !data.isEmpty else { return }
-        if !sessionReady {
-            if prebuffer.count < Self.maxPrebufferFrames {
-                prebuffer.append(data)
-            }
+        guard phase != .closed, phase != .finishing, !data.isEmpty else { return }
+        if phase == .connecting && outboundQueue.count >= Self.maxPrebufferFrames {
             return
         }
-        await sendAppend(data)
+        outboundQueue.append(.append(data))
+        if phase == .streaming {
+            await drainOutboundQueue()
+        }
     }
 
     public func commitSegment() async {
-        guard !aborted, sessionReady, ledger.hasUncommittedAudio else { return }
-        let ticket = ledger.registerCommit()
-        await sendRaw(MaiRealtimeProtocol.commitJSON(eventID: ticket.clientEventID))
+        guard phase == .streaming || phase == .flushing else { return }
+        outboundQueue.append(.commitSegment)
+        if phase == .streaming {
+            await drainOutboundQueue()
+        }
     }
 
     public func finish() async -> RealtimeTranscriptResult {
         let finishStart = Date()
-        guard !aborted else { return .failed("cancelled") }
-        if !sessionReady {
+        guard phase != .closed else { return .failed("cancelled") }
+        if phase == .connecting {
             do {
                 try await waitForSessionReady()
             } catch {
@@ -171,18 +172,12 @@ public actor MaiRealtimeStreamClient {
                 return .failed(lastError ?? "\(error)")
             }
         }
-        await flushPrebuffer()
-        if ledger.hasUncommittedAudio {
-            let ticket = ledger.registerCommit()
-            await sendRaw(MaiRealtimeProtocol.commitJSON(eventID: ticket.clientEventID))
-        }
-        let result: RealtimeTranscriptResult
-        if let immediate = ledger.settleIfReady() {
-            result = immediate
-        } else {
-            await waitForDrainOrDeadline()
-            result = ledger.settleAtDeadline(reason: lastError ?? "drainTimeout")
-        }
+        guard phase != .closed else { return .failed("cancelled") }
+        phase = .finishing
+        outboundQueue.append(.finish)
+        await drainOutboundQueue()
+        await waitUntilOutboundIdle()
+        let result = await settleAfterOutboundDrain()
         let finishMs = max(0, Int(Date().timeIntervalSince(finishStart) * 1_000.0))
         onMetrics?(RealtimeLatencyMetrics(
             connectMs: connectMs,
@@ -190,41 +185,57 @@ public actor MaiRealtimeStreamClient {
             finishMs: finishMs,
             reusedConnection: reusedConnection
         ))
-        let canReturn = ledger.isCompleteSuccess && lastError == nil && !aborted
+        let canReturn = ledger.isCompleteSuccess && lastError == nil && !sendFailed && phase != .closed
         await cleanup(normal: true, reusable: canReturn)
         return result
     }
 
     public func abort() async {
-        aborted = true
-        prebuffer.removeAll()
+        phase = .closed
+        outboundQueue.removeAll()
         resumeReadyWaiters(error: TransportError.connectionClosed("cancelled"))
         resumeDrainWaiters()
+        resumeOutboundIdleWaiters()
         await cleanup(normal: false, reusable: false)
     }
 
+    private func settleAfterOutboundDrain() async -> RealtimeTranscriptResult {
+        if sendFailed {
+            let reason = lastError ?? "sendFailed"
+            let salvaged = ledger.settleAtDeadline(reason: reason)
+            if case .usable(let text, _) = salvaged {
+                return .usable(text: text, completeness: .partial)
+            }
+            return .failed(reason)
+        }
+        if let immediate = ledger.settleIfReady() {
+            return immediate
+        }
+        await waitForDrainOrDeadline()
+        return ledger.settleAtDeadline(reason: lastError ?? "drainTimeout")
+    }
+
     private func bindReusableSession(_ pooled: ReusableRealtimeSession) async throws {
-        if aborted {
+        guard phase != .closed else {
             await pooled.close(normal: false)
             return
         }
-        guard let turnID = await pooled.attachTurn(
-            onText: { [weak self] text in
-                Task { await self?.handleServerEvent(text) }
-            },
-            onFailure: { [weak self] error in
-                Task { await self?.handleTransportFailure(error) }
-            }
-        ) else {
+        guard let attached = await pooled.attachTurn() else {
             await pooled.close(normal: true)
+            guard phase != .closed else { return }
+            reusedConnection = false
             try await startColdSession()
             return
         }
+        guard phase != .closed else {
+            _ = await pooled.detachTurn(turnID: attached.turnID, reusable: false)
+            await pooled.close(normal: false)
+            return
+        }
         reusableSession = pooled
-        activeTurnID = turnID
-        sessionReady = true
-        connectMs = max(0, Int(Date().timeIntervalSince(startRequestedAt) * 1_000.0))
-        await flushPrebuffer()
+        activeTurnID = attached.turnID
+        receiveTask = Task { await self.consumeReusableEvents(attached.events) }
+        await markSessionReady()
     }
 
     private func startColdSession() async throws {
@@ -255,111 +266,89 @@ public actor MaiRealtimeStreamClient {
             }
             throw error
         }
-        if aborted {
+        guard phase != .closed else {
             wsSession.close(normal: false)
             return
         }
         directSession = wsSession
-        try await wsSession.sendText(MaiRealtimeProtocol.sessionUpdateJSON(language: config.language))
+        do {
+            try await wsSession.sendText(MaiRealtimeProtocol.sessionUpdateJSON(language: config.language))
+        } catch {
+            wsSession.close(normal: false)
+            directSession = nil
+            throw error
+        }
+        guard phase != .closed else {
+            wsSession.close(normal: false)
+            directSession = nil
+            return
+        }
         receiveTask = Task { await self.receiveLoop(session: wsSession) }
     }
 
-    private func sendAppend(_ data: Data) async {
-        ledger.recordAppended(byteCount: data.count)
-        await sendRaw(MaiRealtimeProtocol.appendAudioJSON(pcmData: data))
-    }
-
-    private func sendRaw(_ text: String) async {
-        if let reusableSession {
-            try? await reusableSession.sendText(text)
-        } else if let directSession {
-            try? await directSession.sendText(text)
+    func markSessionReady() async {
+        guard phase == .connecting else { return }
+        phase = .flushing
+        connectMs = max(0, Int(Date().timeIntervalSince(startRequestedAt) * 1_000.0))
+        await drainOutboundQueue()
+        if phase == .flushing {
+            phase = .streaming
         }
+        resumeReadyWaiters(error: nil)
     }
 
-    private func flushPrebuffer() async {
-        let queued = prebuffer
-        prebuffer.removeAll()
-        for chunk in queued {
-            await sendAppend(chunk)
+    private func drainOutboundQueue() async {
+        guard !isDrainingOutbound else { return }
+        isDrainingOutbound = true
+        defer {
+            isDrainingOutbound = false
+            resumeOutboundIdleWaiters()
         }
-    }
-
-    private func receiveLoop(session: any RealtimeWebSocketSession) async {
-        while !Task.isCancelled && !aborted {
-            do {
-                let text = try await session.receiveText()
-                await handleServerEvent(text)
-            } catch {
-                handleTransportFailure(error)
-                return
+        while !outboundQueue.isEmpty, phase != .closed {
+            let command = outboundQueue.removeFirst()
+            switch command {
+            case .append(let data):
+                let ok = await sendRaw(MaiRealtimeProtocol.appendAudioJSON(pcmData: data))
+                if ok {
+                    ledger.recordAppended(byteCount: data.count)
+                }
+            case .commitSegment:
+                await sendCommitIfNeeded()
+            case .finish:
+                await sendCommitIfNeeded()
             }
         }
     }
 
-    private func handleTransportFailure(_ error: Error) {
-        if !aborted {
-            lastError = "\(error)"
-        }
-        resumeReadyWaiters(error: error)
-        resumeDrainWaiters()
-    }
-
-    private func handleServerEvent(_ raw: String) async {
-        guard let data = raw.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = json["type"] as? String else {
-            return
-        }
-        let serverEventID = json["event_id"] as? String
-        if type == "session.updated" {
-            sessionReady = true
-            connectMs = max(0, Int(Date().timeIntervalSince(startRequestedAt) * 1_000.0))
-            await flushPrebuffer()
-            resumeReadyWaiters(error: nil)
-            return
-        }
-        if type == "input_audio_buffer.committed" {
-            if let itemID = json["item_id"] as? String {
-                ledger.recordCommitted(serverEventID: serverEventID, itemID: itemID)
-            }
-            return
-        }
-        if type == "error" {
-            handleServerError(json: json, serverEventID: serverEventID)
-            return
-        }
-        handleTranscriptionEvent(type: type, json: json)
-        if ledger.isDrainSettled {
+    private func sendCommitIfNeeded() async {
+        guard ledger.hasUncommittedAudio else { return }
+        let ticket = ledger.registerCommit()
+        let ok = await sendRaw(MaiRealtimeProtocol.commitJSON(eventID: ticket.clientEventID))
+        if !ok {
+            ledger.markCommitSendFailed(ticketID: ticket.id, code: lastError ?? "sendFailed")
             resumeDrainWaiters()
         }
     }
 
-    private func waitForSessionReady() async throws {
-        if sessionReady { return }
-        let timeoutNs = UInt64(max(0.1, config.handshakeTimeoutSeconds) * 1_000_000_000)
-        try await withCheckedThrowingContinuation { cont in
-            readyWaiters.append(cont)
-            Task {
-                try? await Task.sleep(nanoseconds: timeoutNs)
-                self.resumeReadyWaiters(error: TransportError.handshakeTimeout)
+    private func sendRaw(_ text: String) async -> Bool {
+        do {
+            if let reusableSession {
+                try await reusableSession.sendText(text)
+                return true
             }
+            if let directSession {
+                try await directSession.sendText(text)
+                return true
+            }
+            return false
+        } catch {
+            sendFailed = true
+            handleTransportFailure(error)
+            return false
         }
     }
 
-    private func waitForDrainOrDeadline() async {
-        if ledger.isDrainSettled { return }
-        let timeoutNs = UInt64(max(10, config.drainMaxMs)) * 1_000_000
-        await withCheckedContinuation { cont in
-            drainWaiters.append(cont)
-            Task {
-                try? await Task.sleep(nanoseconds: timeoutNs)
-                self.resumeDrainWaiters()
-            }
-        }
-    }
-
-    private func resumeReadyWaiters(error: Error?) {
+    func resumeReadyWaiters(error: Error?) {
         let waiters = readyWaiters
         readyWaiters.removeAll()
         for waiter in waiters {
@@ -367,13 +356,20 @@ public actor MaiRealtimeStreamClient {
         }
     }
 
-    private func resumeDrainWaiters() {
+    func resumeDrainWaiters() {
         let waiters = drainWaiters
         drainWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
     }
 
+    func resumeOutboundIdleWaiters() {
+        let waiters = outboundIdleWaiters
+        outboundIdleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
     private func cleanup(normal: Bool, reusable: Bool) async {
+        phase = .closed
         receiveTask?.cancel()
         receiveTask = nil
         if let directSession {
@@ -390,53 +386,5 @@ public actor MaiRealtimeStreamClient {
                 await pooled.close(normal: normal)
             }
         }
-    }
-}
-
-private extension MaiRealtimeStreamClient {
-    func handleServerError(json: [String: Any], serverEventID: String?) {
-        let errObj = (json["error"] as? [String: Any]) ?? [:]
-        let code = (errObj["code"] as? String) ?? "unknown_error"
-        let clientEventID = (errObj["event_id"] as? String) ?? (json["client_event_id"] as? String)
-        let message = (errObj["message"] as? String) ?? code
-        lastError = "\(code): \(message)"
-        if let itemID = json["item_id"] as? String {
-            ledger.recordItemFailed(itemID: itemID, code: code)
-        } else if !sessionReady {
-            resumeReadyWaiters(error: TransportError.connectionClosed(lastError ?? code))
-        } else {
-            ledger.recordError(serverEventID: serverEventID, clientEventID: clientEventID, code: code)
-        }
-        if ledger.isDrainSettled {
-            resumeDrainWaiters()
-        }
-    }
-
-    func handleTranscriptionEvent(type: String, json: [String: Any]) {
-        guard let itemID = json["item_id"] as? String else { return }
-        if type.hasSuffix(".input_audio_transcription.delta") {
-            let delta = (json["delta"] as? String) ?? (json["transcript"] as? String) ?? ""
-            ledger.recordDelta(itemID: itemID, text: delta)
-            emitPreview()
-        } else if type.hasSuffix(".input_audio_transcription.intermediate") {
-            let text = (json["intermediate"] as? String)
-                ?? (json["delta"] as? String)
-                ?? (json["transcript"] as? String)
-                ?? ""
-            ledger.recordIntermediate(itemID: itemID, text: text)
-            emitPreview()
-        } else if type.hasSuffix(".input_audio_transcription.completed") {
-            let transcript = (json["transcript"] as? String) ?? ""
-            ledger.recordCompleted(itemID: itemID, transcript: transcript)
-            emitPreview()
-        }
-    }
-
-    func emitPreview() {
-        let preview = ledger.livePreview()
-        if firstTextMs == nil && !preview.combined.isEmpty {
-            firstTextMs = max(0, Int(Date().timeIntervalSince(startRequestedAt) * 1_000.0))
-        }
-        onPreview(preview)
     }
 }

@@ -1,3 +1,4 @@
+import Foundation
 import QuillCore
 import Testing
 
@@ -117,7 +118,7 @@ struct TextInsertionEngineTests {
         }
     }
 
-    @Test("dictation allows same-input Cmd+V fallback while command strictly rejects drift and missing identity")
+    @Test("dictation holds clipboard on changed selection while opaque fallback pastes and command denies drift")
     func deniesDriftAndBlocksCommandFallback() {
         let units = Array("hello world".utf16)
         let range = CheckedRange(location: 0, length: 5)
@@ -134,8 +135,9 @@ struct TextInsertionEngineTests {
         let engine = TextInsertionEngine()
         let dictationBackend = FakeInsertionBackend(snapshot: driftedLive)
         let dictationOutcome = engine.insert(text: "X", captured: captured, mode: .dictation, backend: dictationBackend)
-        #expect(dictationOutcome == .pastedHID)
-        #expect(dictationBackend.events.contains("vPress"))
+        #expect(dictationOutcome == .heldOnClipboardUnverified)
+        #expect(!dictationBackend.events.contains("vPress"))
+        #expect(dictationBackend.heldReasons == ["selectionChanged"])
 
         let cmdDriftBackend = FakeInsertionBackend(snapshot: driftedLive)
         let cmdDrifted = engine.insert(
@@ -291,5 +293,98 @@ struct TextInsertionEngineTests {
         let noPost = FakeInsertionBackend(snapshot: noPostSnap)
         #expect(engine.insert(text: "hi", captured: noPostSnap, mode: .dictation, backend: noPost) ==
             .deniedNoWrite(.permissionMissing))
+    }
+
+    @Test("clipboard coordinator preserves multi-item binary entries and refuses incomplete snapshots")
+    func richMultiItemAndIncompleteClipboard() {
+        let opaque = Self.makeSnapshot()
+        let engine = TextInsertionEngine()
+        let incompletePB = FakeInsertionBackend(
+            snapshot: opaque,
+            pasteboard: PasteboardSnapshot(byteCount: 4, text: "A", changeCount: 8, isComplete: false)
+        )
+        #expect(engine.insert(text: "hi", captured: opaque, mode: .dictation, backend: incompletePB) ==
+            .heldHistoryOversizedClipboard)
+        #expect(incompletePB.pasteboard.changeCount == 8)
+
+        let multiItem = [
+            [
+                PasteboardEntry(typeIdentifier: "public.png", data: Data([0x89, 0x50, 0x4E, 0x47])),
+                PasteboardEntry(typeIdentifier: "public.rtf", data: Data("rtf".utf8))
+            ],
+            [PasteboardEntry(typeIdentifier: "public.file-url", data: Data("file:///tmp/a".utf8))]
+        ]
+        let richPB = FakeInsertionBackend(
+            snapshot: opaque,
+            pasteboard: PasteboardSnapshot(byteCount: 20, text: nil, changeCount: 9, items: multiItem)
+        )
+        var restoreRich: (@Sendable () -> Void)?
+        let outcome = engine.insert(
+            text: "hi",
+            captured: opaque,
+            mode: .dictation,
+            backend: richPB,
+            settleDelay: {},
+            scheduleRestore: { restoreRich = $0 }
+        )
+        #expect(outcome == .pastedHID)
+        restoreRich?()
+        #expect(richPB.pasteboard.items == multiItem)
+    }
+
+    @Test("async insertion exercises async defaults, write failure, and selection drift after settle")
+    func asyncInsertionAndWriteFailure() async {
+        let opaque = Self.makeSnapshot()
+        let engine = TextInsertionEngine()
+        let backend = FakeInsertionBackend(snapshot: opaque)
+        let ok = await engine.insertAsync(text: "Async", captured: opaque, mode: .dictation, backend: backend)
+        #expect(ok == .pastedHID)
+        #expect(backend.events.contains("vPress"))
+
+        let failingWrite = FakeInsertionBackend(snapshot: opaque)
+        failingWrite.nextChangeCount = -2
+        final class NegWriteBackend: TextInsertionBackend, @unchecked Sendable {
+            let base: FakeInsertionBackend
+            init(_ base: FakeInsertionBackend) { self.base = base }
+            func currentGeneration() -> UInt64 { base.currentGeneration() }
+            func liveSnapshot() -> TargetIdentitySnapshot { base.liveSnapshot() }
+            func performAXReplace(text: String, originalUnits: [UInt16], range: CheckedRange) -> AXWriteOutcome {
+                .notInserted
+            }
+            func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
+            func readPasteboard() -> PasteboardSnapshot { base.readPasteboard() }
+            func writeTransientPasteboard(text: String, sessionUUID: String) -> Int { -1 }
+            func restorePasteboard(_ snapshot: PasteboardSnapshot) {}
+            func beforePasteKeyDown() {}
+            func postCommandDown() -> Bool { true }
+            func postVKeyPress() -> Bool { true }
+            func postCommandUp() {}
+            func holdFallbackText(_ text: String, reason: String) { base.holdFallbackText(text, reason: reason) }
+        }
+        let neg = NegWriteBackend(failingWrite)
+        let failed = await engine.insertAsync(text: "NoPB", captured: opaque, mode: .dictation, backend: neg)
+        #expect(failed == .heldHistoryOversizedClipboard)
+        #expect(failingWrite.heldReasons == ["oversizedClipboard"])
+
+        let units = Array("hello world".utf16)
+        let cap = Self.makeSnapshot(
+            observation: .observedText(
+                fullUnits: units,
+                checkedRange: CheckedRange(location: 0, length: 0),
+                supportsDirectAXWrite: false
+            )
+        )
+        let driftBackend = FakeInsertionBackend(snapshot: cap)
+        driftBackend.onBeforePasteKeyDown = {
+            driftBackend.snapshot = Self.makeSnapshot(
+                observation: .observedText(
+                    fullUnits: units,
+                    checkedRange: CheckedRange(location: 2, length: 3),
+                    supportsDirectAXWrite: false
+                )
+            )
+        }
+        let held = await engine.insertAsync(text: "Keep", captured: cap, mode: .dictation, backend: driftBackend)
+        #expect(held == .heldOnClipboardUnverified)
     }
 }

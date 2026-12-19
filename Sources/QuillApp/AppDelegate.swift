@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastHotwordStatusText: String = "暂无提取记录"
     var elapsedTimer: DispatchSourceTimer?
     var audioSessionStartUptime: TimeInterval = 0
-    var hasDetectedSpeechInSession = false
+    var activeCaptureGeneration: UInt64 = 0
     var chordTimer: DispatchSourceTimer?
     var doubleTapTimer: DispatchSourceTimer?
     var permissionPollTimer: DispatchSourceTimer?
@@ -50,6 +50,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         refreshSnapshotCache()
+        audioMuteAdapter.onRestoreFailed = { [weak self] in
+            guard let self else { return }
+            _ = self.coordinator.islandVM.showFeedback(
+                message: "系统外放静音未能自动恢复 · 请在控制中心检查",
+                tone: .warning,
+                geometry: NSScreenGeometryAdapter.resolveCurrentGeometry(
+                    mode: self.snapshotCache.config().islandDisplayMode
+                )
+            )
+            self.islandController.presentIfNeeded()
+            self.islandController.scheduleToastDismiss(toastGeneration: self.coordinator.islandVM.toastGeneration)
+        }
         let pool = warmPool
         Task { [weak self] in
             await pool.setStatusObserver { [weak self] status in
@@ -71,6 +83,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         prewarmRealtimeIfNeeded()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isAudioRunning || coordinator.currentShortcutState != .idle {
+            _ = coordinator.islandVM.showFeedback(
+                message: "正在听写，请先结束后再退出",
+                tone: .warning,
+                geometry: NSScreenGeometryAdapter.resolveCurrentGeometry(mode: snapshotCache.config().islandDisplayMode)
+            )
+            islandController.presentIfNeeded()
+            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         stopTimers()
         stopPermissionPollTimer()
@@ -89,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func makeCoordinator() -> DictationSessionCoordinator {
+    func makeCoordinator() -> DictationSessionCoordinator {
         let capturedCache = snapshotCache
         let capturedAdapter = pasteboardAdapter
         let capturedNetwork = networkAdapter
@@ -123,8 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             vocabularyProvider: { capturedCache.vocabulary().terms },
             vocabularyMappingsProvider: { capturedCache.vocabulary().mappings },
             pasteSettleDelay: { [weak self] in
-                MainActor.assumeIsolated { self?.menuBarController?.dismiss() }
-                usleep(30_000)
+                await self?.menuBarController?.dismiss()
+                try? await Task.sleep(nanoseconds: 30_000_000)
             },
             restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
             credentialProvider: credentialStore
@@ -157,153 +183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func makeIslandController() -> NotchIslandController {
-        let cache = snapshotCache
-        return NotchIslandController(
-            vm: coordinator.islandVM,
-            modeProvider: { cache.config().islandDisplayMode },
-            onStopTapped: { [weak self] in self?.handleShortcut(.uiStopTap) },
-            onCopyTapped: { [weak self] in
-                guard let self, let text = self.coordinator.islandVM.pendingCopyText else { return }
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-                let toastGen = self.coordinator.islandVM.toastGeneration
-                self.islandController.scheduleToastDismiss(toastGeneration: toastGen, after: 0.65)
-            }
-        )
-    }
-
-    func configurationChanged() {
-        refreshSnapshotCache()
-        refreshTelemetryUI()
-        prewarmRealtimeIfNeeded()
-    }
-
-    func refreshSnapshotCache() {
-        if let cfg = try? store.loadConfig() {
-            snapshotCache.setConfig(cfg)
-        }
-        if let vocab = try? store.loadVocabulary() {
-            snapshotCache.setVocabulary(vocab)
-        }
-    }
-
-    func prewarmRealtimeIfNeeded() {
-        guard !paths.isTestMode else { return }
-        let cfg = snapshotCache.config()
-        let pool = warmPool
-        guard cfg.engineMode == .rtOnly || cfg.engineMode == .hybrid else {
-            Task { await pool.invalidate() }
-            return
-        }
-        let creds = credentialStore.resolve(preferredBaseURL: cfg.larkyBaseURL)
-        guard let apiKey = creds.apiKey, !apiKey.isEmpty else {
-            Task { await pool.invalidate() }
-            return
-        }
-        let rtConfig = MaiRealtimeConfig(baseURL: creds.baseURL, apiKey: apiKey)
-        Task { await pool.prewarm(config: rtConfig) }
-    }
-
-    func startHotkeyMonitor(refreshUI: Bool = true) {
-        let cfg = snapshotCache.config()
-        let status = hotkeyAdapter.start(
-            primary: cfg.primaryShortcut,
-            command: cfg.commandShortcut
-        ) { [weak self] event in
-            Task { @MainActor in self?.handleShortcut(event) }
-        }
-        permissionsAdapter.updateHotkeyBackend(status)
-        if refreshUI {
-            activeSettingsVM?.refreshPermissions()
-        }
-    }
-
-    func handleShortcut(_ event: ShortcutEvent) {
-        let action = coordinator.handleShortcutEvent(event)
-        switch action {
-        case .startLocalBufferOnly(let graceWindowMs):
-            pendingPCMFrames.removeAll(keepingCapacity: true)
-            hotkeyAdapter.setEscapeActive(true)
-            islandController.presentIfNeeded()
-            startChordGraceTimer(afterMs: graceWindowMs)
-            startAudioAndElapsed()
-            prewarmRealtimeIfNeeded() // Kick off parallel WS connect at t=0ms before the 120ms chord window ends.
-            refreshMenuBarIcon()
-        case .startNetworkSession, .promoteToLockedDictationAndConnect:
-            activateConnectedSession(initialDelayMs: 420)
-        case .armDoubleTapTimer(let windowMs):
-            startDoubleTapTimer(afterMs: windowMs)
-        case .latchToHandsFree:
-            cancelDoubleTapTimer()
-            activateConnectedSession(initialDelayMs: 360, updatePassthrough: true)
-        case .finishAndTranscribe:
-            finishSession()
-        case .commitStreamingNow:
-            commitStreamingNow()
-        case .rejectCommandBeforeNetwork:
-            presentStartFailure()
-        case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
-            activeFinishTask?.cancel()
-            activeFinishTask = nil
-            finishGeneration &+= 1
-            stopTimers()
-            pendingPCMFrames.removeAll(keepingCapacity: true)
-            hotkeyAdapter.setEscapeActive(false)
-            audioAdapter.abort()
-            audioMuteAdapter.restoreIfNeeded()
-            isAudioRunning = false
-            refreshMenuBarIcon()
-            islandController.scheduleCollapse()
-        default:
-            break
-        }
-    }
-
-    private func presentStartFailure() {
-        stopTimers()
-        pendingPCMFrames.removeAll(keepingCapacity: true)
-        hotkeyAdapter.setEscapeActive(false)
-        audioAdapter.abort()
-        audioMuteAdapter.restoreIfNeeded()
-        isAudioRunning = false
-        refreshMenuBarIcon()
-        islandController.presentIfNeeded()
-        islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
-    }
-
-    private func activateConnectedSession(initialDelayMs: Int, updatePassthrough: Bool = false) {
-        if case .feedback = coordinator.islandVM.phase {
-            presentStartFailure()
-            return
-        }
-        cancelChordTimer()
-        hotkeyAdapter.setEscapeActive(true)
-        islandController.presentIfNeeded()
-        if updatePassthrough {
-            islandController.updateMousePassthrough()
-        }
-        flushPendingPCMIfRealtime()
-        startAudioAndElapsed()
-        refreshMenuBarIcon()
-    }
-
-    private func flushPendingPCMIfRealtime() {
-        guard coordinator.isRealtimeSessionActive else {
-            pendingPCMFrames.removeAll(keepingCapacity: true)
-            return
-        }
-        let queued = pendingPCMFrames
-        pendingPCMFrames.removeAll(keepingCapacity: true)
-        for chunk in queued {
-            coordinator.appendRealtimePCM(chunk)
-        }
-    }
-
-    private func finishSession() {
+    func finishSession() {
         stopTimers()
         activeFinishTask = nil
+        activeCaptureGeneration = 0
         finishGeneration &+= 1
         let myGen = finishGeneration
         let mode = coordinator.activeEngineMode
@@ -315,13 +198,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if coordinator.isCloudSessionActive {
             islandController.updateMousePassthrough()
             activeFinishTask = Task { @MainActor in
+                guard myGen == self.finishGeneration else { return }
                 let outcome = await self.coordinator.finishActiveSession(
                     tailPCM: summary.tailChunk,
                     wavData: summary.wavData,
                     passesSpeechGate: summary.passesSpeechGate,
                     pcmByteCount: summary.pcmByteCount
                 )
-                // If user skipped waiting (commitStreamingNow), let shadow fast+decision finish with zero UI updates.
                 guard myGen == self.finishGeneration else { return }
                 self.activeFinishTask = nil
                 self.refreshTelemetryUI()
@@ -333,17 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             islandController.scheduleCollapse()
         }
-    }
-
-    var lastResult: String? {
-        coordinator.lastTranscript ?? pasteboardAdapter.heldText
-    }
-
-    func copyLastResult() {
-        guard let text = lastResult else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
     }
 }
 

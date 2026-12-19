@@ -430,13 +430,14 @@ struct EchoAdoptionTests {
         try? await Task.sleep(nanoseconds: 20_000_000)
         await rtClient.release()
         try? await Task.sleep(nanoseconds: 20_000_000)
-        let skipped = coordinator.commitStreamingPreviewNow()
+        let skipped = await coordinator.commitStreamingPreviewNow()
         #expect(skipped == .insertedAX)
         #expect(backend.inserted == ["输出为英文，三点开会"])
         await proc.releaseCleanup()
         let late = await finishTask.value
         #expect(late == .deniedNoWrite(.cancelled))
         #expect(backend.inserted.count == 1)
+        #expect(await proc.cleanupCalls == 1)
     }
 
     @Test("SettingsViewModel manages vocabulary mappings alongside hotwords")

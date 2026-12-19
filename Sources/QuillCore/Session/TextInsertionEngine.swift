@@ -1,201 +1,8 @@
 import Foundation
 
-public enum AXObservationState: Sendable, Equatable {
-    case observedText(fullUnits: [UInt16], checkedRange: CheckedRange, supportsDirectAXWrite: Bool)
-    case observedRangeOnly(checkedRange: CheckedRange)
-    case opaqueUnsupported
-    case unreadableOrInconsistent
-}
-
-public struct TargetIdentitySnapshot: Sendable, Equatable {
-    public let capturedGeneration: UInt64
-    public let pid: Int32
-    public let windowToken: String?
-    public let elementToken: String?
-    public let securityBlocked: Bool
-    public let accessibilityTrusted: Bool
-    public let postEventAccess: Bool
-    public let axObservation: AXObservationState
-
-    public init(
-        capturedGeneration: UInt64,
-        pid: Int32,
-        windowToken: String?,
-        elementToken: String?,
-        securityBlocked: Bool,
-        accessibilityTrusted: Bool,
-        postEventAccess: Bool,
-        axObservation: AXObservationState
-    ) {
-        self.capturedGeneration = capturedGeneration
-        self.pid = pid
-        self.windowToken = windowToken
-        self.elementToken = elementToken
-        self.securityBlocked = securityBlocked
-        self.accessibilityTrusted = accessibilityTrusted
-        self.postEventAccess = postEventAccess
-        self.axObservation = axObservation
-    }
-
-    public func withGeneration(_ generation: UInt64) -> TargetIdentitySnapshot {
-        TargetIdentitySnapshot(
-            capturedGeneration: generation,
-            pid: pid,
-            windowToken: windowToken,
-            elementToken: elementToken,
-            securityBlocked: securityBlocked,
-            accessibilityTrusted: accessibilityTrusted,
-            postEventAccess: postEventAccess,
-            axObservation: axObservation
-        )
-    }
-}
-
-public enum InsertionMode: Sendable, Equatable {
-    case dictation
-    case command(expectedSelectedText: String)
-}
-
-public enum WriteDenialReason: Sendable, Equatable {
-    case cancelled
-    case securityBlocked
-    case permissionMissing
-    case unknownTarget
-    case targetFocusChanged
-    case targetSnapshotDrifted
-    case commandReplacementUnprovable
-}
-
-public enum WriteAuthorization: Sendable, Equatable {
-    case denied(WriteDenialReason)
-    case authorizedCommandAXOnly
-    case authorizedDictationAXPreferred
-    case authorizedDictationPasteChannelB
-}
-
-public enum AXWriteOutcome: Sendable, Equatable {
-    case inserted
-    case notInserted
-    case unverified
-}
-
-public enum InsertionOutcome: Sendable, Equatable {
-    case insertedAX
-    case pastedHID
-    case deniedNoWrite(WriteDenialReason)
-    case heldOnClipboardUnverified
-    case abortedModifiersHeld
-    case abortedClipboardOverwritten
-    case heldHistoryOversizedClipboard
-    case heldClipboardCommandPreview
-}
-
-public struct PasteboardSnapshot: Sendable, Equatable {
-    public let byteCount: Int
-    public let text: String?
-    public let changeCount: Int
-    public let sessionUUID: String?
-
-    public init(byteCount: Int, text: String?, changeCount: Int, sessionUUID: String? = nil) {
-        self.byteCount = byteCount
-        self.text = text
-        self.changeCount = changeCount
-        self.sessionUUID = sessionUUID
-    }
-}
-
-public protocol TextInsertionBackend: Sendable {
-    func currentGeneration() -> UInt64
-    func liveSnapshot() -> TargetIdentitySnapshot
-    func performAXReplace(
-        text: String,
-        originalUnits: [UInt16],
-        range: CheckedRange
-    ) -> AXWriteOutcome
-    func waitForModifiersClear(timeoutMs: Int) -> Bool
-    func readPasteboard() -> PasteboardSnapshot
-    func writeTransientPasteboard(text: String, sessionUUID: String) -> Int
-    func restorePasteboard(_ snapshot: PasteboardSnapshot)
-    func beforePasteKeyDown()
-    func postCommandDown() -> Bool
-    func postVKeyPress() -> Bool
-    func postCommandUp()
-    func holdFallbackText(_ text: String, reason: String)
-}
-
-public final class PasteboardTransactionCoordinator: @unchecked Sendable {
-    public static let maxBackupBytes = 16_000_000
-
-    private struct ActiveTransaction {
-        let sessionUUID: String
-        let expectedChangeCount: Int
-        let originalSnapshot: PasteboardSnapshot
-    }
-
-    private var active: ActiveTransaction?
-
-    public init() {}
-
-    public func begin(
-        text: String,
-        sessionUUID: String,
-        backend: any TextInsertionBackend
-    ) -> (changeCount: Int, accepted: Bool) {
-        let current = backend.readPasteboard()
-        let original: PasteboardSnapshot
-        if let prev = active,
-           current.changeCount == prev.expectedChangeCount,
-           current.sessionUUID == prev.sessionUUID {
-            original = prev.originalSnapshot
-        } else {
-            active = nil
-            guard current.byteCount <= Self.maxBackupBytes else {
-                return (current.changeCount, false)
-            }
-            original = current
-        }
-        let nextChangeCount = backend.writeTransientPasteboard(text: text, sessionUUID: sessionUUID)
-        active = ActiveTransaction(
-            sessionUUID: sessionUUID,
-            expectedChangeCount: nextChangeCount,
-            originalSnapshot: original
-        )
-        return (nextChangeCount, true)
-    }
-
-    public func stillOwns(expectedChangeCount: Int, sessionUUID: String, backend: any TextInsertionBackend) -> Bool {
-        let current = backend.readPasteboard()
-        return current.changeCount == expectedChangeCount && current.sessionUUID == sessionUUID
-    }
-
-    public func retireIfLost(expectedChangeCount: Int, sessionUUID: String) {
-        if active?.expectedChangeCount == expectedChangeCount && active?.sessionUUID == sessionUUID {
-            active = nil
-        }
-    }
-
-    public func restoreIfStillOwned(
-        expectedChangeCount: Int,
-        sessionUUID: String,
-        backend: any TextInsertionBackend
-    ) {
-        guard let tx = active,
-              tx.expectedChangeCount == expectedChangeCount,
-              tx.sessionUUID == sessionUUID else {
-            return
-        }
-        guard stillOwns(expectedChangeCount: expectedChangeCount, sessionUUID: sessionUUID, backend: backend) else {
-            active = nil
-            return
-        }
-        backend.restorePasteboard(tx.originalSnapshot)
-        active = nil
-    }
-}
-
 public struct TextInsertionEngine: Sendable {
-    private let pasteboardCoordinator: PasteboardTransactionCoordinator
-    private let makeUUID: @Sendable () -> String
+    let pasteboardCoordinator: PasteboardTransactionCoordinator
+    let makeUUID: @Sendable () -> String
 
     public init(
         pasteboardCoordinator: PasteboardTransactionCoordinator = PasteboardTransactionCoordinator(),
@@ -236,7 +43,10 @@ public struct TextInsertionEngine: Sendable {
         if exactMatch, case .observedText(_, _, true) = live.axObservation {
             return .authorizedDictationAXPreferred
         }
-        // In dictation mode, dynamic updates in the same focused input fall back to Cmd+V instead of dropping speech.
+        if Self.hasSelectionChanged(captured: captured.axObservation, live: live.axObservation) {
+            return .holdSelectionChanged
+        }
+        // In dictation mode, dynamic updates in opaque or unchanged-range inputs fall back to Cmd+V.
         return .authorizedDictationPasteChannelB
     }
 
@@ -261,8 +71,7 @@ public struct TextInsertionEngine: Sendable {
         case .authorizedCommandAXOnly:
             return executeCommandAX(text: text, captured: captured, backend: backend)
         case .authorizedDictationAXPreferred:
-            let outcome = executeDictationAX(text: text, captured: captured, backend: backend)
-            if let outcome { return outcome }
+            if let outcome = executeDictationAX(text: text, captured: captured, backend: backend) { return outcome }
             return executeChannelB(
                 text: text,
                 context: ChannelBContext(captured: captured, mode: mode, backend: backend),
@@ -276,16 +85,62 @@ public struct TextInsertionEngine: Sendable {
                 settleDelay: settleDelay,
                 scheduleRestore: scheduleRestore
             )
+        case .holdSelectionChanged:
+            backend.holdFallbackText(text, reason: "selectionChanged")
+            return .heldOnClipboardUnverified
         }
     }
 
-    private struct ChannelBContext {
+    public func insertAsync(
+        text: String,
+        captured: TargetIdentitySnapshot,
+        mode: InsertionMode,
+        backend: any TextInsertionBackend,
+        settleDelay: () async -> Void = {},
+        scheduleRestore: (@escaping @Sendable () -> Void) -> Void = { $0() }
+    ) async -> InsertionOutcome {
+        let auth = authorizeWrite(
+            captured: captured,
+            live: backend.liveSnapshot(),
+            currentGeneration: backend.currentGeneration(),
+            mode: mode
+        )
+        switch auth {
+        case .denied(let reason):
+            backend.holdFallbackText(text, reason: "\(reason)")
+            return .deniedNoWrite(reason)
+        case .authorizedCommandAXOnly:
+            return executeCommandAX(text: text, captured: captured, backend: backend)
+        case .authorizedDictationAXPreferred:
+            if let outcome = executeDictationAX(text: text, captured: captured, backend: backend) { return outcome }
+            return await executeChannelBAsync(
+                text: text,
+                context: ChannelBContext(captured: captured, mode: mode, backend: backend),
+                settleDelay: settleDelay,
+                scheduleRestore: scheduleRestore
+            )
+        case .authorizedDictationPasteChannelB:
+            return await executeChannelBAsync(
+                text: text,
+                context: ChannelBContext(captured: captured, mode: mode, backend: backend),
+                settleDelay: settleDelay,
+                scheduleRestore: scheduleRestore
+            )
+        case .holdSelectionChanged:
+            backend.holdFallbackText(text, reason: "selectionChanged")
+            return .heldOnClipboardUnverified
+        }
+    }
+
+    struct ChannelBContext {
         let captured: TargetIdentitySnapshot
         let mode: InsertionMode
         let backend: any TextInsertionBackend
     }
+}
 
-    private func executeCommandAX(
+private extension TextInsertionEngine {
+    func executeCommandAX(
         text: String,
         captured: TargetIdentitySnapshot,
         backend: any TextInsertionBackend
@@ -303,7 +158,7 @@ public struct TextInsertionEngine: Sendable {
         }
     }
 
-    private func executeDictationAX(
+    func executeDictationAX(
         text: String,
         captured: TargetIdentitySnapshot,
         backend: any TextInsertionBackend
@@ -327,7 +182,58 @@ public struct TextInsertionEngine: Sendable {
         }
     }
 
-    private func executeChannelB(
+    func executeChannelBAsync(
+        text: String,
+        context: ChannelBContext,
+        settleDelay: () async -> Void,
+        scheduleRestore: (@escaping @Sendable () -> Void) -> Void
+    ) async -> InsertionOutcome {
+        let backend = context.backend
+        guard backend.liveSnapshot().postEventAccess else {
+            backend.holdFallbackText(text, reason: "permissionMissing")
+            return .deniedNoWrite(.permissionMissing)
+        }
+        guard await backend.waitForModifiersClearAsync(timeoutMs: 400) else {
+            backend.holdFallbackText(text, reason: "modifiersHeld")
+            return .abortedModifiersHeld
+        }
+        let sessionUUID = makeUUID()
+        let tx = pasteboardCoordinator.begin(text: text, sessionUUID: sessionUUID, backend: backend)
+        guard tx.accepted else {
+            backend.holdFallbackText(text, reason: "oversizedClipboard")
+            return .heldHistoryOversizedClipboard
+        }
+        await settleDelay()
+        backend.beforePasteKeyDown()
+        if let aborted = verifyBeforePaste(text: text, context: context, tx: tx, sessionUUID: sessionUUID) {
+            return aborted
+        }
+        let posted = await performGuardedCommandVAsync(
+            backend: backend,
+            capturedGeneration: context.captured.capturedGeneration
+        )
+        let coordinator = pasteboardCoordinator
+        scheduleRestore {
+            coordinator.restoreIfStillOwned(
+                expectedChangeCount: tx.changeCount,
+                sessionUUID: sessionUUID,
+                backend: backend
+            )
+        }
+        return posted ? .pastedHID : .deniedNoWrite(.cancelled)
+    }
+
+    func performGuardedCommandVAsync(
+        backend: any TextInsertionBackend,
+        capturedGeneration: UInt64
+    ) async -> Bool {
+        guard await backend.postCommandDownAsync() else { return false }
+        defer { backend.postCommandUp() }
+        guard backend.currentGeneration() == capturedGeneration else { return false }
+        return await backend.postVKeyPressAsync()
+    }
+
+    func executeChannelB(
         text: String,
         context: ChannelBContext,
         settleDelay: () -> Void,
@@ -365,7 +271,7 @@ public struct TextInsertionEngine: Sendable {
         return posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
 
-    private func verifyBeforePaste(
+    func verifyBeforePaste(
         text: String,
         context: ChannelBContext,
         tx: (changeCount: Int, accepted: Bool),
@@ -388,6 +294,15 @@ public struct TextInsertionEngine: Sendable {
             backend.holdFallbackText(text, reason: "\(reason)")
             return .deniedNoWrite(reason)
         }
+        if case .holdSelectionChanged = finalAuth {
+            pasteboardCoordinator.restoreIfStillOwned(
+                expectedChangeCount: tx.changeCount,
+                sessionUUID: sessionUUID,
+                backend: backend
+            )
+            backend.holdFallbackText(text, reason: "selectionChanged")
+            return .heldOnClipboardUnverified
+        }
         guard pasteboardCoordinator.stillOwns(
             expectedChangeCount: tx.changeCount,
             sessionUUID: sessionUUID,
@@ -399,17 +314,14 @@ public struct TextInsertionEngine: Sendable {
         return nil
     }
 
-    private func performGuardedCommandV(backend: any TextInsertionBackend, capturedGeneration: UInt64) -> Bool {
-        let didDown = backend.postCommandDown()
-        guard didDown else { return false }
+    func performGuardedCommandV(backend: any TextInsertionBackend, capturedGeneration: UInt64) -> Bool {
+        guard backend.postCommandDown() else { return false }
         defer { backend.postCommandUp() }
-        guard backend.currentGeneration() == capturedGeneration else {
-            return false
-        }
+        guard backend.currentGeneration() == capturedGeneration else { return false }
         return backend.postVKeyPress()
     }
 
-    private func checkPreconditions(
+    func checkPreconditions(
         captured: TargetIdentitySnapshot,
         live: TargetIdentitySnapshot,
         currentGeneration: UInt64,
@@ -421,14 +333,10 @@ public struct TextInsertionEngine: Sendable {
         if !live.accessibilityTrusted || (requirePostEvent && !live.postEventAccess) { return .permissionMissing }
         guard live.pid > 0, captured.pid > 0 else { return .unknownTarget }
         if live.pid != captured.pid { return .targetFocusChanged }
-        return checkElementIdentity(
-            captured: captured,
-            live: live,
-            allowOpaque: allowOpaqueIdentityFallback
-        )
+        return checkElementIdentity(captured: captured, live: live, allowOpaque: allowOpaqueIdentityFallback)
     }
 
-    private func checkElementIdentity(
+    func checkElementIdentity(
         captured: TargetIdentitySnapshot,
         live: TargetIdentitySnapshot,
         allowOpaque: Bool
@@ -443,7 +351,24 @@ public struct TextInsertionEngine: Sendable {
         return nil
     }
 
-    private static func snapshotsMatch(captured: AXObservationState, live: AXObservationState) -> Bool {
+    static func hasSelectionChanged(captured: AXObservationState, live: AXObservationState) -> Bool {
+        guard let capRange = comparableRange(of: captured),
+              let liveRange = comparableRange(of: live) else {
+            return false
+        }
+        return capRange != liveRange
+    }
+
+    static func comparableRange(of observation: AXObservationState) -> CheckedRange? {
+        switch observation {
+        case .observedText(_, let range, _), .observedRangeOnly(let range):
+            return range
+        case .opaqueUnsupported, .unreadableOrInconsistent:
+            return nil
+        }
+    }
+
+    static func snapshotsMatch(captured: AXObservationState, live: AXObservationState) -> Bool {
         switch (captured, live) {
         case (.observedText(let capUnits, let capRange, _), .observedText(let liveUnits, let liveRange, _)):
             return capUnits == liveUnits && capRange == liveRange

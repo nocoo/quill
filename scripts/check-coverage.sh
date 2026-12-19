@@ -54,10 +54,14 @@ if [ $((R_COV * 100)) -lt $((R_TOT * MIN_REGIONS)) ]; then
 fi
 
 if [ "$failed" -ne 0 ]; then
-    jq -r --arg re "$EXCLUDE_REGEX" '
+    jq -r \
+        --arg re "$EXCLUDE_REGEX" \
+        --argjson minL "$MIN_LINES" \
+        --argjson minF "$MIN_FUNCS" \
+        --argjson minR "$MIN_REGIONS" '
         .data[0].files[]
         | select(.filename | test($re) | not)
-        | select(.summary.lines.percent < 90 or .summary.functions.percent < 90 or .summary.regions.percent < 85)
+        | select(.summary.lines.percent < $minL or .summary.functions.percent < $minF or .summary.regions.percent < $minR)
         | "  L:\(.summary.lines.percent | floor)% F:\(.summary.functions.percent | floor)% R:\(.summary.regions.percent | floor)%  \(.filename)"
     ' "$CODECOV_JSON" >&2
     exit 1

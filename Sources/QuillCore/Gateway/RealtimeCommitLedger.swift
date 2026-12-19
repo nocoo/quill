@@ -26,6 +26,7 @@ public enum RealtimeItemPhase: Sendable, Equatable {
 public struct RealtimeItemState: Sendable, Equatable {
     public let itemID: String
     public var deltas: [String] = []
+    public var confirmedText: String = ""
     public var intermediate: String = ""
     public var phase: RealtimeItemPhase = .pending
 
@@ -121,13 +122,23 @@ public struct RealtimeCommitLedger: Sendable {
         }
     }
 
+    public mutating func markCommitSendFailed(ticketID: UInt64, code: String) {
+        guard let idx = pendingCommitQueue.firstIndex(where: { $0.id == ticketID }) else { return }
+        let ticket = pendingCommitQueue.remove(at: idx)
+        settledClientEventIDs.insert(ticket.clientEventID)
+        failedCommitTickets.append((ticketID: ticket.id, code: code))
+    }
+
     public mutating func recordDelta(itemID: String, text: String) {
         ensureItem(itemID)
         guard var state = items[itemID], state.phase == .pending else { return }
         if !text.isEmpty {
             state.deltas.append(text)
-            let confirmed = state.deltas.joined()
-            state.intermediate = Self.trimOverlappingPrefix(confirmed: confirmed, hypothesis: state.intermediate)
+            state.confirmedText.append(text)
+            state.intermediate = Self.trimOverlappingPrefix(
+                confirmed: state.confirmedText,
+                hypothesis: state.intermediate
+            )
         }
         items[itemID] = state
     }
@@ -141,22 +152,23 @@ public struct RealtimeCommitLedger: Sendable {
 
     public mutating func recordCompleted(itemID: String, transcript: String) {
         ensureItem(itemID)
-        guard var state = items[itemID] else { return }
+        guard var state = items[itemID], state.phase == .pending else { return }
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             state.phase = .completedText(trimmed)
         } else {
-            let fromDeltas = state.deltas.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            let fromDeltas = state.confirmedText.trimmingCharacters(in: .whitespacesAndNewlines)
             state.phase = fromDeltas.isEmpty ? .completedEmpty : .completedText(fromDeltas)
         }
         state.deltas.removeAll()
+        state.confirmedText = ""
         state.intermediate = ""
         items[itemID] = state
     }
 
     public mutating func recordItemFailed(itemID: String, code: String) {
         ensureItem(itemID)
-        guard var state = items[itemID] else { return }
+        guard var state = items[itemID], state.phase == .pending else { return }
         state.phase = .failed(code)
         state.intermediate = ""
         items[itemID] = state
@@ -177,21 +189,20 @@ public struct RealtimeCommitLedger: Sendable {
     }
 
     public func livePreview() -> RealtimeTranscriptPreview {
-        var confirmedParts: [String] = []
+        var confirmed = ""
         var activeHypothesis = ""
         for id in itemOrder {
             guard let state = items[id] else { continue }
             switch state.phase {
             case .completedText(let text):
-                confirmedParts.append(text)
+                confirmed.append(text)
             case .pending:
-                let joinedDeltas = state.deltas.joined()
-                if !joinedDeltas.isEmpty {
-                    confirmedParts.append(joinedDeltas)
+                if !state.confirmedText.isEmpty {
+                    confirmed.append(state.confirmedText)
                 }
                 if !state.intermediate.isEmpty {
                     activeHypothesis = Self.dedupeHypothesis(
-                        confirmed: confirmedParts.joined(),
+                        confirmed: confirmed,
                         hypothesis: state.intermediate
                     )
                 }
@@ -199,7 +210,7 @@ public struct RealtimeCommitLedger: Sendable {
                 break
             }
         }
-        return RealtimeTranscriptPreview(confirmed: confirmedParts.joined(), hypothesis: activeHypothesis)
+        return RealtimeTranscriptPreview(confirmed: confirmed, hypothesis: activeHypothesis)
     }
 
     public func settleIfReady() -> RealtimeTranscriptResult? {
@@ -235,7 +246,7 @@ public struct RealtimeCommitLedger: Sendable {
             case .completedText(let text):
                 parts.append(text)
             case .pending where includePendingDeltas:
-                let confirmed = state.deltas.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                let confirmed = state.confirmedText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !confirmed.isEmpty {
                     parts.append(confirmed)
                 }
@@ -268,8 +279,11 @@ public struct RealtimeCommitLedger: Sendable {
 
     private static func trimOverlappingPrefix(confirmed: String, hypothesis: String) -> String {
         guard !confirmed.isEmpty, !hypothesis.isEmpty else { return hypothesis }
-        let confChars = Array(confirmed)
-        let hypoChars = Array(hypothesis)
+        let maxWindow = 256
+        let confTail = confirmed.count > maxWindow ? String(confirmed.suffix(maxWindow)) : confirmed
+        let confChars = Array(confTail)
+        let hypoHead = hypothesis.count > maxWindow ? String(hypothesis.prefix(maxWindow)) : hypothesis
+        let hypoChars = Array(hypoHead)
         let maxLen = min(confChars.count, hypoChars.count)
 
         for len in stride(from: maxLen, through: 1, by: -1) {
@@ -282,7 +296,8 @@ public struct RealtimeCommitLedger: Sendable {
             if isASCIIWordBoundaryConflict(confChars: confChars, hypoChars: hypoChars, overlapLen: len) {
                 continue
             }
-            return String(hypoChars[len..<hypoChars.count])
+            let dropIdx = hypothesis.index(hypothesis.startIndex, offsetBy: len)
+            return String(hypothesis[dropIdx...])
         }
         return hypothesis
     }

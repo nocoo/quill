@@ -55,7 +55,8 @@ public struct ShortcutSessionController: Sendable {
 
     public mutating func handle(
         _ event: ShortcutEvent,
-        activationMode: ActivationMode = .hold
+        activationMode: ActivationMode = .hold,
+        hasCommitablePreview: Bool = true
     ) -> ShortcutAction {
         if case .escapeDown(let isAutoRepeat) = event {
             return handleEscape(isAutoRepeat: isAutoRepeat)
@@ -72,17 +73,21 @@ public struct ShortcutSessionController: Sendable {
         case .latchedListening:
             return handleLatched(event)
         case .refining(let isCommand):
-            return handleRefining(event, isCommand: isCommand)
+            return handleRefining(event, isCommand: isCommand, hasCommitablePreview: hasCommitablePreview)
         }
     }
 
-    private mutating func handleRefining(_ event: ShortcutEvent, isCommand: Bool) -> ShortcutAction {
+    private mutating func handleRefining(
+        _ event: ShortcutEvent,
+        isCommand: Bool,
+        hasCommitablePreview: Bool
+    ) -> ShortcutAction {
         if case .sessionFinished = event {
             state = .idle
             networkStartedForCurrentHold = false
             return .none
         }
-        guard !isCommand else { return .none }
+        guard !isCommand, hasCommitablePreview else { return .none }
         switch event {
         case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStopTap:
             state = .idle

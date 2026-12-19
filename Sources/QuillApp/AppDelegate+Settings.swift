@@ -8,13 +8,17 @@ extension AppDelegate {
         // Detach rather than cancel so group/fast + gemini-decision-2 still finish transparently in the background.
         activeFinishTask = nil
         finishGeneration &+= 1
+        let myGen = finishGeneration
         stopTimers()
         audioMuteAdapter.restoreIfNeeded()
         hotkeyAdapter.setEscapeActive(false)
-        let outcome = coordinator.commitStreamingPreviewNow()
-        refreshTelemetryUI()
-        presentFinishOutcome(outcome)
-        prewarmRealtimeIfNeeded()
+        Task { @MainActor in
+            let outcome = await self.coordinator.commitStreamingPreviewNow()
+            guard myGen == self.finishGeneration else { return }
+            self.refreshTelemetryUI()
+            self.presentFinishOutcome(outcome)
+            self.prewarmRealtimeIfNeeded()
+        }
     }
 
     func presentFinishOutcome(_ outcome: InsertionOutcome) {
@@ -82,35 +86,75 @@ extension AppDelegate {
     }
 
     private func startAudioCapture() {
-        isAudioRunning = true
         audioSessionStartUptime = ProcessInfo.processInfo.systemUptime
-        hasDetectedSpeechInSession = false
         coordinator.islandVM.noAudioWarning = false
         let cfg = snapshotCache.config()
         let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid
+        let callbacks = makeAudioCallbacks()
+        isAudioRunning = true
         audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
-        audioAdapter.start(
-            recordWAV: needsWAV,
-            onSpectrum: { [weak self] frame in
-                Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
+        activeCaptureGeneration = audioAdapter.start(recordWAV: needsWAV, callbacks: callbacks)
+    }
+
+    private func makeAudioCallbacks() -> AudioCaptureCallbacks {
+        AudioCaptureCallbacks(
+            onStartResult: { [weak self] gen, result in
+                Task { @MainActor in self?.handleAudioStartResult(gen: gen, result: result) }
             },
-            onPCMChunk: { [weak self] chunk in
-                Task { @MainActor in self?.forwardPCMChunk(chunk) }
-            },
-            onCommitSegment: { [weak self] in
+            onSpectrum: { [weak self] gen, frame in
                 Task { @MainActor in
-                    guard let self, self.coordinator.isRealtimeSessionActive else { return }
+                    guard let self, gen == self.activeCaptureGeneration else { return }
+                    self.coordinator.updateSpectrum(frame)
+                }
+            },
+            onPCMChunk: { [weak self] gen, chunk in
+                Task { @MainActor in
+                    guard let self, gen == self.activeCaptureGeneration else { return }
+                    self.forwardPCMChunk(chunk)
+                }
+            },
+            onCommitSegment: { [weak self] gen in
+                Task { @MainActor in
+                    guard let self, gen == self.activeCaptureGeneration,
+                          self.coordinator.isRealtimeSessionActive else { return }
                     self.coordinator.commitRealtimeSegment()
                 }
             },
-            onSpeechDetected: { [weak self] in
+            onNoAudioWarning: { [weak self] gen, warning in
                 Task { @MainActor in
-                    guard let self else { return }
-                    self.hasDetectedSpeechInSession = true
-                    self.coordinator.islandVM.noAudioWarning = false
+                    guard let self, gen == self.activeCaptureGeneration else { return }
+                    self.coordinator.islandVM.noAudioWarning = warning
+                }
+            },
+            onMaxDurationReached: { [weak self] gen in
+                Task { @MainActor in
+                    guard let self, gen == self.activeCaptureGeneration, self.isAudioRunning else { return }
+                    self.handleShortcut(.uiStopTap)
                 }
             }
         )
+    }
+
+    private func handleAudioStartResult(gen: UInt64, result: Result<Void, Error>) {
+        guard gen == activeCaptureGeneration else { return }
+        if case .failure(let error) = result {
+            activeCaptureGeneration = 0
+            stopTimers()
+            pendingPCMFrames.removeAll(keepingCapacity: true)
+            hotkeyAdapter.setEscapeActive(false)
+            audioAdapter.abort()
+            audioMuteAdapter.restoreIfNeeded()
+            isAudioRunning = false
+            coordinator.cancelActiveSession()
+            _ = coordinator.islandVM.showFeedback(
+                message: error.localizedDescription,
+                tone: .error,
+                geometry: NSScreenGeometryAdapter.resolveCurrentGeometry(mode: snapshotCache.config().islandDisplayMode)
+            )
+            refreshMenuBarIcon()
+            islandController.presentIfNeeded()
+            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+        }
     }
 
     private func forwardPCMChunk(_ chunk: Data) {
@@ -138,10 +182,6 @@ extension AppDelegate {
         let wholeSeconds = Int(elapsed)
         if wholeSeconds != coordinator.islandVM.elapsedSeconds {
             coordinator.islandVM.elapsedSeconds = wholeSeconds
-        }
-        if !hasDetectedSpeechInSession
-            && elapsed >= NoAudioSpeechMonitor.warningDelaySeconds {
-            coordinator.islandVM.noAudioWarning = true
         }
     }
 

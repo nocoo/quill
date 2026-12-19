@@ -6,19 +6,22 @@ public struct DualEngineOutcome: Sendable, Equatable {
     public let llmMs: Int?
     public let strategyLabel: String
     public let candidateTerms: [String]
+    public let didAttemptLLM: Bool
 
     public init(
         result: RealtimeTranscriptResult,
         batchMs: Int?,
         llmMs: Int?,
         strategyLabel: String,
-        candidateTerms: [String] = []
+        candidateTerms: [String] = [],
+        didAttemptLLM: Bool = false
     ) {
         self.result = result
         self.batchMs = batchMs
         self.llmMs = llmMs
         self.strategyLabel = strategyLabel
         self.candidateTerms = candidateTerms
+        self.didAttemptLLM = didAttemptLLM
     }
 }
 
@@ -65,12 +68,14 @@ public enum DualEnginePostProcessor {
         let cleaned = await maybeCleanup(req, postProcessor: postProcessor)
         let label = cleaned.outcome == .cleaned ? "Batch+LLM" : "Batch"
         let llmMs = cleaned.outcome == .skipped ? nil : cleaned.latencyMs
+        let attempted = cleaned.outcome != .skipped
         return DualEngineOutcome(
             result: .usable(text: cleaned.text, completeness: completeness),
             batchMs: batchMs,
             llmMs: llmMs,
             strategyLabel: label,
-            candidateTerms: cleaned.candidateTerms
+            candidateTerms: cleaned.candidateTerms,
+            didAttemptLLM: attempted
         )
     }
 
@@ -116,12 +121,14 @@ public enum DualEnginePostProcessor {
         let llmMs = cleaned.outcome == .skipped ? nil : cleaned.latencyMs
         let text = cleaned.text.isEmpty ? single : cleaned.text
         let label = cleaned.outcome == .cleaned ? "Hybrid单路+LLM" : "Hybrid单路"
+        let attempted = cleaned.outcome != .skipped
         return DualEngineOutcome(
             result: .usable(text: text, completeness: completeness),
             batchMs: batchMs,
             llmMs: llmMs,
             strategyLabel: label,
-            candidateTerms: cleaned.candidateTerms
+            candidateTerms: cleaned.candidateTerms,
+            didAttemptLLM: attempted
         )
     }
 
@@ -129,7 +136,7 @@ public enum DualEnginePostProcessor {
         _ req: MergeRequest,
         postProcessor: (any TranscriptPostProcessor)?
     ) async -> DualEngineOutcome {
-        guard let postProcessor else {
+        guard let postProcessor, req.config.llmEnabled else {
             return DualEngineOutcome(
                 result: .usable(text: req.batch, completeness: req.completeness),
                 batchMs: req.batchMs,
@@ -137,30 +144,60 @@ public enum DualEnginePostProcessor {
                 strategyLabel: "Hybrid(Batch)"
             )
         }
+        let hasExplicitLangCue = MagpieCleanupClient.detectExplicitLanguageDirective(req.batch) != nil
+            || MagpieCleanupClient.detectExplicitLanguageDirective(req.rt) != nil
         let useLLMMerge = req.config.hybridMergeStrategy == .llmMerge
             || (req.config.hybridMergeStrategy == .decisionSelect
-                && req.config.llmEnabled && req.config.outputLanguage != .auto)
+                && (req.config.outputLanguage != .auto || hasExplicitLangCue))
         if useLLMMerge {
-            let res = await postProcessor.cleanup(
-                rtText: req.rt,
-                batchText: req.batch,
-                config: req.config,
-                vocabulary: req.vocabulary,
-                mappings: req.mappings
-            )
-            let label = res.outcome == .cleaned ? "Hybrid+LLM融合" : "Hybrid(回退)"
-            return wrap(req, text: res.text, llmMs: res.latencyMs, label: label, terms: res.candidateTerms)
+            return await executeLLMMerge(req, postProcessor: postProcessor)
         }
         if req.config.hybridMergeStrategy == .decisionSelect {
-            let res = await postProcessor.selectWithDecision(
-                rtText: req.rt,
-                batchText: req.batch,
-                config: req.config,
-                vocabulary: req.vocabulary
-            )
-            let label = res.outcome == .decisionSelected ? "Hybrid+Decision" : "Hybrid(回退)"
-            return wrap(req, text: res.text, llmMs: res.latencyMs, label: label)
+            return await executeDecisionMerge(req, postProcessor: postProcessor)
         }
+        return await executeBatchPreferredMerge(req, postProcessor: postProcessor)
+    }
+
+    private static func executeLLMMerge(
+        _ req: MergeRequest,
+        postProcessor: any TranscriptPostProcessor
+    ) async -> DualEngineOutcome {
+        let res = await postProcessor.cleanup(
+            rtText: req.rt,
+            batchText: req.batch,
+            config: req.config,
+            vocabulary: req.vocabulary,
+            mappings: req.mappings
+        )
+        let label = res.outcome == .cleaned ? "Hybrid+LLM融合" : "Hybrid(回退)"
+        return wrap(
+            req,
+            text: res.text,
+            llmMs: res.latencyMs,
+            label: label,
+            terms: res.candidateTerms,
+            didAttemptLLM: res.outcome != .skipped
+        )
+    }
+
+    private static func executeDecisionMerge(
+        _ req: MergeRequest,
+        postProcessor: any TranscriptPostProcessor
+    ) async -> DualEngineOutcome {
+        let res = await postProcessor.selectWithDecision(
+            rtText: req.rt,
+            batchText: req.batch,
+            config: req.config,
+            vocabulary: req.vocabulary
+        )
+        let label = res.outcome == .decisionSelected ? "Hybrid+Decision" : "Hybrid(回退)"
+        return wrap(req, text: res.text, llmMs: res.latencyMs, label: label)
+    }
+
+    private static func executeBatchPreferredMerge(
+        _ req: MergeRequest,
+        postProcessor: any TranscriptPostProcessor
+    ) async -> DualEngineOutcome {
         let cleanupReq = CleanupRequest(
             rtText: nil,
             batchText: req.batch,
@@ -171,7 +208,14 @@ public enum DualEnginePostProcessor {
         let res = await maybeCleanup(cleanupReq, postProcessor: postProcessor)
         let llmMs = res.outcome == .skipped ? nil : res.latencyMs
         let label = res.outcome == .cleaned ? "Hybrid(Batch+LLM)" : "Hybrid(Batch)"
-        return wrap(req, text: res.text, llmMs: llmMs, label: label, terms: res.candidateTerms)
+        return wrap(
+            req,
+            text: res.text,
+            llmMs: llmMs,
+            label: label,
+            terms: res.candidateTerms,
+            didAttemptLLM: res.outcome != .skipped
+        )
     }
 
     private static func wrap(
@@ -179,14 +223,16 @@ public enum DualEnginePostProcessor {
         text: String,
         llmMs: Int?,
         label: String,
-        terms: [String] = []
+        terms: [String] = [],
+        didAttemptLLM: Bool = false
     ) -> DualEngineOutcome {
         DualEngineOutcome(
             result: .usable(text: text, completeness: req.completeness),
             batchMs: req.batchMs,
             llmMs: llmMs,
             strategyLabel: label,
-            candidateTerms: terms
+            candidateTerms: terms,
+            didAttemptLLM: didAttemptLLM
         )
     }
 

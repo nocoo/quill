@@ -118,10 +118,15 @@ public final class AudioRingBuffer: @unchecked Sendable {
     public func writeFrame(
         samples: UnsafeBufferPointer<Float>,
         sampleRate: Double,
-        channelCount: UInt16
+        channelCount: UInt16,
+        sessionEpoch expectedSessionEpoch: UInt64? = nil
     ) -> Bool {
         let count = samples.count
         guard count > 0, count <= maxSamplesPerFrame, sampleRate > 0, channelCount > 0 else {
+            return false
+        }
+        let sessionEpoch = expectedSessionEpoch ?? QuillAtomicLoadAcquireU64(sessionEpochPtr)
+        if expectedSessionEpoch != nil, sessionEpoch != QuillAtomicLoadAcquireU64(sessionEpochPtr) {
             return false
         }
         let writeSeq = QuillAtomicLoadAcquireU64(writeSeqPtr)
@@ -136,7 +141,6 @@ public final class AudioRingBuffer: @unchecked Sendable {
         if let src = samples.baseAddress {
             base.update(from: src, count: count)
         }
-        let sessionEpoch = QuillAtomicLoadAcquireU64(sessionEpochPtr)
         let engineEpoch = QuillAtomicLoadAcquireU64(engineEpochPtr)
         headers[slot] = AudioFrameHeader(
             seq: writeSeq,
@@ -151,9 +155,19 @@ public final class AudioRingBuffer: @unchecked Sendable {
     }
 
     @discardableResult
-    public func writeFrame(samples: [Float], sampleRate: Double, channelCount: UInt16) -> Bool {
+    public func writeFrame(
+        samples: [Float],
+        sampleRate: Double,
+        channelCount: UInt16,
+        sessionEpoch: UInt64? = nil
+    ) -> Bool {
         samples.withUnsafeBufferPointer { buffer in
-            writeFrame(samples: buffer, sampleRate: sampleRate, channelCount: channelCount)
+            writeFrame(
+                samples: buffer,
+                sampleRate: sampleRate,
+                channelCount: channelCount,
+                sessionEpoch: sessionEpoch
+            )
         }
     }
 

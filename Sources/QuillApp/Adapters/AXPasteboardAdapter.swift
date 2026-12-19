@@ -22,7 +22,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     var heldText: String? { lastHeldText }
 
     func recordOutcomeDiagnostic(_ outcome: InsertionOutcome) {
-        let snap = liveSnapshot()
+        let snap = liveSnapshot(includeText: false)
         let winFlag = snap.windowToken != nil ? "y" : "n"
         let elemFlag = snap.elementToken != nil ? "y" : "n"
         lastDiagnostic = "\(outcome) pid=\(snap.pid) role=\(lastObservedRole)"
@@ -35,6 +35,10 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     }
 
     func liveSnapshot() -> TargetIdentitySnapshot {
+        liveSnapshot(includeText: true)
+    }
+
+    private func liveSnapshot(includeText: Bool) -> TargetIdentitySnapshot {
         let gen = generationProvider()
         let trusted = AXIsProcessTrusted()
         let postEvent = CGPreflightPostEventAccess()
@@ -57,6 +61,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         if Self.stringAttribute(element, kAXSubroleAttribute as CFString) == "AXSecureTextField" {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: true, trusted: trusted, postEvent: postEvent)
         }
+        let obs = includeText ? Self.readObservation(element: element) : .opaqueUnsupported
         return TargetIdentitySnapshot(
             capturedGeneration: gen,
             pid: pid,
@@ -65,7 +70,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
             securityBlocked: false,
             accessibilityTrusted: trusted,
             postEventAccess: postEvent,
-            axObservation: Self.readObservation(element: element)
+            axObservation: obs
         )
     }
 
@@ -131,23 +136,61 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         let mask: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
         while Date() < deadline {
-            let flags = CGEventSource.flagsState(.hidSystemState)
-            if flags.isDisjoint(with: mask) {
-                return true
-            }
+            if CGEventSource.flagsState(.hidSystemState).isDisjoint(with: mask) { return true }
             usleep(10_000)
         }
         return CGEventSource.flagsState(.hidSystemState).isDisjoint(with: mask)
     }
 
+    func waitForModifiersClearAsync(timeoutMs: Int) async -> Bool {
+        let mask: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
+        while Date() < deadline {
+            if CGEventSource.flagsState(.hidSystemState).isDisjoint(with: mask) { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return CGEventSource.flagsState(.hidSystemState).isDisjoint(with: mask)
+    }
+
+    func readPasteboardOwnership() -> PasteboardOwnership {
+        let pb = NSPasteboard.general
+        return PasteboardOwnership(changeCount: pb.changeCount, sessionUUID: pb.string(forType: Self.sessionType))
+    }
+
     func readPasteboard() -> PasteboardSnapshot {
         let pb = NSPasteboard.general
-        let text = pb.string(forType: .string)
+        let changeCount = pb.changeCount
         let session = pb.string(forType: Self.sessionType)
-        let bytes = pb.pasteboardItems?.reduce(0) { total, item in
-            total + item.types.reduce(0) { $0 + (item.data(forType: $1)?.count ?? 0) }
-        } ?? 0
-        return PasteboardSnapshot(byteCount: bytes, text: text, changeCount: pb.changeCount, sessionUUID: session)
+        let text = pb.string(forType: .string)
+        let maxBytes = PasteboardTransactionCoordinator.maxBackupBytes
+        var totalBytes = 0
+        var savedItems: [[PasteboardEntry]] = []
+        var complete = true
+        for item in pb.pasteboardItems ?? [] {
+            var entries: [PasteboardEntry] = []
+            for type in item.types {
+                guard let data = item.data(forType: type) else {
+                    complete = false
+                    break
+                }
+                totalBytes += data.count
+                guard totalBytes <= maxBytes else {
+                    complete = false
+                    break
+                }
+                entries.append(PasteboardEntry(typeIdentifier: type.rawValue, data: data))
+            }
+            if !complete { break }
+            savedItems.append(entries)
+        }
+        return PasteboardSnapshot(
+            byteCount: totalBytes,
+            text: text,
+            changeCount: changeCount,
+            sessionUUID: session,
+            items: complete ? savedItems : [],
+            isComplete: complete
+        )
     }
 
     func writeTransientPasteboard(text: String, sessionUUID: String) -> Int {
@@ -158,14 +201,23 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         item.setString("", forType: Self.transientType)
         item.setString("", forType: Self.autoGeneratedType)
         item.setString(sessionUUID, forType: Self.sessionType)
-        pb.writeObjects([item])
+        guard pb.writeObjects([item]) else { return -1 }
         return pb.changeCount
     }
 
     func restorePasteboard(_ snapshot: PasteboardSnapshot) {
         let pb = NSPasteboard.general
         pb.clearContents()
-        if let text = snapshot.text {
+        if !snapshot.items.isEmpty {
+            let objects: [NSPasteboardItem] = snapshot.items.map { entries in
+                let item = NSPasteboardItem()
+                for entry in entries {
+                    item.setData(entry.data, forType: NSPasteboard.PasteboardType(entry.typeIdentifier))
+                }
+                return item
+            }
+            _ = pb.writeObjects(objects)
+        } else if let text = snapshot.text {
             pb.setString(text, forType: .string)
         }
     }
@@ -179,12 +231,28 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         return ok
     }
 
+    func postCommandDownAsync() async -> Bool {
+        let flags: CGEventFlags = [.maskCommand, CGEventFlags(rawValue: 0x0000_0008)]
+        let ok = postKey(keyCode: CGKeyCode(kVK_Command), keyDown: true, flags: flags)
+        try? await Task.sleep(nanoseconds: 8_000_000)
+        return ok
+    }
+
     func postVKeyPress() -> Bool {
         let flags: CGEventFlags = [.maskCommand, CGEventFlags(rawValue: 0x0000_0008)]
         let down = postKey(keyCode: CGKeyCode(kVK_ANSI_V), keyDown: true, flags: flags)
         usleep(12_000)
         let up = postKey(keyCode: CGKeyCode(kVK_ANSI_V), keyDown: false, flags: flags)
         usleep(8_000)
+        return down && up
+    }
+
+    func postVKeyPressAsync() async -> Bool {
+        let flags: CGEventFlags = [.maskCommand, CGEventFlags(rawValue: 0x0000_0008)]
+        let down = postKey(keyCode: CGKeyCode(kVK_ANSI_V), keyDown: true, flags: flags)
+        try? await Task.sleep(nanoseconds: 12_000_000)
+        let up = postKey(keyCode: CGKeyCode(kVK_ANSI_V), keyDown: false, flags: flags)
+        try? await Task.sleep(nanoseconds: 8_000_000)
         return down && up
     }
 
@@ -240,10 +308,6 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     }
 
     private static func readObservation(element: AXUIElement) -> AXObservationState {
-        let role = stringAttribute(element, kAXRoleAttribute as CFString) ?? ""
-        var settable = DarwinBoolean(false)
-        let isSettable = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success
-            && settable.boolValue
         let value = stringAttribute(element, kAXValueAttribute as CFString)
         var rangeRef: CFTypeRef?
         let rangeErr = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef)
@@ -265,8 +329,6 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
             }
             // Dictation always prefers Channel B Cmd+V on macOS so Electron/Chromium AXTextArea inputs
             // (which ignore AXSetValue or skip React state updates) receive text reliably with Undo support.
-            _ = isSettable
-            _ = role
             return .observedText(fullUnits: units, checkedRange: checked, supportsDirectAXWrite: false)
         }
         if hasRange {

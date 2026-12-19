@@ -96,7 +96,7 @@ TMP_B1="$(mktemp -d /tmp/quill-install-XXXXXX)"
 STAGING_DIR=""
 cleanup() {
   rm -rf "$TMP_B1"
-  if [[ -n "$STAGING_DIR" ]]; then
+  if [[ -n "$STAGING_DIR" && ! -f "$STAGING_DIR/.swapped" ]]; then
     rm -rf "$STAGING_DIR"
   fi
 }
@@ -113,13 +113,15 @@ STAGED_APP="$STAGING_DIR/${APP_NAME}.app"
 ditto "$ROOT_DIR/build/release/${APP_NAME}.app" "$STAGED_APP"
 codesign --verify --deep --strict "$STAGED_APP"
 
-swift - "$STAGED_APP" "$INSTALL_APP" "$BIN_NAME" <<'SWIFT'
+swift - "$STAGED_APP" "$INSTALL_APP" "$BIN_NAME" "$STAGING_DIR/.swapped" "$LAUNCH_APP" <<'SWIFT'
 import AppKit
 import Darwin
 
 let staged = CommandLine.arguments[1]
 let target = CommandLine.arguments[2]
 let binName = CommandLine.arguments[3]
+let swappedMarker = CommandLine.arguments[4]
+let shouldLaunch = CommandLine.arguments[5] == "true"
 let targetURL = URL(fileURLWithPath: target).resolvingSymlinksInPath()
 
 func runningTargets() -> [NSRunningApplication] {
@@ -155,11 +157,35 @@ guard renamex_np(staged, target, flags) == 0 else {
     perror("安装失败，未替换原应用")
     exit(1)
 }
+if exists {
+    FileManager.default.createFile(atPath: swappedMarker, contents: Data())
+}
+if shouldLaunch {
+    print("==> Launching \(target)...")
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    proc.arguments = [target]
+    var launchOK = false
+    do {
+        try proc.run()
+        proc.waitUntilExit()
+        launchOK = (proc.terminationStatus == 0)
+    } catch {
+        launchOK = false
+    }
+    if !launchOK {
+        if exists && renamex_np(staged, target, UInt32(RENAME_SWAP)) == 0 {
+            try? FileManager.default.removeItem(atPath: swappedMarker)
+            fputs("启动新版本失败，已回滚原应用。\n", stderr)
+        } else {
+            fputs("启动新版本失败，原应用已保留于：\(staged)\n", stderr)
+        }
+        exit(1)
+    }
+}
+if exists {
+    try? FileManager.default.removeItem(atPath: swappedMarker)
+}
 SWIFT
-
-if [[ "$LAUNCH_APP" == true ]]; then
-  echo "==> Launching $INSTALL_APP..."
-  open "$INSTALL_APP"
-fi
 
 echo "==> Installed: $INSTALL_APP"

@@ -43,7 +43,7 @@ public final class SpeechSpectrumAnalyzer: @unchecked Sendable {
     }
 
     public func analyze(samples: [Float], sampleRate: Double) -> AudioSpectrumFrame {
-        guard !samples.isEmpty, sampleRate > 0 else {
+        guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0 else {
             return AudioSpectrumFrame.silence
         }
         let durationMs = Double(samples.count) / sampleRate * 1_000.0
@@ -100,11 +100,19 @@ public final class SpeechSpectrumAnalyzer: @unchecked Sendable {
 
     private func computeTiltedBands(sampleRate: Float) -> [Float] {
         let binHz = sampleRate / Float(Self.fftSize)
+        guard binHz.isFinite, binHz > 0 else {
+            return [Float](repeating: 0, count: Self.bandCount)
+        }
+        let maxBin = magnitudes.count - 1
         var out = [Float](repeating: 0, count: Self.bandCount)
         let normFactor = Float(Self.fftSize) * 0.5
         for band in 0..<Self.bandCount {
             let lo = max(1, Int(floor(bandEdgesHz[band] / binHz)))
-            let hi = min(magnitudes.count - 1, max(lo, Int(ceil(bandEdgesHz[band + 1] / binHz))))
+            guard lo <= maxBin else {
+                out[band] = 0
+                continue
+            }
+            let hi = min(maxBin, max(lo, Int(ceil(bandEdgesHz[band + 1] / binHz))))
             var peak: Float = 0
             for bin in lo...hi {
                 let value = sqrt(magnitudes[bin]) / normFactor

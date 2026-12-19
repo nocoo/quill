@@ -10,7 +10,33 @@ struct AudioCaptureFinishSummary: Sendable, Equatable {
     let wavData: Data?
 }
 
-// Realtime audio tap writes exclusively into the pre-allocated lock-free SPSC ring.
+enum AudioCaptureStartError: Error, Sendable, LocalizedError {
+    case microphoneDenied
+    case invalidInputFormat
+    case engineStartFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .microphoneDenied:
+            return "未授予麦克风权限 · 请在偏好设置中开启"
+        case .invalidInputFormat:
+            return "未检测到可用麦克风输入格式"
+        case .engineStartFailed(let detail):
+            return "麦克风启动失败 · \(detail)"
+        }
+    }
+}
+
+struct AudioCaptureCallbacks: Sendable {
+    let onStartResult: @Sendable (UInt64, Result<Void, Error>) -> Void
+    let onSpectrum: @Sendable (UInt64, AudioSpectrumFrame) -> Void
+    let onPCMChunk: @Sendable (UInt64, Data) -> Void
+    let onCommitSegment: @Sendable (UInt64) -> Void
+    let onNoAudioWarning: @Sendable (UInt64, Bool) -> Void
+    let onMaxDurationReached: @Sendable (UInt64) -> Void
+}
+
+// Realtime audio tap writes exclusively into the pre-allocated lock-free SPSC ring using an immutable epoch.
 // AVAudioEngine is created lazily on listening start and destroyed immediately on stop
 // so Bluetooth headphones never remain stuck in low-bitrate HFP mode.
 final class AVAudioCaptureAdapter: @unchecked Sendable {
@@ -23,52 +49,61 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control", qos: .userInteractive)
     private let consumerQueue = DispatchQueue(label: "com.nocoo.quill.audio.consumer", qos: .userInteractive)
     private let ring = AudioRingBuffer(capacity: 96, maxSamplesPerFrame: 4_096)
+    private let tapScratch: UnsafeMutablePointer<Float>
     private var analyzer = SpeechSpectrumAnalyzer()
     private var resampler = LinearPCMResampler(targetSampleRate: 16_000)
     private var accumulator = PCMBufferAccumulator(speechRMSFloor: AVAudioCaptureAdapter.speechRMSFloor)
     private var pendingPCMBytes: [UInt8] = []
     private var pendingPCMReadOffset = 0
     private var recordWAV = true
-    private var lightweightPCMBytes = 0
+    private var totalPCMBytes = 0
     private var lightweightSpeechMs = 0.0
     private var segmentDurationMs: Double = 0
     private var segmentSpeechMs: Double = 0
     private var trailingSilenceMs: Double = 0
     private var speechMonitor = NoAudioSpeechMonitor()
+    private var lastReportedWarning = false
+    private var didHitMaxDuration = false
     private var captureStartUptime: TimeInterval = 0
-    private var didReportSpeech = false
     private var engineEpoch: UInt64 = 1
-
+    private var captureGeneration: UInt64 = 0
+    private var activeGeneration: UInt64 = 0
     private var engine: AVAudioEngine?
     private var consumeTimer: DispatchSourceTimer?
-    private var onSpectrum: (@Sendable (AudioSpectrumFrame) -> Void)?
-    private var onPCMChunk: (@Sendable (Data) -> Void)?
-    private var onCommitSegment: (@Sendable () -> Void)?
-    private var onSpeechDetected: (@Sendable () -> Void)?
+    private var callbacks: AudioCaptureCallbacks?
 
-    func start(
-        recordWAV: Bool = true,
-        onSpectrum: @escaping @Sendable (AudioSpectrumFrame) -> Void,
-        onPCMChunk: (@Sendable (Data) -> Void)? = nil,
-        onCommitSegment: (@Sendable () -> Void)? = nil,
-        onSpeechDetected: (@Sendable () -> Void)? = nil
-    ) {
-        consumerQueue.sync {
+    init() {
+        tapScratch = .allocate(capacity: 4_096)
+        tapScratch.initialize(repeating: 0, count: 4_096)
+    }
+
+    deinit {
+        tapScratch.deinitialize(count: 4_096)
+        tapScratch.deallocate()
+    }
+
+    @discardableResult
+    func start(recordWAV: Bool = true, callbacks: AudioCaptureCallbacks) -> UInt64 {
+        let gen = consumerQueue.sync { () -> UInt64 in
+            self.captureGeneration &+= 1
+            let nextGen = self.captureGeneration
+            self.activeGeneration = nextGen
             self.resetPipelineStateLocked()
             self.recordWAV = recordWAV
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
-            self.onSpectrum = onSpectrum
-            self.onPCMChunk = onPCMChunk
-            self.onCommitSegment = onCommitSegment
-            self.onSpeechDetected = onSpeechDetected
+            self.callbacks = callbacks
+            return nextGen
         }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            return
+            callbacks.onStartResult(gen, .failure(AudioCaptureStartError.microphoneDenied))
+            return gen
         }
+        let sessionEpoch = ring.advanceSessionEpoch()
         controlQueue.async { [weak self] in
-            self?.startEngineLocked()
+            self?.startEngineLocked(generation: gen, sessionEpoch: sessionEpoch, onStartResult: callbacks.onStartResult)
         }
         startConsumerTimer()
+        return gen
     }
 
     func currentUsableSpeechMs() -> Double {
@@ -77,28 +112,26 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
 
     func finish(includeWAV: Bool = false) -> AudioCaptureFinishSummary {
         stopConsumerTimer()
-        var drained: [AudioRingFrame] = []
+        var sealed: (sealedWriteSeq: UInt64, sessionEpoch: UInt64) = (0, 0)
         controlQueue.sync { [weak self] in
             guard let self else { return }
             self.teardownEngineLocked()
-            let sealed = self.ring.sealForFinish()
-            drained = self.ring.drain(through: sealed.sealedWriteSeq, activeSessionEpoch: sealed.sessionEpoch)
+            sealed = self.ring.sealForFinish()
             _ = self.ring.advanceSessionEpoch()
         }
         var summary = AudioCaptureFinishSummary(passesSpeechGate: false, pcmByteCount: 0, tailChunk: nil, wavData: nil)
         consumerQueue.sync {
-            self.processFramesLocked(drained, allowSegmentCommit: false)
+            let drained = self.ring.drain(through: sealed.sealedWriteSeq, activeSessionEpoch: sealed.sessionEpoch)
+            self.processFramesLocked(drained, emitLiveChunks: false, allowSegmentCommit: false)
             let tail = self.resampler.flushTail()
             if !tail.isEmpty {
-                self.appendResampledLocked(tail, allowSegmentCommit: false)
+                self.appendResampledLocked(tail, emitLiveChunks: false, allowSegmentCommit: false)
             }
             let available = self.pendingPCMBytes.count - self.pendingPCMReadOffset
             let remainingTail = available > 0
                 ? Data(self.pendingPCMBytes[self.pendingPCMReadOffset...])
                 : nil
-            self.pendingPCMBytes.removeAll(keepingCapacity: true)
-            self.pendingPCMReadOffset = 0
-            let byteCount = self.recordWAV ? self.accumulator.pcmByteCount : self.lightweightPCMBytes
+            let byteCount = self.recordWAV ? self.accumulator.pcmByteCount : self.totalPCMBytes
             let speechGate = self.recordWAV
                 ? self.accumulator.passesSpeechGate
                 : self.lightweightSpeechMs >= 180.0
@@ -111,11 +144,10 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
                 tailChunk: remainingTail,
                 wavData: wav
             )
+            self.captureGeneration &+= 1
+            self.activeGeneration = 0
             self.resetPipelineStateLocked()
-            self.onSpectrum = nil
-            self.onPCMChunk = nil
-            self.onCommitSegment = nil
-            self.onSpeechDetected = nil
+            self.callbacks = nil
         }
         return summary
     }
@@ -123,39 +155,54 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     func abort() {
         _ = ring.advanceSessionEpoch()
         stopConsumerTimer()
+        consumerQueue.sync {
+            self.captureGeneration &+= 1
+            self.activeGeneration = 0
+            self.resetPipelineStateLocked()
+            self.callbacks = nil
+        }
         controlQueue.async { [weak self] in
             self?.teardownEngineLocked()
         }
-        consumerQueue.sync {
-            self.resetPipelineStateLocked()
-            self.onSpectrum = nil
-            self.onPCMChunk = nil
-            self.onCommitSegment = nil
-            self.onSpeechDetected = nil
-        }
     }
 
-    private func startEngineLocked() {
+    private func startEngineLocked(
+        generation: UInt64,
+        sessionEpoch: UInt64,
+        onStartResult: @escaping @Sendable (UInt64, Result<Void, Error>) -> Void
+    ) {
         teardownEngineLocked()
         let nextEngine = AVAudioEngine()
         let inputNode = nextEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
+            onStartResult(generation, .failure(AudioCaptureStartError.invalidInputFormat))
             return
         }
         let capturedRing = ring
-        let err = QuillCatchObjCException {
+        let scratch = tapScratch
+        var swiftError: Error?
+        let objCErr = QuillCatchObjCException {
             inputNode.installTap(onBus: 0, bufferSize: 1_024, format: nil) { buffer, _ in
-                Self.copyIntoRing(buffer: buffer, ring: capturedRing)
+                Self.copyIntoRing(buffer: buffer, ring: capturedRing, scratch: scratch, sessionEpoch: sessionEpoch)
             }
             nextEngine.prepare()
-            try? nextEngine.start()
+            do {
+                try nextEngine.start()
+            } catch {
+                swiftError = error
+            }
         }
-        if err == nil {
+        if objCErr == nil && swiftError == nil {
             engine = nextEngine
+            onStartResult(generation, .success(()))
         } else {
-            inputNode.removeTap(onBus: 0)
-            nextEngine.stop()
+            _ = QuillCatchObjCException {
+                inputNode.removeTap(onBus: 0)
+                nextEngine.stop()
+            }
+            let detail = swiftError?.localizedDescription ?? objCErr?.localizedDescription ?? "unknown"
+            onStartResult(generation, .failure(AudioCaptureStartError.engineStartFailed(detail)))
         }
     }
 
@@ -168,15 +215,39 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         engine = nil
     }
 
-    nonisolated private static func copyIntoRing(buffer: AVAudioPCMBuffer, ring: AudioRingBuffer) {
+    nonisolated private static func copyIntoRing(
+        buffer: AVAudioPCMBuffer,
+        ring: AudioRingBuffer,
+        scratch: UnsafeMutablePointer<Float>,
+        sessionEpoch: UInt64
+    ) {
         let frameLength = Int(buffer.frameLength)
         guard frameLength > 0, let channelData = buffer.floatChannelData else { return }
         let channels = Int(buffer.format.channelCount)
         guard channels > 0 else { return }
-        let firstChannel = channelData[0]
         let clampedCount = min(frameLength, ring.maxSamplesPerFrame)
-        let pointer = UnsafeBufferPointer(start: firstChannel, count: clampedCount)
-        _ = ring.writeFrame(samples: pointer, sampleRate: buffer.format.sampleRate, channelCount: UInt16(channels))
+        if buffer.format.isInterleaved {
+            AudioDownmixer.downmixInterleaved(
+                source: channelData[0],
+                channelCount: channels,
+                frameCount: clampedCount,
+                into: scratch
+            )
+        } else {
+            AudioDownmixer.downmixPlanar(
+                channels: channelData,
+                channelCount: channels,
+                frameCount: clampedCount,
+                into: scratch
+            )
+        }
+        let pointer = UnsafeBufferPointer(start: scratch, count: clampedCount)
+        _ = ring.writeFrame(
+            samples: pointer,
+            sampleRate: buffer.format.sampleRate,
+            channelCount: UInt16(channels),
+            sessionEpoch: sessionEpoch
+        )
     }
 
     private func startConsumerTimer() {
@@ -196,12 +267,22 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     }
 
     private func drainLiveFramesLocked() {
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
+        let warning = speechMonitor.checkTimeout(elapsedSeconds: elapsed)
+        if warning != lastReportedWarning, let cb = callbacks {
+            lastReportedWarning = warning
+            cb.onNoAudioWarning(activeGeneration, warning)
+        }
         let frames = ring.drain()
         guard !frames.isEmpty else { return }
-        processFramesLocked(frames, allowSegmentCommit: true)
+        processFramesLocked(frames, emitLiveChunks: true, allowSegmentCommit: true)
     }
 
-    private func processFramesLocked(_ frames: [AudioRingFrame], allowSegmentCommit: Bool) {
+    private func processFramesLocked(
+        _ frames: [AudioRingFrame],
+        emitLiveChunks: Bool,
+        allowSegmentCommit: Bool
+    ) {
         for frame in frames {
             let resampled = resampler.process(
                 samples: frame.samples,
@@ -209,31 +290,57 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
                 engineEpoch: engineEpoch
             )
             if !resampled.isEmpty {
-                appendResampledLocked(resampled, allowSegmentCommit: allowSegmentCommit)
+                appendResampledLocked(
+                    resampled,
+                    emitLiveChunks: emitLiveChunks,
+                    allowSegmentCommit: allowSegmentCommit
+                )
             }
         }
-        if let latest = frames.last {
+        if emitLiveChunks, let latest = frames.last, let cb = callbacks {
             let spectrum = analyzer.analyze(samples: latest.samples, sampleRate: latest.header.sampleRate)
-            onSpectrum?(spectrum)
+            cb.onSpectrum(activeGeneration, spectrum)
         }
     }
 
-    private func appendResampledLocked(_ samples: [Int16], allowSegmentCommit: Bool) {
-        if recordWAV {
-            accumulator.append(samples: samples)
-        } else {
-            lightweightPCMBytes += samples.count * 2
+    private func appendResampledLocked(_ samples: [Int16], emitLiveChunks: Bool, allowSegmentCommit: Bool) {
+        let remainingBytes = max(0, PCMBufferAccumulator.maxPCMByteCount - totalPCMBytes)
+        let allowedCount = min(samples.count, remainingBytes / MemoryLayout<Int16>.size)
+        guard allowedCount > 0 else {
+            notifyMaxDurationIfNeeded()
+            return
         }
-        guard onPCMChunk != nil else { return }
-        for sample in samples {
+        let slice = allowedCount == samples.count ? samples : Array(samples.prefix(allowedCount))
+        if recordWAV {
+            accumulator.append(samples: slice)
+        }
+        var sumSquares: Double = 0
+        for sample in slice {
             pendingPCMBytes.append(UInt8(truncatingIfNeeded: sample))
             pendingPCMBytes.append(UInt8(truncatingIfNeeded: sample >> 8))
+            let normalized = Double(sample) / 32_768.0
+            sumSquares += normalized * normalized
         }
+        totalPCMBytes += slice.count * MemoryLayout<Int16>.size
+        if emitLiveChunks {
+            emitAvailableChunksLocked()
+        }
+        if allowSegmentCommit {
+            let rms = Float(sqrt(sumSquares / Double(slice.count)))
+            updateSegmentTrackerLocked(sampleCount: slice.count, rms: rms)
+        }
+        if totalPCMBytes >= PCMBufferAccumulator.maxPCMByteCount {
+            notifyMaxDurationIfNeeded()
+        }
+    }
+
+    private func emitAvailableChunksLocked() {
+        guard let cb = callbacks else { return }
         while pendingPCMBytes.count - pendingPCMReadOffset >= Self.chunkByteCount {
             let end = pendingPCMReadOffset + Self.chunkByteCount
             let chunk = Data(pendingPCMBytes[pendingPCMReadOffset..<end])
             pendingPCMReadOffset = end
-            onPCMChunk?(chunk)
+            cb.onPCMChunk(activeGeneration, chunk)
         }
         if pendingPCMReadOffset == pendingPCMBytes.count {
             pendingPCMBytes.removeAll(keepingCapacity: true)
@@ -242,23 +349,27 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             pendingPCMBytes.removeFirst(pendingPCMReadOffset)
             pendingPCMReadOffset = 0
         }
-        guard allowSegmentCommit else { return }
-        updateSegmentTrackerLocked(samples: samples)
     }
 
-    private func updateSegmentTrackerLocked(samples: [Int16]) {
-        let durationMs = Double(samples.count) / 16.0
-        var sumSquares: Double = 0
-        for sample in samples {
-            let normalized = Double(sample) / 32_768.0
-            sumSquares += normalized * normalized
-        }
-        let rms = Float(sqrt(sumSquares / Double(samples.count)))
+    private func notifyMaxDurationIfNeeded() {
+        guard !didHitMaxDuration, let cb = callbacks else { return }
+        didHitMaxDuration = true
+        cb.onMaxDurationReached(activeGeneration)
+    }
+}
+
+private extension AVAudioCaptureAdapter {
+    func updateSegmentTrackerLocked(sampleCount: Int, rms: Float) {
+        let durationMs = Double(sampleCount) / 16.0
         let elapsedSeconds = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
-        speechMonitor.ingest(rms: rms, durationSeconds: durationMs / 1_000.0, elapsedSeconds: elapsedSeconds)
-        if speechMonitor.hadSpeech && !didReportSpeech {
-            didReportSpeech = true
-            onSpeechDetected?()
+        let warning = speechMonitor.ingest(
+            rms: rms,
+            durationSeconds: durationMs / 1_000.0,
+            elapsedSeconds: elapsedSeconds
+        )
+        if warning != lastReportedWarning, let cb = callbacks {
+            lastReportedWarning = warning
+            cb.onNoAudioWarning(activeGeneration, warning)
         }
         segmentDurationMs += durationMs
         if rms >= Self.speechRMSFloor {
@@ -275,23 +386,24 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             segmentDurationMs = 0
             segmentSpeechMs = 0
             trailingSilenceMs = 0
-            onCommitSegment?()
+            callbacks?.onCommitSegment(activeGeneration)
         }
     }
 
-    private func resetPipelineStateLocked() {
+    func resetPipelineStateLocked() {
         engineEpoch &+= 1
         analyzer.reset()
         resampler = LinearPCMResampler(targetSampleRate: 16_000)
         accumulator = PCMBufferAccumulator(speechRMSFloor: Self.speechRMSFloor)
         pendingPCMBytes.removeAll(keepingCapacity: true)
         pendingPCMReadOffset = 0
-        lightweightPCMBytes = 0
+        totalPCMBytes = 0
         lightweightSpeechMs = 0
         segmentDurationMs = 0
         segmentSpeechMs = 0
         trailingSilenceMs = 0
         speechMonitor.reset()
-        didReportSpeech = false
+        lastReportedWarning = false
+        didHitMaxDuration = false
     }
 }

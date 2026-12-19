@@ -26,7 +26,6 @@ struct QuillModelsTests {
         #expect(!ShortcutSpec.f5Key.isSingleModifier)
         #expect(!ShortcutSpec.optionSpace.isSingleModifier)
         #expect(!ShortcutSpec.defaultCommand.isSingleModifier)
-        #expect(ShortcutSpec.defaultPrimary.matchesCLIValue("Fn"))
         #expect(ShortcutSpec.parseCLI("rightCommand")?.keyCode == 54)
         #expect(ShortcutSpec.parseCLI("controlOptionSpace") == .defaultCommand)
         #expect(ShortcutSpec.parseCLI("nope") == nil)
@@ -194,5 +193,16 @@ struct QuillModelsTests {
         #expect(vocab.terms.count == HotwordVocabulary.maxTerms)
         vocab.clear()
         #expect(vocab.terms.isEmpty)
+
+        var withMap = HotwordVocabulary(terms: ["Larky"], mappings: [VocabularyMapping(wrong: "拉奇", right: "Larky")])
+        withMap.remove("Larky")
+        #expect(withMap.terms.isEmpty)
+        let encoded = try? JSONEncoder().encode(withMap)
+        let decoded = encoded.flatMap { try? JSONDecoder().decode(HotwordVocabulary.self, from: $0) }
+        #expect(decoded?.terms.isEmpty == true)
+        #expect(decoded?.mappings.count == 1)
+
+        let urlErr = ConfigError.invalidValue(key: "larkyBaseURL", value: "https://user:secret@bad.test/path?token=xyz")
+        #expect(!urlErr.description.contains("secret") && !urlErr.description.contains("token=xyz"))
     }
 }

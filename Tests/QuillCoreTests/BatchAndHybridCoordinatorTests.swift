@@ -251,13 +251,13 @@ struct BatchAndHybridCoordinatorTests {
 
         let skipAction = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 500))
         #expect(skipAction == .commitStreamingNow(generation: coord.currentGeneration))
-        let outcome = coord.commitStreamingPreviewNow()
+        let outcome = await coord.commitStreamingPreviewNow()
         #expect(outcome == .pastedHID && coord.lastInsertedText == "实时文字")
         #expect(coord.lastLatencyMetrics?.summaryText.contains("RT即刻上屏") == true)
         #expect(coord.currentShortcutState == .idle)
 
         coord.islandVM.preview = RealtimeTranscriptPreview()
-        let emptySkip = coord.commitStreamingPreviewNow()
+        let emptySkip = await coord.commitStreamingPreviewNow()
         #expect(emptySkip == .deniedNoWrite(.cancelled))
     }
 
@@ -350,7 +350,7 @@ struct BatchAndHybridCoordinatorTests {
         }
         try? await Task.sleep(nanoseconds: 10_000_000)
         _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 320))
-        #expect(coord.commitStreamingPreviewNow() == .pastedHID && coord.lastInsertedText == "流式文字")
+        #expect(await coord.commitStreamingPreviewNow() == .pastedHID && coord.lastInsertedText == "流式文字")
         #expect(await finishTask.value == .deniedNoWrite(.cancelled) && coord.lastInsertedText == "流式文字")
         for _ in 0..<25 where box.saved.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
         #expect(box.saved == ["灵动岛", "飞书"])
