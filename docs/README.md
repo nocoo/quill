@@ -4,7 +4,7 @@
 
 **Quill** 是一款面向 macOS（14.0+）的**极轻量、灵动岛原生集成的云端语音输入法**（Typeless 平替）。按下全局快捷键即可唤醒与 MacBook 物理刘海无缝融合的 120Hz 灵动岛声波界面，通过单个 **Larky Gateway API Key（`lky_...`）** 协同驱动 **`MAI-Transcribe-2-RT`（毫秒级流式预览）+ `MAI-Transcribe-2.5`（10,000 热词与 65 语种中英混说高精定稿）**，可选串联**本机 Magpie 快速 LLM（默认 `group/coding`）**消除口糊、同音错字与口头自我纠错，并在启动瞬间自动捕获当前**选中文字作为上下文**以支持「帮我翻译这段话」等原地指令改写。
 
-工程上坚持**零第三方 SwiftPM 依赖、零 Xcode 工程依赖（纯 `Package.swift` + Swift 6 Strict Concurrency）**，单架构 Release 主程序体积 **`< 2.5 MB`**、后台常驻物理内存 **`phys_footprint < 25 MB`**、空闲 CPU **`0.0%`**，全面接入 `nocoo/base-ci`（`v2026.26`）12 质量槽位（`S1`–`Z1`）并以严格 **TDD（测试驱动开发）** 推进落地。
+工程上坚持**零第三方 SwiftPM 依赖、零 Xcode 工程依赖（纯 `Package.swift` + Swift 6 Strict Concurrency）**，单架构 Release 主程序体积 **`< 20 MB`**、后台常驻物理内存 **`phys_footprint < 25 MB`**、空闲 CPU **`0.0%`**，全面接入 `nocoo/base-ci`（`v2026.27`）12 质量槽位（`S1`–`Z1`）并以严格 **TDD（测试驱动开发）** 推进落地。
 
 ---
 

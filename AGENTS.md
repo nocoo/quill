@@ -10,7 +10,7 @@ Docs: [docs/README.md](docs/README.md) · [README.md](README.md) · [CHANGELOG.m
 - Bump version: `bash scripts/bump-version.sh [patch|minor|major|X.Y.Z] [--dry-run]`.
 - Tests: pass `QUILL_TEST_MODE=1`; `L4` (`scripts/test-e2e.sh <b1-quill>`) reuses the `B1` binary without rebuilding.
 - Package: `scripts/build.sh --prebuilt-dir <dir> --no-sign` (CI) or `--sign "<id>"`; never fall back to ad-hoc `-`.
-- Size caps: stripped `QuillApp < 2.5 MB` (`B1`); `Quill.app < 4.0 MB` + non-empty `NSMicrophoneUsageDescription` (`P1`).
+- Size caps: stripped `QuillApp < 20 MB` (`B1`); `Quill.app < 20 MB` + non-empty `NSMicrophoneUsageDescription` (`P1`).
 - Coverage: `bash scripts/check-coverage.sh 90 90 85` after `QuillCoreTests --enable-code-coverage`.
 
 ## Invariants

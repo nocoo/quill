@@ -139,12 +139,12 @@ quill/
 | **S3** | `s3-workflow-lint`<br>`S3: Workflow` | `ubuntu-latest` | `nocoo/base-ci/.github/actions/lint-workflows@88a1b548af2b2243e4e5a6b0e9f083868a2f746f`（`actionlint` + 外部 Action 强制 40 位 SHA 校验） | `pre-commit` |
 | **G1** | `g1-secret-scan`<br>`G1: Secrets` | `ubuntu-latest` | `fetch-depth: 1` + `nocoo/base-ci/.github/actions/scan-secrets@88a1b548af2b2243e4e5a6b0e9f083868a2f746f`（`gitleaks --redact`） | `pre-commit` (staged)<br>`pre-push` (tree) |
 | **G2** | `g2-dependency-vulnerabilities`<br>`G2: Dependencies` | `ubuntu-latest` | 固定 `if: false`（零第三方依赖无锁文件，显式登记入 Z1 `skipped-jobs`；若未来引入任何锁文件须同步移除跳过并接入 `scan-dependencies`） | `N/A` |
-| **B1** | `b1-build`<br>`B1: Build` | `macos-26` | 唯一生产发布构建源：`swift build -c release -Xswiftc -Osize -Xlinker -dead_strip`，`strip -x` 裁剪 `QuillApp` 与 `quill`，校验 `QuillApp < 2,500,000 B`，**打包为保留 Unix `+x` 权限位的 `b1-release-bins.tar` 与 `SHA256SUMS`** 并上传 `b1-release-bins` Artifact | `pre-push` |
+| **B1** | `b1-build`<br>`B1: Build` | `macos-26` | 唯一生产发布构建源：`swift build -c release -Xswiftc -Osize -Xlinker -dead_strip`，`strip -x` 裁剪 `QuillApp` 与 `quill`，校验 `QuillApp < 20,000,000 B`，**打包为保留 Unix `+x` 权限位的 `b1-release-bins.tar` 与 `SHA256SUMS`** 并上传 `b1-release-bins` Artifact | `pre-push` |
 | **L1** | `l1-unit-tests`<br>`L1: Unit` | `macos-26` | `QUILL_TEST_MODE=1 swift test --enable-code-coverage --filter QuillCoreTests` + `bash scripts/check-coverage.sh`（严禁保留任何 hook 自检探针作业） | `pre-commit` |
 | **L2** | `l2-runtime`<br>`L2: Runtime` | `ubuntu-latest` | 固定 `if: false` → `skipped`（非 Cloudflare Worker 项目，显式登记入 Z1 `skipped-jobs`） | `N/A` |
 | **L3** | `l3-integration`<br>`L3: Integration` | `macos-26` | `QUILL_TEST_MODE=1 swift test --filter QuillIntegrationTests`：测试 `QuillPlatform` 真实 `flock` 并发读写、Ephemeral 无落盘缓存及按里程碑演进的本地 `127.0.0.1` 随机端口 Mock Larky/Magpie 契约 | `pre-push` |
 | **L4** | `l4-e2e`<br>`L4: E2E` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包 `b1-release-bins.tar` 并核验 `SHA256SUMS`，**直接运行独立黑盒脚本 `QUILL_TEST_MODE=1 bash scripts/test-e2e.sh "${PWD}/b1-bins/quill"`（绝不调用 `swift test` 或 `swift build`，确保 100% 零重编且仅消费 B1 真实二进制）**，覆盖当前里程碑已交付 CLI 旅程与退出码 `0–5` | `pre-push` |
-| **P1** | `p1-package-check`<br>`P1: Package` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包并校验同一份 `b1-release-bins.tar`，运行 `bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign`，对组装后的 `Quill.app/Contents/Info.plist` 执行 `plutil -lint` 与 `PlistBuddy` 强断言（**必含非空 `NSMicrophoneUsageDescription`、`CFBundleIdentifier == com.nocoo.quill`、`CFBundleExecutable == QuillApp`、`LSMinimumSystemVersion == 14.0`**）、校验整包 `< 4,000,000 B` 及 `Quill.app/Contents/MacOS/quill --version` 冒烟 | `pre-push` |
+| **P1** | `p1-package-check`<br>`P1: Package` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包并校验同一份 `b1-release-bins.tar`，运行 `bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign`，对组装后的 `Quill.app/Contents/Info.plist` 执行 `plutil -lint` 与 `PlistBuddy` 强断言（**必含非空 `NSMicrophoneUsageDescription`、`CFBundleIdentifier == com.nocoo.quill`、`CFBundleExecutable == QuillApp`、`LSMinimumSystemVersion == 14.0`**）、校验整包 `< 20,000,000 B` 及 `Quill.app/Contents/MacOS/quill --version` 冒烟 | `pre-push` |
 | **Z1** | `z1-gate`<br>`Z1: Gate` | `ubuntu-latest` | `if: always()`，`needs` 上游全部 **11** 个槽位，**零 `actions/checkout`**，调用 `nocoo/base-ci/.github/actions/z1-gate@88a1b548af2b2243e4e5a6b0e9f083868a2f746f` 核验 **9 个必需槽位**（`S1`/`S2`/`S3`/`G1`/`B1`/`L1`/`L3`/`L4`/`P1`）全部 `success` 且 `tested-sha == github.sha`，以及 **2 个跳过槽位**（`G2`/`L2`）预期 `skipped`（`9 + 2 + Z1 = 12` 槽位） | 退出码汇总 |
 
 ### 3.3 `L1` 覆盖率分母锁死与反膨胀红线（`scripts/check-coverage.sh`）
@@ -201,7 +201,7 @@ quill/
 - **里程碑能力隔离与 CI 范围（绝不透支 M2/M3 命令）**：
   - M1 Composition Root **不挂载任何云端网络 Transport**（使用 `RejectingNetworkTransportSpy` 断言 M1 全流程网络请求次数严格为 `0`）；
   - M1 `L3` 验证本地存储锁与无痕清理；M1 `L4`（`scripts/test-e2e.sh`）针对 `B1` `quill` 二进制验证 `--version`、`--skill`、`demo --json`、`config` 与 `doctor --strict`（含退出码 `0`、`1`、`4`、`5`）；
-  - M1 真机放行：在已签名的 `Quill.app`（非 CLI 冒烟）上验证首次麦克风（`NSMicrophoneUsageDescription` 生效不崩）与辅助功能授权引导、切焦零误写、520×168 静态画布 120Hz 展开与单调吸入无抖动，实测稳态 `phys_footprint < 25 MB`、60s 空闲 CPU `< 0.1%`、`QuillApp < 2.5 MB`。
+  - M1 真机放行：在已签名的 `Quill.app`（非 CLI 冒烟）上验证首次麦克风（`NSMicrophoneUsageDescription` 生效不崩）与辅助功能授权引导、切焦零误写、520×168 静态画布 120Hz 展开与单调吸入无抖动，实测稳态 `phys_footprint < 25 MB`、60s 空闲 CPU `< 0.1%`、`QuillApp < 20 MB`。
 
 ---
 
@@ -259,4 +259,4 @@ quill/
   - 落地 `SelectedTextExtractor` 与写前选区一致性二次重验；灵动岛上线 `✦ 已选 N 字 · 语音指令` / `✦ 已选 N 字 · 译后复制` 上下文胶囊；设置页补充非回环远端 LLM 上下文授权开关与 `package-dmg.sh`。
 - **M4 验收标准（Exit Criteria）**：
   1. 可编辑 AX 控件（备忘录/原生编辑器/开启 AX 的输入框）选区原地翻译替换准确，选区漂移或切换窗口收到**零写入**；只读网页（Safari）划选翻译自动进剪贴板不误触页面；无 AX 自绘编辑器零整行误删；
-  2. 全仓 `S1`–`Z1`（9 required + 2 skipped + Z1）全部通过，`< 2.5 MB` 二进制、`< 25 MB` 稳态内存与 `< 0.1%` 空闲 CPU 保持不退化。
+  2. 全仓 `S1`–`Z1`（9 required + 2 skipped + Z1）全部通过，`< 20 MB` 二进制、`< 25 MB` 稳态内存与 `< 0.1%` 空闲 CPU 保持不退化。

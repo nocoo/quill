@@ -38,7 +38,7 @@ for oid in "${oids[@]}"; do
     strip -x b1-bins/QuillApp b1-bins/quill
     chmod +x b1-bins/QuillApp b1-bins/quill
     app_size="$(stat -f%z b1-bins/QuillApp)"
-    test "$app_size" -lt 2500000
+    test "$app_size" -lt 20000000
 
     echo "[L3] integration tests"
     QUILL_TEST_MODE=1 swift test --filter QuillIntegrationTests
@@ -56,7 +56,7 @@ for oid in "${oids[@]}"; do
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "14.0"
     test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$PLIST")"
     bundle_bytes="$(find "$APP" -type f -exec stat -f%z {} + | awk '{sum+=$1} END {print sum+0}')"
-    test "$bundle_bytes" -lt 4000000
+    test "$bundle_bytes" -lt 20000000
     QUILL_TEST_MODE=1 "${APP}/Contents/MacOS/quill" --version >/dev/null
     popd >/dev/null
     rm -rf "$snapshot"

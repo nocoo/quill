@@ -37,7 +37,7 @@
 
 ### 2.3 明确的非目标（Out of Scope）
 
-- **不内置本地离线语音大模型**：不在客户端编译或下载 `whisper.cpp`、`FluidAudio`、`Parakeet` 或 `CoreML` 模型，保持二进制 `< 2.5 MB`。
+- **不内置本地离线语音大模型**：不在客户端编译或下载 `whisper.cpp`、`FluidAudio`、`Parakeet` 或 `CoreML` 模型，保持二进制 `< 20 MB`。
 - **不做多说话人会议纪要工作台**：长时双轨（系统音 + 麦克风）会议录制、说话人分离与纪要编排属于 `roso` 的职责；Quill 专注**单人即时短语音输入与指令改写**（单次典型时长 `1s–90s`，上限 `5 min`）。
 - **不做桌面截图多模态上下文推理**：`freeflow` 的后台截屏 + VLM 视觉摘要不仅触发 macOS「屏幕录制」高敏 TCC 授权，还会引入数百毫秒编码与推理延迟；Quill 仅通过轻量 Accessibility API 读取毫秒级文本上下文（当前应用、窗口标题、光标选中文本/邻近文本）。
 - **不成为 macOS `InputMethodKit` 系统输入法引擎**：不接管用户日常拼音/英文键盘打字链路，彻底规避 `IMKServer` 卡死全局键盘输入的系统顽疾；完全以全局热键 + 无感光标注入工作。
@@ -158,7 +158,7 @@ sequenceDiagram
 | --- | --- | --- |
 | **语言与并发** | **Swift 6.0+**（Strict Concurrency，`swift-tools-version: 6.0`） | 编译期根除音频线程、WebSocket 回调与主线程 UI 之间的数据竞争；跨隔离域传输全部采用 `Sendable` 不可变值类型。 |
 | **最低系统版本** | **macOS 14.0+（Sonoma 及以上）** | 原生支持 `@Observable` 细粒度视图刷新、`UnevenRoundedRectangle` / 高性能 SwiftUI `Canvas`，以及 `NSScreen.auxiliaryTopLeftArea` 刘海几何 API。 |
-| **构建工具与依赖** | **纯 Swift Package Manager（`Package.swift`），零第三方包依赖，零 Xcode** | 彻底脱离 `.xcodeproj` / `xcodebuild`；零供应链漏洞面（`G2: Dependencies = N/A`），极速增量编译，二进制体积可控在 `< 2.5 MB`。 |
+| **构建工具与依赖** | **纯 Swift Package Manager（`Package.swift`），零第三方包依赖，零 Xcode** | 彻底脱离 `.xcodeproj` / `xcodebuild`；零供应链漏洞面（`G2: Dependencies = N/A`），极速增量编译，二进制体积可控在 `< 20 MB`。 |
 | **UI 技术栈** | **AppKit 生命周期与窗口宿主（`NSApplication`、`NSStatusItem`、`NSPanel`） + SwiftUI / CoreAnimation 声明式渲染（严格 MVVM）** | 手写 15 行 AppKit `@main` 规避 SwiftUI `MenuBarExtra` 焦点/快捷键顽疾；`NSPanel` 精准控制 `.nonactivatingPanel` 与全屏空间穿透；视图销毁时可确定性回收内存。 |
 | **APFS 产物命名** | 外层应用包 `Quill.app`，主程序二进制 **`QuillApp`**，伴生 CLI 二进制 **`quill`** | macOS 默认大小写不敏感 APFS 下，`.build/release/` 与 `Contents/MacOS/` 中 `Quill` 与 `quill` 会互相覆盖；遵循 `loft` 已验证的 `<Name>App` + `<name>` 分离规范。 |
 | **沙盒与运行时** | **禁用 App Sandbox + 启用 Hardened Runtime** | `CGEventTap` 全局快捷键拦截、跨进程 `AXUIElement` 光标读写与合成 `⌘V` 均被 App Sandbox 禁止；采用开发者签名 + Hardened Runtime 直发。 |
@@ -169,8 +169,8 @@ sequenceDiagram
 
 | 类别 | 指标项 | 硬性预算目标 | 测量口径与架构保障机制 |
 | --- | --- | --- | --- |
-| **二进制体积** | `QuillApp`（`arm64`）Release 可执行文件 | **`< 2.5 MB`** (`2,500,000 B`) | 零第三方依赖、全矢量绘图/SF Symbols、`-Osize -Xlinker -dead_strip` + `strip -x`，`P1` 字节级硬校验。 |
-| **安装包体积** | 完整 `Quill.app`（含 `QuillApp` + `quill` + `.icns`） | **`< 4.0 MB`** (`4,000,000 B`) | 无冗余 Framework、无本地 ML 权重。 |
+| **二进制体积** | `QuillApp`（`arm64`）Release 可执行文件 | **`< 20 MB`** (`20,000,000 B`) | 零第三方依赖、全矢量绘图/SF Symbols、`-Osize -Xlinker -dead_strip` + `strip -x`，`B1` 字节级硬校验。 |
+| **安装包体积** | 完整 `Quill.app`（含 `QuillApp` + `quill` + `.icns`） | **`< 20 MB`** (`20,000,000 B`) | 无冗余 Framework、无本地 ML 权重。 |
 | **空闲内存** | 启动静置及反复开关设置窗/完成 10 次会话后稳态 `phys_footprint` | **`< 25 MB`** | 空闲态 `AVAudioEngine == nil`、`NotchIslandPanel == nil`、`SettingsWindow == nil`；由 `footprint` / `proc_pid_rusage` 实测。 |
 | **峰值内存** | 最长 `5 min` 连续录音 + 双擎上传峰值 `phys_footprint` | **`< 45 MB`** | `PCMBufferAccumulator` 预留前导 44B WAV 头实现**原地零拷贝封装**（5 分钟单份 `9.6 MB` 缓冲，杜绝 PCM/WAV/Multipart 三份复制膨胀）；剪贴板快照接管上限 `16 MB`。 |
 | **空闲功耗** | 静置 60 秒窗口内进程累计 CPU 时间占比 | **`< 0.1%`**（Activity Monitor 显示 `0.0%`） | 收起灵动岛在当前世代下立即 `contentView = nil; close()` 彻底卸载动画树；空闲态 0 个活跃 `Timer`；帧率自适应宿主机屏幕（ProMotion 屏 `120 Hz` / 外接普通屏 `60 Hz` / Reduce Motion 静态渐变）。 |
