@@ -18,13 +18,6 @@ public struct RealtimeTranscriptPreview: Sendable, Equatable {
     }
 }
 
-public enum SelectionSnapshot: Sendable, Equatable {
-    case none
-    case verifiedEditable(fullUnits: [UInt16], text: String, checkedRange: Range<Int>)
-    case verifiedReadOnly(text: String)
-    case unsupportedByAX
-}
-
 public struct AudioSpectrumFrame: Sendable, Equatable {
     public static let bandCount = 7
     public static let silence = AudioSpectrumFrame(

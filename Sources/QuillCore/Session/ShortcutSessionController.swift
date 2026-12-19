@@ -13,6 +13,7 @@ public enum ShortcutEvent: Sendable, Equatable {
     case modifierPrimaryDown(nowMs: Int64)
     case nonModifierPrimaryDown(nowMs: Int64)
     case commandShortcutDown(hasReadableSelection: Bool, nowMs: Int64)
+    case commandShortcutUp(nowMs: Int64)
     case commandChordCompleted(hasReadableSelection: Bool, nowMs: Int64)
     case chordGraceTimeout(nowMs: Int64)
     case otherKeyOrMouse(nowMs: Int64)
@@ -50,6 +51,7 @@ public struct ShortcutSessionController: Sendable {
     public private(set) var sessionGeneration: UInt64 = 0
     private var pressedAtMs: Int64 = 0
     private var networkStartedForCurrentHold = false
+    private var isCommandSession = false
 
     public init() {}
 
@@ -85,6 +87,7 @@ public struct ShortcutSessionController: Sendable {
         if case .sessionFinished = event {
             state = .idle
             networkStartedForCurrentHold = false
+            isCommandSession = false
             return .none
         }
         guard !isCommand, hasCommitablePreview else { return .none }
@@ -114,7 +117,7 @@ public struct ShortcutSessionController: Sendable {
             }
             return startDictation(nowMs: nowMs)
         case .commandShortcutDown(let hasSelection, let nowMs):
-            return handleCommandPrecheck(hasSelection: hasSelection, nowMs: nowMs)
+            return handleCommandPrecheck(hasSelection: hasSelection, nowMs: nowMs, activationMode: activationMode)
         default:
             return .none
         }
@@ -126,7 +129,7 @@ public struct ShortcutSessionController: Sendable {
     ) -> ShortcutAction {
         switch event {
         case .commandChordCompleted(let hasSelection, let nowMs):
-            return handleCommandPrecheck(hasSelection: hasSelection, nowMs: nowMs)
+            return handleCommandPrecheck(hasSelection: hasSelection, nowMs: nowMs, activationMode: activationMode)
         case .otherKeyOrMouse:
             state = .idle
             networkStartedForCurrentHold = false
@@ -153,6 +156,10 @@ public struct ShortcutSessionController: Sendable {
         case .uiStopTap:
             state = .refining(isCommand: isCommand)
             return .finishAndTranscribe(isCommand: isCommand, generation: sessionGeneration)
+        case .commandShortcutUp:
+            guard isCommand else { return .none }
+            state = .refining(isCommand: true)
+            return .finishAndTranscribe(isCommand: true, generation: sessionGeneration)
         case .commandChordCompleted:
             return .ignoreLateCommandUpgrade
         case .primaryUp(let nowMs, let doubleTapEnabled):
@@ -175,9 +182,10 @@ public struct ShortcutSessionController: Sendable {
 
     private mutating func handleLatched(_ event: ShortcutEvent) -> ShortcutAction {
         switch event {
-        case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStopTap:
-            state = .refining(isCommand: false)
-            return .finishAndTranscribe(isCommand: false, generation: sessionGeneration)
+        case .modifierPrimaryDown, .nonModifierPrimaryDown, .commandShortcutDown, .uiStopTap:
+            let wasCommand = isCommandSession
+            state = .refining(isCommand: wasCommand)
+            return .finishAndTranscribe(isCommand: wasCommand, generation: sessionGeneration)
         default:
             return .none
         }
@@ -191,15 +199,25 @@ public struct ShortcutSessionController: Sendable {
         return .startNetworkSession(isCommand: false, generation: sessionGeneration)
     }
 
-    private mutating func handleCommandPrecheck(hasSelection: Bool, nowMs: Int64) -> ShortcutAction {
+    private mutating func handleCommandPrecheck(
+        hasSelection: Bool,
+        nowMs: Int64,
+        activationMode: ActivationMode
+    ) -> ShortcutAction {
         guard hasSelection else {
             state = .idle
             networkStartedForCurrentHold = false
+            isCommandSession = false
             return .rejectCommandBeforeNetwork
         }
         sessionGeneration &+= 1
         pressedAtMs = nowMs
         networkStartedForCurrentHold = true
+        isCommandSession = true
+        if activationMode == .toggle {
+            state = .latchedListening
+            return .latchToHandsFree(generation: sessionGeneration)
+        }
         state = .holdListening(isCommand: true)
         return .startNetworkSession(isCommand: true, generation: sessionGeneration)
     }
@@ -251,6 +269,7 @@ public struct ShortcutSessionController: Sendable {
         }
         sessionGeneration &+= 1
         networkStartedForCurrentHold = false
+        isCommandSession = false
         state = .idle
         return .cancelImmediately(generation: sessionGeneration)
     }

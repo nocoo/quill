@@ -20,7 +20,10 @@ public struct TextInsertionEngine: Sendable {
         requirePostEvent: Bool = false
     ) -> WriteAuthorization {
         let isCommand: Bool
-        if case .command = mode { isCommand = true } else { isCommand = false }
+        switch mode {
+        case .command, .commandVerifiedSelectionPaste: isCommand = true
+        case .dictation: isCommand = false
+        }
         if let denial = checkPreconditions(
             captured: captured,
             live: live,
@@ -39,6 +42,9 @@ public struct TextInsertionEngine: Sendable {
                 return .denied(exactMatch ? .commandReplacementUnprovable : .targetSnapshotDrifted)
             }
             return .authorizedCommandAXOnly
+        }
+        if case .commandVerifiedSelectionPaste = mode {
+            return .authorizedDictationPasteChannelB
         }
         if exactMatch, case .observedText(_, _, true) = live.axObservation {
             return .authorizedDictationAXPreferred
@@ -380,6 +386,12 @@ private extension TextInsertionEngine {
         ) else {
             pasteboardCoordinator.retireIfLost(expectedChangeCount: tx.changeCount, sessionUUID: sessionUUID)
             return .abortedClipboardOverwritten
+        }
+        if case .commandVerifiedSelectionPaste(let expected) = context.mode,
+           backend.readSelectedText() != expected {
+            restoreOrRetry(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
+            backend.holdFallbackText(text, reason: "selectionChanged")
+            return .deniedNoWrite(.targetSnapshotDrifted)
         }
         return nil
     }

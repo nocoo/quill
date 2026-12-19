@@ -10,7 +10,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
     private var commandSpec: ShortcutSpec = .defaultCommand
     private var pendingBindings: (primary: ShortcutSpec, command: ShortcutSpec)?
     private var isModifierPressed = false
+    private var isCommandModifierPressed = false
     private var pressedPrimaryKeyCode: Int?
+    private var pressedCommandKeyCode: Int?
     private var isEscapeActive = false
     private var isRecordingShortcut = false
     private var onEvent: (@Sendable (ShortcutEvent) -> Void)?
@@ -81,7 +83,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
         primarySpec = primary
         commandSpec = command
         isModifierPressed = false
+        isCommandModifierPressed = false
         pressedPrimaryKeyCode = nil
+        pressedCommandKeyCode = nil
     }
 
     func setEscapeActive(_ active: Bool) {
@@ -96,7 +100,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
         guard active != isRecordingShortcut else { return }
         isRecordingShortcut = active
         isModifierPressed = false
+        isCommandModifierPressed = false
         pressedPrimaryKeyCode = nil
+        pressedCommandKeyCode = nil
     }
 
     func stop() {
@@ -110,7 +116,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
             self.tapPort = nil
         }
         isModifierPressed = false
+        isCommandModifierPressed = false
         pressedPrimaryKeyCode = nil
+        pressedCommandKeyCode = nil
         isEscapeActive = false
         isRecordingShortcut = false
         pendingBindings = nil
@@ -163,8 +171,12 @@ final class CGEventTapAdapter: @unchecked Sendable {
         let masked = flags.rawValue & ShortcutSpec.relevantModifierMask
         if commandSpec.kind == .modifierOnly && keyCode == commandSpec.keyCode {
             let cmdActive = (masked & ShortcutSpec.modifierFlag(for: commandSpec.keyCode)) != 0
-            if cmdActive {
+            if cmdActive && !isCommandModifierPressed {
+                isCommandModifierPressed = true
                 onEvent?(.commandShortcutDown(hasReadableSelection: false, nowMs: nowMs))
+            } else if !cmdActive && isCommandModifierPressed {
+                isCommandModifierPressed = false
+                onEvent?(.commandShortcutUp(nowMs: nowMs))
             }
             return Unmanaged.passUnretained(event)
         }
@@ -194,8 +206,17 @@ final class CGEventTapAdapter: @unchecked Sendable {
         event: CGEvent
     ) -> Unmanaged<CGEvent>? {
         let masked = flags.rawValue & ShortcutSpec.relevantModifierMask
+        if type == .keyUp, let trackedCmd = pressedCommandKeyCode, keyCode == trackedCmd {
+            pressedCommandKeyCode = nil
+            onEvent?(.commandShortcutUp(nowMs: nowMs))
+            return nil
+        }
         if type == .keyDown && matchesKeyCombo(spec: commandSpec, keyCode: keyCode, maskedFlags: masked) {
-            onEvent?(.commandShortcutDown(hasReadableSelection: false, nowMs: nowMs))
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !isRepeat {
+                pressedCommandKeyCode = keyCode
+                onEvent?(.commandShortcutDown(hasReadableSelection: false, nowMs: nowMs))
+            }
             return nil
         }
         if type == .keyUp, let tracked = pressedPrimaryKeyCode, keyCode == tracked {

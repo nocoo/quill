@@ -54,6 +54,7 @@ public struct TargetIdentitySnapshot: Sendable, Equatable {
 public enum InsertionMode: Sendable, Equatable {
     case dictation
     case command(expectedSelectedText: String)
+    case commandVerifiedSelectionPaste(expectedSelectedText: String)
 }
 
 public enum WriteDenialReason: Sendable, Equatable {
@@ -162,6 +163,7 @@ public protocol TextInsertionBackend: Sendable {
     func hasPostEventAccess() -> Bool
     func readPasteboardOwnership() -> PasteboardOwnership
     func readPasteboard() -> PasteboardSnapshot
+    func readSelectedText() -> String?
     func writeTransientPasteboard(
         text: String,
         sessionUUID: String,
@@ -190,6 +192,10 @@ public extension TextInsertionBackend {
     func readPasteboardOwnership() -> PasteboardOwnership {
         let snap = readPasteboard()
         return PasteboardOwnership(changeCount: snap.changeCount, sessionUUID: snap.sessionUUID)
+    }
+
+    func readSelectedText() -> String? {
+        nil
     }
 
     func waitForModifiersClearAsync(timeoutMs: Int) async -> Bool {

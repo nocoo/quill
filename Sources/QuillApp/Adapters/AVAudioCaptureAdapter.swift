@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import ObjCAudioExceptionBridge
 import QuillCore
 
 struct AudioCaptureFinishSummary: Sendable, Equatable {
@@ -37,8 +36,8 @@ struct AudioCaptureCallbacks: Sendable {
     let onMaxDurationReached: @Sendable (UInt64) -> Void
 }
 
-// Realtime audio tap writes exclusively into the pre-allocated lock-free SPSC ring using an immutable epoch.
-// AVAudioEngine is created lazily on listening start and destroyed immediately on stop
+// Realtime HAL AudioUnit callback writes exclusively into the pre-allocated lock-free SPSC ring
+// using an immutable epoch. AudioUnit is created lazily on start and disposed immediately on stop
 // so Bluetooth headphones never remain stuck in low-bitrate HFP mode.
 final class AVAudioCaptureAdapter: @unchecked Sendable {
     private static let chunkByteCount = 640 // 20ms @ 16kHz mono Int16LE
@@ -76,9 +75,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
 
     private let outboxLock = NSLock()
     private var outbox: [(gen: UInt64, item: OutboxItem)] = []
-    private var engine: AVAudioEngine?
+    private var halSession: HALInputSession?
     private var consumeTimer: DispatchSourceTimer?
     private var callbacks: AudioCaptureCallbacks?
+    private var currentActiveUID: String?
+    private var currentActiveName: String?
+    var onFallbackDevice: (@Sendable (UInt64, String) -> Void)?
 
     init() {
         tapScratch = .allocate(capacity: 4_096)
@@ -86,12 +88,18 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     }
 
     deinit {
+        halSession?.stopAndDispose()
         tapScratch.deinitialize(count: 4_096)
         tapScratch.deallocate()
     }
 
     @discardableResult
-    func start(recordWAV: Bool = true, callbacks: AudioCaptureCallbacks) -> UInt64 {
+    func start(
+        recordWAV: Bool = true,
+        microphoneMode: MicrophoneMode = .autoBuiltIn,
+        selectedMicrophoneUID: String? = nil,
+        callbacks: AudioCaptureCallbacks
+    ) -> UInt64 {
         let gen = consumerQueue.sync { () -> UInt64 in
             self.captureGeneration &+= 1
             let nextGen = self.captureGeneration
@@ -109,7 +117,13 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         }
         let sessionEpoch = ring.advanceSessionEpoch()
         controlQueue.async { [weak self] in
-            self?.startEngineLocked(generation: gen, sessionEpoch: sessionEpoch, onStartResult: callbacks.onStartResult)
+            self?.startEngineLocked(
+                generation: gen,
+                sessionEpoch: sessionEpoch,
+                microphoneMode: microphoneMode,
+                selectedMicrophoneUID: selectedMicrophoneUID,
+                onStartResult: callbacks.onStartResult
+            )
         }
         startConsumerTimer(generation: gen, sessionEpoch: sessionEpoch)
         return gen
@@ -208,88 +222,48 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         }
     }
 
+    func currentActiveDeviceUID() -> String? {
+        outboxLock.withLock { currentActiveUID }
+    }
+
     private func startEngineLocked(
         generation: UInt64,
         sessionEpoch: UInt64,
+        microphoneMode: MicrophoneMode,
+        selectedMicrophoneUID: String?,
         onStartResult: @escaping @Sendable (UInt64, Result<Void, Error>) -> Void
     ) {
         teardownEngineLocked()
-        let nextEngine = AVAudioEngine()
-        let inputNode = nextEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            onStartResult(generation, .failure(AudioCaptureStartError.invalidInputFormat))
-            return
-        }
-        let capturedRing = ring
-        let scratch = tapScratch
-        var swiftError: Error?
-        let objCErr = QuillCatchObjCException {
-            inputNode.installTap(onBus: 0, bufferSize: 1_024, format: nil) { buffer, _ in
-                Self.copyIntoRing(buffer: buffer, ring: capturedRing, scratch: scratch, sessionEpoch: sessionEpoch)
+        do {
+            let session = halSession ?? HALInputSession(scratch: tapScratch)
+            halSession = session
+            let report = try session.start(
+                mode: microphoneMode,
+                selectedUID: selectedMicrophoneUID,
+                ring: ring,
+                sessionEpoch: sessionEpoch
+            )
+            outboxLock.withLock {
+                currentActiveUID = report.deviceUID
+                currentActiveName = report.deviceName
             }
-            nextEngine.prepare()
-            do {
-                try nextEngine.start()
-            } catch {
-                swiftError = error
+            if report.didFallback, let name = report.deviceName {
+                onFallbackDevice?(generation, name)
             }
-        }
-        if objCErr == nil && swiftError == nil {
-            engine = nextEngine
             onStartResult(generation, .success(()))
-        } else {
-            _ = QuillCatchObjCException {
-                inputNode.removeTap(onBus: 0)
-                nextEngine.stop()
-            }
-            let detail = swiftError?.localizedDescription ?? objCErr?.localizedDescription ?? "unknown"
-            onStartResult(generation, .failure(AudioCaptureStartError.engineStartFailed(detail)))
+        } catch let err as AudioCaptureStartError {
+            onStartResult(generation, .failure(err))
+        } catch {
+            onStartResult(generation, .failure(AudioCaptureStartError.engineStartFailed(error.localizedDescription)))
         }
     }
 
     private func teardownEngineLocked() {
-        guard let current = engine else { return }
-        _ = QuillCatchObjCException {
-            current.inputNode.removeTap(onBus: 0)
-            current.stop()
+        halSession?.stopAndDispose()
+        outboxLock.withLock {
+            currentActiveUID = nil
+            currentActiveName = nil
         }
-        engine = nil
-    }
-
-    nonisolated private static func copyIntoRing(
-        buffer: AVAudioPCMBuffer,
-        ring: AudioRingBuffer,
-        scratch: UnsafeMutablePointer<Float>,
-        sessionEpoch: UInt64
-    ) {
-        let frameLength = Int(buffer.frameLength)
-        guard frameLength > 0, let channelData = buffer.floatChannelData else { return }
-        let channels = Int(buffer.format.channelCount)
-        guard channels > 0 else { return }
-        let clampedCount = min(frameLength, ring.maxSamplesPerFrame)
-        if buffer.format.isInterleaved {
-            AudioDownmixer.downmixInterleaved(
-                source: channelData[0],
-                channelCount: channels,
-                frameCount: clampedCount,
-                into: scratch
-            )
-        } else {
-            AudioDownmixer.downmixPlanar(
-                channels: channelData,
-                channelCount: channels,
-                frameCount: clampedCount,
-                into: scratch
-            )
-        }
-        let pointer = UnsafeBufferPointer(start: scratch, count: clampedCount)
-        _ = ring.writeFrame(
-            samples: pointer,
-            sampleRate: buffer.format.sampleRate,
-            channelCount: UInt16(channels),
-            sessionEpoch: sessionEpoch
-        )
     }
 
     private func startConsumerTimer(generation: UInt64, sessionEpoch: UInt64) {

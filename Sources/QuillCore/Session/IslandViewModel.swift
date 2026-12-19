@@ -24,6 +24,7 @@ public final class IslandViewModel {
     public var isConnecting = false
     public var isLocalOnly = false
     public var isBatchFallback = false
+    public var isCommandMode = false
     public var noAudioWarning = false
     public var outputLanguageBadge: String?
     public var pendingCopyText: String?
@@ -59,6 +60,7 @@ public final class IslandViewModel {
         self.isConnecting = false
         self.isLocalOnly = false
         self.isBatchFallback = false
+        self.isCommandMode = false
         self.noAudioWarning = false
         self.outputLanguageBadge = nil
         self.pendingCopyText = nil
@@ -83,6 +85,7 @@ public final class IslandViewModel {
         self.isConnecting = false
         self.isLocalOnly = false
         self.isBatchFallback = false
+        self.isCommandMode = false
         self.noAudioWarning = false
         self.pendingCopyText = copyableText.flatMap { $0.isEmpty ? nil : $0 }
         return toastGeneration

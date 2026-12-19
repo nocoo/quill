@@ -68,8 +68,9 @@ extension AppDelegate {
     }
 
     func handleShortcut(_ event: ShortcutEvent) {
+        let effectiveEvent = enrichCommandEventIfNeeded(event)
         let wasIdle = coordinator.currentShortcutState == .idle
-        let action = coordinator.handleShortcutEvent(event)
+        let action = coordinator.handleShortcutEvent(effectiveEvent)
         if wasIdle && coordinator.currentShortcutState != .idle {
             activeFinishTask = nil
             finishGeneration &+= 1
@@ -153,6 +154,43 @@ extension AppDelegate {
         for chunk in queued {
             coordinator.appendRealtimePCM(chunk)
         }
+    }
+
+    private func enrichCommandEventIfNeeded(_ event: ShortcutEvent) -> ShortcutEvent {
+        guard coordinator.currentShortcutState == .idle else { return event }
+        switch event {
+        case .commandShortcutDown(_, let nowMs):
+            let probe = prepareCommandProbe()
+            return .commandShortcutDown(hasReadableSelection: probe, nowMs: nowMs)
+        case .commandChordCompleted(_, let nowMs):
+            let probe = prepareCommandProbe()
+            return .commandChordCompleted(hasReadableSelection: probe, nowMs: nowMs)
+        default:
+            return event
+        }
+    }
+
+    private func prepareCommandProbe() -> Bool {
+        let probe = pasteboardAdapter.probeCommandSelection(generation: coordinator.currentGeneration)
+        if probe.rejectionMessage != nil {
+            coordinator.setPendingCommandProbe(probe)
+            return false
+        }
+        guard let selected = probe.selectedText, !selected.isEmpty else {
+            coordinator.setPendingCommandProbe(probe)
+            return false
+        }
+        if !snapshotCache.config().llmEnabled {
+            let blocked = CommandSelectionProbe(
+                snapshot: .none,
+                capturedSnapshot: probe.capturedSnapshot,
+                rejectionMessage: "指令模式需要启用本机精校"
+            )
+            coordinator.setPendingCommandProbe(blocked)
+            return false
+        }
+        coordinator.setPendingCommandProbe(probe)
+        return true
     }
 
     var lastResult: String? {

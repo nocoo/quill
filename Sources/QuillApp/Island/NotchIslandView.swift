@@ -11,7 +11,7 @@ extension IslandViewModel {
     var islandAction: IslandAction? {
         switch phase {
         case .listeningCompact, .listeningExpanded: isLatched ? .stop : nil
-        case .refining: preview.isEmpty ? nil : .insertPreview
+        case .refining: (preview.isEmpty || isCommandMode) ? nil : .insertPreview
         case .feedback: pendingCopyText == nil ? nil : .copy
         case .hidden, .committed: nil
         }

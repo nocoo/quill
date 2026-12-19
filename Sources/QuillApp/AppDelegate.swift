@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
     private var configDirWatcher: ConfigDirectoryWatcher?
+    private var inputDeviceWatcher: InputDeviceWatcher?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -76,7 +77,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startHotkeyMonitor()
         syncPermissionPollTimer()
         startConfigDirectoryWatcher()
+        startInputDeviceWatcher()
         prewarmRealtimeIfNeeded()
+    }
+
+    private func startInputDeviceWatcher() {
+        inputDeviceWatcher?.stop()
+        let watcher = InputDeviceWatcher { [weak self] devices in
+            guard let self else { return }
+            self.activeSettingsVM?.applyMicrophones(devices)
+            if self.isAudioRunning,
+               let activeUID = self.audioAdapter.currentActiveDeviceUID(),
+               !devices.contains(where: { $0.uid == activeUID }) {
+                self.finishSession()
+                let noticeGen = self.coordinator.islandVM.showTransientNotice("麦克风已断开 · 已自动收尾")
+                self.islandController.presentIfNeeded()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+                    self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
+                }
+            }
+        }
+        watcher.start()
+        inputDeviceWatcher = watcher
+        audioAdapter.onFallbackDevice = { [weak self] gen, fallbackName in
+            Task { @MainActor [weak self] in
+                guard let self, gen == self.activeCaptureGeneration else { return }
+                let noticeGen = self.coordinator.islandVM.showTransientNotice("指定麦克风未连接 · 暂用 \(fallbackName)")
+                self.islandController.presentIfNeeded()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+                    self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
+                }
+            }
+        }
     }
 
     private func startConfigDirectoryWatcher() {
@@ -125,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopTimers()
         stopPermissionPollTimer()
         stopConfigDirectoryWatcher()
+        inputDeviceWatcher?.stop()
+        inputDeviceWatcher = nil
         menuBarController?.dismiss()
         audioAdapter.abort()
         if !coordinator.restoreOwnedPasteboardOnTerminate() {

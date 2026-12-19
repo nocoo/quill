@@ -18,6 +18,7 @@ public final class SettingsViewModel {
     public private(set) var hotwords: [String] = []
     public private(set) var vocabularyMappings: [VocabularyMapping] = []
     public private(set) var hotwordStatusText: String = "暂无提取记录"
+    public private(set) var availableMicrophones: [AudioInputDeviceInfo] = []
     public var selectedTab: SettingsTab = .overview
     public var statusMessage: String?
     public var keyFeedbackMessage: String?
@@ -34,6 +35,7 @@ public final class SettingsViewModel {
     private let credentialProvider: (any LarkyCredentialProviding)?
     private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
     private let diagnosticProvider: (@Sendable () -> String)?
+    private let microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])?
     private var probeGeneration: UInt64 = 0
 
     public init(
@@ -48,7 +50,8 @@ public final class SettingsViewModel {
         onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)? = nil,
         hotwordStore: (any HotwordStoreProviding)? = nil,
         onConfigUpdated: ((QuillConfig) -> Void)? = nil,
-        onVocabularyUpdated: ((HotwordVocabulary) -> Void)? = nil
+        onVocabularyUpdated: ((HotwordVocabulary) -> Void)? = nil,
+        microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])? = nil
     ) {
         self.store = store
         self.hotwordStore = hotwordStore
@@ -62,6 +65,7 @@ public final class SettingsViewModel {
         self.credentialProvider = credentialProvider
         self.probeRunner = probeRunner
         self.diagnosticProvider = diagnosticProvider
+        self.microphonesReader = microphonesReader
         let savedConfig = try? store.loadConfig()
         self.config = savedConfig ?? QuillConfig()
         self.permissions = permissionsReader()
@@ -71,12 +75,36 @@ public final class SettingsViewModel {
         if let savedConfig { onShortcutChanged?(savedConfig.primaryShortcut, savedConfig.commandShortcut) }
         refreshCredentialStatus()
         refreshHotwords()
+        refreshMicrophones()
     }
 
     public func reload() {
         applyStoredConfig((try? store.loadConfig()) ?? config, reloading: true)
         refreshPermissions()
         refreshHotwords()
+        refreshMicrophones()
+    }
+
+    public func refreshMicrophones() {
+        if let microphonesReader {
+            availableMicrophones = microphonesReader()
+        }
+    }
+
+    public func applyMicrophones(_ devices: [AudioInputDeviceInfo]) {
+        availableMicrophones = devices
+    }
+
+    public var resolvedMicrophone: ResolvedMicrophone {
+        MicrophoneSelectionResolver.resolve(
+            mode: config.microphoneMode,
+            selectedUID: config.selectedMicrophoneUID,
+            devices: availableMicrophones
+        )
+    }
+
+    public var resolvedMicrophoneName: String {
+        resolvedMicrophone.device?.name ?? "未检测到输入设备"
     }
 
     public func refreshHotwords() {

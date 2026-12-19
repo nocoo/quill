@@ -185,6 +185,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var islandDisplayMode: IslandDisplayMode
     public var showLiveTranscript: Bool
     public var muteBackgroundAudio: Bool
+    public var microphoneMode: MicrophoneMode
+    public var selectedMicrophoneUID: String?
     public var outputLanguage: OutputLanguage
     public var historyLimit: Int
 
@@ -205,6 +207,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         islandDisplayMode: IslandDisplayMode = .followFocusedScreen,
         showLiveTranscript: Bool = true,
         muteBackgroundAudio: Bool = true,
+        microphoneMode: MicrophoneMode = .autoBuiltIn,
+        selectedMicrophoneUID: String? = nil,
         outputLanguage: OutputLanguage = .auto,
         historyLimit: Int = 50
     ) {
@@ -224,6 +228,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.islandDisplayMode = islandDisplayMode
         self.showLiveTranscript = showLiveTranscript
         self.muteBackgroundAudio = muteBackgroundAudio
+        self.microphoneMode = microphoneMode
+        self.selectedMicrophoneUID = selectedMicrophoneUID
         self.outputLanguage = outputLanguage
         self.historyLimit = historyLimit
     }
@@ -260,6 +266,9 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             ?? defaults.showLiveTranscript
         muteBackgroundAudio = try box.decodeIfPresent(Bool.self, forKey: .muteBackgroundAudio)
             ?? defaults.muteBackgroundAudio
+        microphoneMode = try box.decodeIfPresent(MicrophoneMode.self, forKey: .microphoneMode)
+            ?? defaults.microphoneMode
+        selectedMicrophoneUID = try box.decodeIfPresent(String.self, forKey: .selectedMicrophoneUID)
         outputLanguage = try box.decodeIfPresent(OutputLanguage.self, forKey: .outputLanguage)
             ?? defaults.outputLanguage
         historyLimit = try box.decodeIfPresent(Int.self, forKey: .historyLimit) ?? defaults.historyLimit
@@ -293,6 +302,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         var candidate = self
         if try candidate.applyScalar(key: key, value: value)
             || candidate.applyEnumKey(key: key, value: value)
+            || candidate.applyShortcutKey(key: key, value: value)
             || candidate.applyLLMKey(key: key, value: value) {
             try candidate.validate()
             self = candidate
@@ -301,14 +311,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         throw ConfigError.unknownKey(key)
     }
 
-    private mutating func applyEnumKey(key: String, value: String) throws -> Bool {
+    private mutating func applyShortcutKey(key: String, value: String) throws -> Bool {
         switch key {
-        case "engineMode":
-            engineMode = try Self.parseRaw(EngineMode.self, key: key, value: value)
-        case "hybridMergeStrategy":
-            hybridMergeStrategy = try Self.parseRaw(HybridMergeStrategy.self, key: key, value: value)
-        case "activationMode":
-            activationMode = try Self.parseRaw(ActivationMode.self, key: key, value: value)
         case "primaryShortcut":
             guard let spec = ShortcutSpec.parseCLI(value) else {
                 throw ConfigError.invalidValue(key: key, value: value)
@@ -319,8 +323,24 @@ public struct QuillConfig: Codable, Sendable, Equatable {
                 throw ConfigError.invalidValue(key: key, value: value)
             }
             commandShortcut = spec
+        default:
+            return false
+        }
+        return true
+    }
+
+    private mutating func applyEnumKey(key: String, value: String) throws -> Bool {
+        switch key {
+        case "engineMode":
+            engineMode = try Self.parseRaw(EngineMode.self, key: key, value: value)
+        case "hybridMergeStrategy":
+            hybridMergeStrategy = try Self.parseRaw(HybridMergeStrategy.self, key: key, value: value)
+        case "activationMode":
+            activationMode = try Self.parseRaw(ActivationMode.self, key: key, value: value)
         case "islandDisplayMode":
             islandDisplayMode = try Self.parseRaw(IslandDisplayMode.self, key: key, value: value)
+        case "microphoneMode":
+            microphoneMode = try Self.parseRaw(MicrophoneMode.self, key: key, value: value)
         case "outputLanguage":
             outputLanguage = try Self.parseRaw(OutputLanguage.self, key: key, value: value)
         default:
@@ -339,6 +359,9 @@ public struct QuillConfig: Codable, Sendable, Equatable {
                 throw ConfigError.invalidValue(key: key, value: value)
             }
             llmModel = trimmed
+        case "selectedMicrophoneUID":
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            selectedMicrophoneUID = trimmed.isEmpty ? nil : trimmed
         default:
             return false
         }

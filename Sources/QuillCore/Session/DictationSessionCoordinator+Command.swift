@@ -1,0 +1,134 @@
+import Foundation
+
+extension DictationSessionCoordinator {
+    public var isCommandModeActive: Bool {
+        activeCommandContext != nil
+    }
+
+    public func setPendingCommandProbe(_ probe: CommandSelectionProbe?) {
+        pendingCommandProbe = probe
+    }
+
+    func promotePendingCommandProbeIfPresent() {
+        guard let probe = pendingCommandProbe else { return }
+        pendingCommandProbe = nil
+        guard let text = probe.selectedText, !text.isEmpty else { return }
+        activeCommandContext = CommandTargetContext(
+            selectedText: text,
+            isDirectAXWritable: probe.isDirectAXWritable,
+            allowsVerifiedPasteReplace: probe.isEditablePasteCandidate,
+            capturedSnapshot: probe.capturedSnapshot
+        )
+        capturedSnapshot = probe.capturedSnapshot
+    }
+
+    func applyCommandPresentationIfNeeded() {
+        guard let ctx = activeCommandContext else { return }
+        islandVM.isCommandMode = true
+        islandVM.outputLanguageBadge = "指令·\(ctx.selectedText.count)字"
+    }
+
+    func finishCommandSession(
+        rtText: String?,
+        batchText: String?,
+        batchMs: Int?,
+        startedAt: Date,
+        token: UInt64
+    ) async -> InsertionOutcome {
+        guard let ctx = activeCommandContext else {
+            return .deniedNoWrite(.cancelled)
+        }
+        let config = configProvider()
+        let rtClean = rtText.map(TextNormalizer.cleanRealtimeOutput) ?? ""
+        let batchClean = batchText.map(TextNormalizer.cleanRealtimeOutput) ?? ""
+        guard !rtClean.isEmpty || !batchClean.isEmpty else {
+            resetActiveSessionState(reason: .cancelled)
+            _ = islandVM.showFeedback(message: "未检测到清晰指令", tone: .info, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        }
+        guard config.llmEnabled, let postProcessor else {
+            resetActiveSessionState(reason: .cancelled)
+            _ = islandVM.showFeedback(
+                message: "指令模式需要启用本机精校",
+                tone: .warning,
+                geometry: geometryProvider()
+            )
+            return .deniedNoWrite(.cancelled)
+        }
+        let input = CommandCleanupInput(
+            instructionRT: rtClean.isEmpty ? nil : rtClean,
+            instructionBatch: batchClean.isEmpty ? nil : batchClean,
+            selectedText: ctx.selectedText,
+            vocabulary: vocabularyProvider?() ?? [],
+            mappings: vocabularyMappingsProvider?() ?? []
+        )
+        let res = await postProcessor.executeCommand(input, config: config)
+        guard token == realtimeSessionToken, !Task.isCancelled else {
+            return .deniedNoWrite(.cancelled)
+        }
+        recordCommandMetrics(startedAt: startedAt, batchMs: batchMs, llmMs: res.latencyMs)
+        guard res.outcome == .cleaned, !res.text.isEmpty else {
+            resetActiveSessionState(reason: .cancelled)
+            _ = islandVM.showFeedback(
+                message: "指令执行失败 · 已保留原选区",
+                tone: .error,
+                geometry: geometryProvider()
+            )
+            return .deniedNoWrite(.cancelled)
+        }
+        return await deliverCommandResult(res.text, context: ctx, token: token)
+    }
+
+    private func recordCommandMetrics(startedAt: Date, batchMs: Int?, llmMs: Int?) {
+        let finishMs = max(0, Int(Date().timeIntervalSince(startedAt) * 1_000.0))
+        recordLatencyMetrics(RealtimeLatencyMetrics(
+            connectMs: pendingRealtimeMetrics?.connectMs ?? 0,
+            firstTextMs: pendingRealtimeMetrics?.firstTextMs,
+            finishMs: finishMs,
+            reusedConnection: pendingRealtimeMetrics?.reusedConnection ?? false,
+            batchMs: batchMs,
+            llmMs: llmMs,
+            strategyLabel: "选区指令"
+        ))
+    }
+
+    private func deliverCommandResult(
+        _ resultText: String,
+        context: CommandTargetContext,
+        token: UInt64
+    ) async -> InsertionOutcome {
+        let mode: InsertionMode
+        if context.isDirectAXWritable {
+            mode = .command(expectedSelectedText: context.selectedText)
+        } else if context.allowsVerifiedPasteReplace {
+            mode = .commandVerifiedSelectionPaste(expectedSelectedText: context.selectedText)
+        } else {
+            resetActiveSessionState()
+            lastTranscript = resultText
+            _ = islandVM.showFeedback(
+                message: "只读选区已生成 · 点击复制",
+                tone: .info,
+                geometry: geometryProvider(),
+                copyableText: resultText
+            )
+            return .heldClipboardCommandPreview
+        }
+        guard claimToken(&claimedInsertTokens, token) else {
+            return .deniedNoWrite(.cancelled)
+        }
+        let myInsertID = activeInsertID
+        let captured = context.capturedSnapshot.withGeneration(currentGeneration)
+        let outcome = await performInsertion(
+            text: resultText,
+            capturedOverride: captured,
+            ownerInsertID: myInsertID,
+            mode: mode
+        )
+        guard token == realtimeSessionToken, myInsertID == activeInsertID, !Task.isCancelled else {
+            return .deniedNoWrite(.cancelled)
+        }
+        resetActiveSessionState()
+        presentInsertionFeedback(outcome: outcome, text: resultText, partialWarning: false)
+        return outcome
+    }
+}

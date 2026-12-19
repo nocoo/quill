@@ -53,6 +53,8 @@ public final class DictationSessionCoordinator {
     private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     var capturedSnapshot: TargetIdentitySnapshot?
+    var pendingCommandProbe: CommandSelectionProbe?
+    var activeCommandContext: CommandTargetContext?
     var activeRealtimeClient: (any RealtimeDictationClient)?
     var rtOutboundContinuation: AsyncStream<RTOutboundEvent>.Continuation?
     var rtOutboundTask: Task<Void, Never>?
@@ -268,9 +270,10 @@ extension DictationSessionCoordinator {
         case .commitStreamingNow:
             pendingSkipWaitCommit = captureSkipWaitCommitSynchronously()
         case .rejectCommandBeforeNetwork:
+            let rejectMsg = pendingCommandProbe?.rejectionMessage
+                ?? "当前无可读选区 · 请先选中文字再使用指令快捷键"
             teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .none)
-            let msg = "当前无可读选区 · 请从菜单触发剪贴板指令"
-            _ = islandVM.showFeedback(message: msg, tone: .info, geometry: geometryProvider())
+            _ = islandVM.showFeedback(message: rejectMsg, tone: .info, geometry: geometryProvider())
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
             teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .none)
             _ = islandVM.beginCollapse()
@@ -280,6 +283,7 @@ extension DictationSessionCoordinator {
     }
 
     private func beginConfiguredSession(isLatched: Bool) {
+        promotePendingCommandProbeIfPresent()
         let config = configProvider()
         switch config.engineMode {
         case .rtOnly, .hybrid:
@@ -333,6 +337,7 @@ extension DictationSessionCoordinator {
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
         islandVM.outputLanguageBadge = config.outputLanguage.badge
+        applyCommandPresentationIfNeeded()
         islandVM.isLatched = isLatched
         islandVM.isConnecting = true
         onPhaseChanged?()
@@ -356,7 +361,8 @@ extension DictationSessionCoordinator {
     func performInsertion(
         text: String,
         capturedOverride: TargetIdentitySnapshot? = nil,
-        ownerInsertID: UInt64? = nil
+        ownerInsertID: UInt64? = nil,
+        mode: InsertionMode = .dictation
     ) async -> InsertionOutcome {
         let resolvedInsertID = ownerInsertID ?? activeInsertID
         let captured = (capturedOverride ?? capturedSnapshot ?? snapshotProvider())
@@ -366,7 +372,7 @@ extension DictationSessionCoordinator {
         let outcome = await insertionEngine.insertAsync(
             text: text,
             captured: captured,
-            mode: .dictation,
+            mode: mode,
             backend: insertionBackend,
             settleDelay: pasteSettleDelay,
             scheduleRestore: restoreScheduler
@@ -419,6 +425,8 @@ extension DictationSessionCoordinator {
         activeMetricsSession = nil
         if clearSnapshot {
             capturedSnapshot = nil
+            pendingCommandProbe = nil
+            activeCommandContext = nil
             activeSessionAPIKey = ""
         }
         let outboundCont = rtOutboundContinuation

@@ -40,10 +40,81 @@ struct SettingsEnginePage: View {
                     .padding(.leading, 5)
             }
             processing
+            microphone
             GatewaySettings(vm: vm, onConfigChanged: onConfigChanged)
             connection
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.engineMode)
+        .onAppear { vm.refreshMicrophones() }
+    }
+
+    private var microphoneOptions: [(value: String, title: String)] {
+        var options = vm.availableMicrophones.map { device -> (String, String) in
+            var tags: [String] = []
+            if device.isBuiltIn { tags.append("内建") }
+            if device.isDefault { tags.append("默认") }
+            let suffix = tags.isEmpty ? "" : " · \(tags.joined(separator: "/"))"
+            return (device.uid, "\(device.name)\(suffix)")
+        }
+        if let saved = vm.config.selectedMicrophoneUID,
+           !saved.isEmpty,
+           !options.contains(where: { $0.0 == saved }) {
+            options.insert((saved, "未连接 · \(saved.prefix(16))"), at: 0)
+        }
+        return options
+    }
+
+    private var microphoneDetail: String {
+        let resolved = vm.resolvedMicrophone
+        let current = resolved.device?.name ?? "未检测到输入设备"
+        if resolved.didFallback {
+            return "指定设备未连接 · 暂用 \(current)"
+        }
+        switch vm.config.microphoneMode {
+        case .autoBuiltIn: return "当前：\(current)（防蓝牙抢麦与音质下降）"
+        case .systemDefault: return "当前：\(current)（跟随系统默认输入）"
+        case .specific: return "当前：\(current)（按设备 UID 锁定）"
+        }
+    }
+
+    private var microphone: some View {
+        PreferenceGroup("麦克风") {
+            PreferenceRow("输入策略", detail: microphoneDetail, symbol: "mic") {
+                QuillSegmentedPicker(
+                    options: MicrophoneMode.allCases.map { ($0, $0.title) },
+                    selection: Binding(
+                        get: { vm.config.microphoneMode },
+                        set: { mode in
+                            vm.applyConfig(key: "microphoneMode", value: mode.rawValue)
+                            if mode == .specific,
+                               vm.config.selectedMicrophoneUID == nil,
+                               let first = vm.resolvedMicrophone.device?.uid {
+                                vm.applyConfig(key: "selectedMicrophoneUID", value: first)
+                            }
+                            onConfigChanged()
+                        }
+                    )
+                )
+                .frame(width: 298)
+            }
+            if vm.config.microphoneMode == .specific {
+                Divider()
+                PreferenceRow("输入设备", detail: "断开时自动回退内建或系统默认", symbol: "headphones") {
+                    QuillSelectMenu(
+                        title: "输入设备",
+                        options: microphoneOptions.isEmpty ? [("", "未检测到设备")] : microphoneOptions,
+                        selection: Binding(
+                            get: { vm.config.selectedMicrophoneUID ?? vm.resolvedMicrophone.device?.uid ?? "" },
+                            set: { uid in
+                                vm.applyConfig(key: "selectedMicrophoneUID", value: uid)
+                                onConfigChanged()
+                            }
+                        ),
+                        width: 256
+                    )
+                }
+            }
+        }
     }
 
     private var modeDetail: String {

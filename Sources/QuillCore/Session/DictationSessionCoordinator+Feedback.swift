@@ -60,4 +60,57 @@ extension DictationSessionCoordinator {
         }
         return "实时识别失败 · \(ErrorSanitizer.redact(raw, apiKey: apiKey).prefix(40))"
     }
+
+    func scheduleHotwordExtraction(
+        from text: String,
+        proposedTerms: [String],
+        needsFastPass: Bool,
+        token: UInt64
+    ) {
+        let config = configProvider()
+        guard config.llmEnabled, let postProcessor, let onHotwordsExtracted else { return }
+        guard claimToken(&shadowOwnerTokens, token) else { return }
+        let existing = vocabularyProvider?() ?? []
+        let mappings = vocabularyMappingsProvider?() ?? []
+        let statusCB = onHotwordStatus
+        Task.detached(priority: .utility) {
+            guard !Task.isCancelled else { return }
+            var workingText = text
+            var terms = proposedTerms
+            if needsFastPass {
+                let fast = await postProcessor.cleanup(
+                    rtText: nil,
+                    batchText: text,
+                    config: config,
+                    vocabulary: existing,
+                    mappings: mappings
+                )
+                guard !Task.isCancelled else { return }
+                if !fast.text.isEmpty { workingText = fast.text }
+                terms.append(contentsOf: fast.candidateTerms)
+            }
+            let candidates = MagpieCleanupClient.mergeHotwordCandidates(
+                proposed: terms,
+                transcript: workingText,
+                existing: existing
+            )
+            guard !candidates.isEmpty else {
+                await MainActor.run { statusCB?("上次提取：未发现新候选热词") }
+                return
+            }
+            let extracted = await postProcessor.extractHotwords(
+                from: workingText,
+                candidates: candidates,
+                config: config
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if !extracted.isEmpty {
+                    onHotwordsExtracted(extracted)
+                }
+                let detail = extracted.isEmpty ? "Decision 未保留" : extracted.joined(separator: ", ")
+                statusCB?("上次提取：候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）")
+            }
+        }
+    }
 }

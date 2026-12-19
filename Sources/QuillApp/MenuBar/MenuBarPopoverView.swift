@@ -97,9 +97,9 @@ struct MenuBarPopoverView: View {
             MenuDetail(
                 symbol: "mic",
                 name: "麦克风",
-                value: vm.permissions.canCaptureRealAudio ? "已授权" : "待授权",
-                color: vm.permissions.canCaptureRealAudio ? QuillTheme.success : QuillTheme.caution
-            ) { perform(.settings(.shortcuts)) }
+                value: vm.permissions.canCaptureRealAudio ? vm.resolvedMicrophoneName : "待授权",
+                color: vm.permissions.canCaptureRealAudio ? QuillTheme.detail : QuillTheme.caution
+            ) { perform(.settings(vm.permissions.canCaptureRealAudio ? .engine : .shortcuts)) }
             MenuDetail(
                 symbol: "accessibility",
                 name: "辅助功能与文字插入",

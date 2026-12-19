@@ -98,7 +98,12 @@ extension AppDelegate {
         let callbacks = makeAudioCallbacks()
         isAudioRunning = true
         audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
-        activeCaptureGeneration = audioAdapter.start(recordWAV: needsWAV, callbacks: callbacks)
+        activeCaptureGeneration = audioAdapter.start(
+            recordWAV: needsWAV,
+            microphoneMode: cfg.microphoneMode,
+            selectedMicrophoneUID: cfg.selectedMicrophoneUID,
+            callbacks: callbacks
+        )
     }
 
     private func makeAudioCallbacks() -> AudioCaptureCallbacks {
@@ -367,12 +372,9 @@ extension AppDelegate {
                 self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
             },
             hotwordStore: store,
-            onConfigUpdated: { [weak self] cfg in
-                self?.snapshotCache.setConfig(cfg)
-            },
-            onVocabularyUpdated: { [weak self] vocab in
-                self?.snapshotCache.setVocabulary(vocab)
-            }
+            onConfigUpdated: { [weak self] cfg in self?.snapshotCache.setConfig(cfg) },
+            onVocabularyUpdated: { [weak self] vocab in self?.snapshotCache.setVocabulary(vocab) },
+            microphonesReader: { AudioInputDeviceManager.listInputDevices() }
         )
     }
 }

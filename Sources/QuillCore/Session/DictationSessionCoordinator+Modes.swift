@@ -40,6 +40,7 @@ extension DictationSessionCoordinator {
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
         islandVM.outputLanguageBadge = config.outputLanguage.badge
+        applyCommandPresentationIfNeeded()
         islandVM.isLocalOnly = true
         islandVM.isLatched = isLatched
         islandVM.isConnecting = false
@@ -79,6 +80,17 @@ extension DictationSessionCoordinator {
     }
 
     private func refineRealtimeResult(_ result: RealtimeTranscriptResult, token: UInt64) async -> InsertionOutcome {
+        let start = Date()
+        if activeCommandContext != nil {
+            let rtText: String? = if case .usable(let text, _) = result { text } else { nil }
+            return await finishCommandSession(
+                rtText: rtText,
+                batchText: nil,
+                batchMs: nil,
+                startedAt: start,
+                token: token
+            )
+        }
         let config = configProvider()
         guard case .usable(let rawText, let completeness) = result,
               let postProcessor, config.llmEnabled else {
@@ -140,6 +152,19 @@ extension DictationSessionCoordinator {
         let vocabulary = vocabularyProvider?() ?? []
         let mappings = vocabularyMappingsProvider?() ?? []
         let start = Date()
+        if activeCommandContext != nil {
+            let batchResult = await batchClient.transcribe(wavData: wavData)
+            let batchMs = max(0, Int(Date().timeIntervalSince(start) * 1_000.0))
+            let batchText: String? = if case .usable(let text, _) = batchResult { text } else { nil }
+            guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
+            return await finishCommandSession(
+                rtText: nil,
+                batchText: batchText,
+                batchMs: batchMs,
+                startedAt: start,
+                token: token
+            )
+        }
         let outcome = await DualEnginePostProcessor.runBatchOnly(
             wavData: wavData,
             batchClient: batchClient,
@@ -190,9 +215,37 @@ extension DictationSessionCoordinator {
         guard token == realtimeSessionToken || endedReasons[token] == .committedPreview, !Task.isCancelled else {
             return .deniedNoWrite(.cancelled)
         }
+        return await finalizeHybridResults(
+            rtResult: rtResult,
+            batchResult: batchResult,
+            batchMs: batchMs,
+            token: token,
+            startedAt: start
+        )
+    }
+
+    private func finalizeHybridResults(
+        rtResult: RealtimeTranscriptResult,
+        batchResult: RealtimeTranscriptResult,
+        batchMs: Int?,
+        token: UInt64,
+        startedAt: Date
+    ) async -> InsertionOutcome {
+        if activeCommandContext != nil {
+            let rtText: String? = if case .usable(let text, _) = rtResult { text } else { nil }
+            let batchText: String? = if case .usable(let text, _) = batchResult { text } else { nil }
+            return await finishCommandSession(
+                rtText: rtText,
+                batchText: batchText,
+                batchMs: batchMs,
+                startedAt: startedAt,
+                token: token
+            )
+        }
         guard claimToken(&fastClaimedTokens, token) else {
             return .deniedNoWrite(.cancelled)
         }
+        let config = configProvider()
         let outcome = await DualEnginePostProcessor.runHybrid(
             rtResult: rtResult,
             batchResult: batchResult,
@@ -202,7 +255,7 @@ extension DictationSessionCoordinator {
             vocabulary: vocabularyProvider?() ?? [],
             mappings: vocabularyMappingsProvider?() ?? []
         )
-        return await finalizeDualOutcome(outcome, token: token, startedAt: start, isHybrid: true, config: config)
+        return await finalizeDualOutcome(outcome, token: token, startedAt: startedAt, isHybrid: true, config: config)
     }
 
     private func runHybridPair(
@@ -415,59 +468,6 @@ extension DictationSessionCoordinator {
             resetActiveSessionState()
             _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
-        }
-    }
-
-    private func scheduleHotwordExtraction(
-        from text: String,
-        proposedTerms: [String],
-        needsFastPass: Bool,
-        token: UInt64
-    ) {
-        let config = configProvider()
-        guard config.llmEnabled, let postProcessor, let onHotwordsExtracted else { return }
-        guard claimToken(&shadowOwnerTokens, token) else { return }
-        let existing = vocabularyProvider?() ?? []
-        let mappings = vocabularyMappingsProvider?() ?? []
-        let statusCB = onHotwordStatus
-        Task.detached(priority: .utility) {
-            guard !Task.isCancelled else { return }
-            var workingText = text
-            var terms = proposedTerms
-            if needsFastPass {
-                let fast = await postProcessor.cleanup(
-                    rtText: nil,
-                    batchText: text,
-                    config: config,
-                    vocabulary: existing,
-                    mappings: mappings
-                )
-                guard !Task.isCancelled else { return }
-                if !fast.text.isEmpty { workingText = fast.text }
-                terms.append(contentsOf: fast.candidateTerms)
-            }
-            let candidates = MagpieCleanupClient.mergeHotwordCandidates(
-                proposed: terms,
-                transcript: workingText,
-                existing: existing
-            )
-            guard !candidates.isEmpty else {
-                await MainActor.run { statusCB?("上次提取：未发现新候选热词") }
-                return
-            }
-            let extracted = await postProcessor.extractHotwords(
-                from: workingText,
-                candidates: candidates,
-                config: config
-            )
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                if !extracted.isEmpty {
-                    onHotwordsExtracted(extracted)
-                }
-                let detail = extracted.isEmpty ? "Decision 未保留" : extracted.joined(separator: ", ")
-                statusCB?("上次提取：候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）")
-            }
         }
     }
 

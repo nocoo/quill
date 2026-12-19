@@ -12,7 +12,7 @@ public struct MaiRealtimeConfig: Sendable, Equatable {
         apiKey: String,
         language: String? = nil,
         handshakeTimeoutSeconds: TimeInterval = 6.0,
-        drainMaxMs: Int = 2_500
+        drainMaxMs: Int = 3_500
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
@@ -74,6 +74,8 @@ public enum MaiRealtimeProtocol {
 
 public actor MaiRealtimeStreamClient {
     public static let maxPrebufferFrames = 512
+    // Pad 360 ms of trailing silence before final commit so the streaming decoder flushes its lookahead tail.
+    public static let finishTrailingSilenceBytes = 11_520
 
     enum StreamPhase {
         case connecting
@@ -328,6 +330,13 @@ public actor MaiRealtimeStreamClient {
             case .commitSegment:
                 await sendCommitIfNeeded()
             case .finish:
+                if ledger.hasUncommittedAudio {
+                    let silence = Data(count: Self.finishTrailingSilenceBytes)
+                    let ok = await sendRaw(MaiRealtimeProtocol.appendAudioJSON(pcmData: silence))
+                    if ok {
+                        ledger.recordAppended(byteCount: silence.count)
+                    }
+                }
                 await sendCommitIfNeeded()
             }
         }

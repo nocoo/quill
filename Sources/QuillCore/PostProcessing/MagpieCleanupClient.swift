@@ -57,6 +57,8 @@ public protocol TranscriptPostProcessor: Sendable {
         candidates: [String],
         config: QuillConfig
     ) async -> [String]
+
+    func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult
 }
 
 public extension TranscriptPostProcessor {
@@ -75,6 +77,10 @@ public extension TranscriptPostProcessor {
         config: QuillConfig
     ) async -> [String] {
         await extractHotwords(from: text, proposedTerms: candidates, existing: [], config: config)
+    }
+
+    func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult {
+        CleanupResult(text: "", outcome: .skipped)
     }
 }
 
