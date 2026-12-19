@@ -5,53 +5,97 @@ private struct SpectrumBarsView: View {
     let frame: AudioSpectrumFrame
     let isCompact: Bool
 
-    private var activeGradient: LinearGradient {
-        if frame.isAudioAlive {
-            return LinearGradient(
-                colors: [
-                    Color(red: 1.0, green: 0.99, blue: 0.96),
-                    Color(red: 0.90, green: 0.79, blue: 0.60)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        return LinearGradient(
-            colors: [
-                Color(red: 0.99, green: 0.76, blue: 0.32),
-                Color(red: 0.90, green: 0.54, blue: 0.18)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+    private struct BarPalette {
+        let top: Color
+        let bottom: Color
+        let glow: Color
     }
 
-    private let restHeights: [CGFloat] = [0.22, 0.36, 0.54, 0.68, 0.52, 0.34, 0.22]
+    private static let barPalettes: [BarPalette] = [
+        BarPalette(
+            top: Color(red: 0.45, green: 0.90, blue: 1.00),
+            bottom: Color(red: 0.14, green: 0.60, blue: 0.98),
+            glow: Color(red: 0.22, green: 0.74, blue: 0.98)
+        ),
+        BarPalette(
+            top: Color(red: 0.56, green: 0.74, blue: 1.00),
+            bottom: Color(red: 0.39, green: 0.40, blue: 0.96),
+            glow: Color(red: 0.46, green: 0.52, blue: 0.98)
+        ),
+        BarPalette(
+            top: Color(red: 0.78, green: 0.60, blue: 1.00),
+            bottom: Color(red: 0.58, green: 0.32, blue: 0.96),
+            glow: Color(red: 0.68, green: 0.44, blue: 0.98)
+        ),
+        BarPalette(
+            top: Color(red: 1.00, green: 0.62, blue: 0.80),
+            bottom: Color(red: 0.96, green: 0.28, blue: 0.54),
+            glow: Color(red: 0.98, green: 0.42, blue: 0.66)
+        ),
+        BarPalette(
+            top: Color(red: 1.00, green: 0.72, blue: 0.42),
+            bottom: Color(red: 0.96, green: 0.44, blue: 0.18),
+            glow: Color(red: 0.98, green: 0.56, blue: 0.28)
+        ),
+        BarPalette(
+            top: Color(red: 1.00, green: 0.90, blue: 0.42),
+            bottom: Color(red: 0.66, green: 0.88, blue: 0.24),
+            glow: Color(red: 0.86, green: 0.88, blue: 0.30)
+        ),
+        BarPalette(
+            top: Color(red: 0.42, green: 0.96, blue: 0.78),
+            bottom: Color(red: 0.08, green: 0.76, blue: 0.56),
+            glow: Color(red: 0.20, green: 0.86, blue: 0.66)
+        )
+    ]
+
+    private let restHeights: [CGFloat] = [0.46, 0.68, 0.88, 1.0, 0.86, 0.66, 0.44]
 
     var body: some View {
         TimelineView(.animation(paused: !frame.isAudioAlive)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 2.6) {
+            let hueDrift = Angle.degrees(sin(time * 0.95) * 18.0)
+            HStack(spacing: 3.2) {
                 ForEach(0..<AudioSpectrumFrame.bandCount, id: \.self) { index in
-                    let raw = index < frame.bands.count ? CGFloat(frame.bands[index]) : 0
-                    let breathe = 0.08 * CGFloat(sin(time * 4.4 + Double(index) * 0.75))
-                    let idle = max(0.18, restHeights[index] * (0.48 + breathe))
-                    let target = frame.isAudioAlive ? max(idle, min(1.0, raw * 1.15)) : 0.14
-                    let barHeight = (isCompact ? 3.0 : 2.5) + target * (isCompact ? 13.5 : 11.5)
-                    Capsule(style: .continuous)
-                        .fill(activeGradient)
-                        .frame(width: 2.7, height: barHeight)
-                        .shadow(
-                            color: frame.isAudioAlive
-                                ? Color(red: 0.96, green: 0.85, blue: 0.64).opacity(Double(target) * 0.35)
-                                : Color.orange.opacity(0.45),
-                            radius: 3
+                    let raw = index < frame.bands.count ? max(0, Double(frame.bands[index])) : 0
+                    let boosted = pow(raw, 0.75) * 1.35
+                    let waveA = sin(time * 5.6 - Double(index) * 0.72)
+                    let waveB = sin(time * 3.1 + Double(index) * 0.58)
+                    let ambient = (0.34 + 0.26 * waveA + 0.14 * waveB) * Double(restHeights[index])
+                    let target = frame.isAudioAlive
+                        ? CGFloat(max(0.24, min(1.0, max(ambient, boosted))))
+                        : 0.14
+                    let maxTravel: CGFloat = isCompact ? 19.5 : 17.5
+                    let barHeight = 4.0 + target * maxTravel
+                    let palette = Self.barPalettes[index % Self.barPalettes.count]
+                    let fill = frame.isAudioAlive
+                        ? LinearGradient(
+                            colors: [Color.white.opacity(0.92), palette.top, palette.bottom],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .animation(.interpolatingSpring(stiffness: 340, damping: 22), value: target)
+                        : LinearGradient(
+                            colors: [
+                                Color(red: 0.99, green: 0.76, blue: 0.32),
+                                Color(red: 0.90, green: 0.54, blue: 0.18)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    Capsule(style: .continuous)
+                        .fill(fill)
+                        .frame(width: 3.4, height: barHeight)
+                        .shadow(
+                            color: (frame.isAudioAlive ? palette.glow : Color.orange)
+                                .opacity(frame.isAudioAlive ? 0.58 : 0.45),
+                            radius: frame.isAudioAlive ? 4.5 : 3.0
+                        )
+                        .animation(.interpolatingSpring(stiffness: 360, damping: 20), value: target)
                 }
             }
+            .hueRotation(frame.isAudioAlive ? hueDrift : .zero)
         }
-        .frame(width: 38, height: 18)
+        .frame(width: 48, height: 26)
         .accessibilityLabel(frame.isAudioAlive ? "Live microphone spectrum" : "Dead microphone warning")
     }
 }
@@ -183,11 +227,11 @@ struct NotchIslandView: View {
         case .hidden, .committed:
             return notchWidth + topShoulder * 2
         case .listeningCompact:
-            return notchWidth + 128
+            return notchWidth + 152
         case .listeningExpanded:
-            return min(468, max(356, notchWidth + 216))
+            return min(476, max(372, notchWidth + 228))
         case .refining:
-            return notchWidth + 96
+            return notchWidth + 104
         case .feedback:
             return 376
         }
@@ -309,21 +353,33 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var ambientGlow: some View {
         if vm.phase == .listeningCompact || vm.phase == .listeningExpanded {
-            let energy = CGFloat(min(1.0, max(0.08, vm.spectrum.level)))
-            RadialGradient(
-                colors: [
-                    (vm.spectrum.isAudioAlive
-                        ? Color(red: 0.95, green: 0.84, blue: 0.62)
-                        : Color(red: 0.96, green: 0.56, blue: 0.16))
-                        .opacity(0.14 * Double(energy) * Double(max(0.35, descentProgress))),
-                    Color.clear
-                ],
-                center: .bottom,
-                startRadius: 4,
-                endRadius: 110
-            )
-            .allowsHitTesting(false)
-            .animation(.easeOut(duration: 0.18), value: energy)
+            let energy = CGFloat(min(1.0, max(0.22, vm.spectrum.level)))
+            let glowGradient = vm.spectrum.isAudioAlive
+                ? LinearGradient(
+                    colors: [
+                        Color(red: 0.22, green: 0.74, blue: 0.98).opacity(0.24 * Double(energy)),
+                        Color(red: 0.68, green: 0.44, blue: 0.98).opacity(0.20 * Double(energy)),
+                        Color(red: 0.98, green: 0.42, blue: 0.66).opacity(0.20 * Double(energy)),
+                        Color(red: 0.20, green: 0.86, blue: 0.66).opacity(0.16 * Double(energy))
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                : LinearGradient(
+                    colors: [Color.orange.opacity(0.18), Color.orange.opacity(0.10)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            glowGradient
+                .mask(
+                    LinearGradient(
+                        colors: [Color.clear, Color.black],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .allowsHitTesting(false)
+                .animation(.easeOut(duration: 0.18), value: energy)
         }
     }
 
@@ -354,11 +410,11 @@ struct NotchIslandView: View {
         HStack(spacing: 0) {
             if vm.phase != .hidden && vm.phase != .committed {
                 SpectrumBarsView(frame: vm.spectrum, isCompact: vm.phase == .listeningCompact)
-                    .frame(width: 44, alignment: .leading)
+                    .frame(width: 56, alignment: .leading)
                     .transition(.opacity.combined(with: .scale(scale: 0.82)))
                 Spacer(minLength: max(84, notchWidth - 26))
                 rightWing
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 48, alignment: .trailing)
                     .transition(.opacity.combined(with: .scale(scale: 0.82)))
             }
         }

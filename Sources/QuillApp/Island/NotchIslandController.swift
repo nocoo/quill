@@ -72,7 +72,7 @@ final class NotchIslandController {
         panel.ignoresMouseEvents = !interactive
         if interactive {
             let notchW = vm.geometry?.notchWidth ?? 186
-            let hitW = vm.phase == .listeningExpanded ? min(468, max(356, notchW + 216)) : notchW + 128
+            let hitW = vm.phase == .listeningExpanded ? min(476, max(372, notchW + 228)) : notchW + 152
             let notchH = vm.geometry?.notchHeight ?? 36
             let hitH = vm.phase == .listeningExpanded ? notchH + 44 : notchH + 2
             let x = (NotchGeometryResolver.panelWidth - hitW) * 0.5
