@@ -4,10 +4,30 @@ import SwiftUI
 struct SettingsRootView: View {
     @Bindable var vm: SettingsViewModel
     let onShortcutChanged: (ShortcutSpec, ShortcutSpec) -> Void
+    let onConfigChanged: () -> Void
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
     let onRunDemo: () -> Void
     @State private var selectedTab = 0
+    @State private var baseURLDraft: String
+    @State private var apiKeyDraft = ""
+
+    init(
+        vm: SettingsViewModel,
+        onShortcutChanged: @escaping (ShortcutSpec, ShortcutSpec) -> Void,
+        onConfigChanged: @escaping () -> Void,
+        onRevealApp: @escaping () -> Void,
+        onOpenAccessibilitySettings: @escaping () -> Void,
+        onRunDemo: @escaping () -> Void
+    ) {
+        self.vm = vm
+        self.onShortcutChanged = onShortcutChanged
+        self.onConfigChanged = onConfigChanged
+        self.onRevealApp = onRevealApp
+        self.onOpenAccessibilitySettings = onOpenAccessibilitySettings
+        self.onRunDemo = onRunDemo
+        _baseURLDraft = State(initialValue: vm.config.larkyBaseURL)
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -25,7 +45,7 @@ struct SettingsRootView: View {
                 .tag(3)
         }
         .padding(16)
-        .frame(width: 580, height: 470)
+        .frame(width: 580, height: 520)
     }
 
     private var generalTab: some View {
@@ -97,7 +117,7 @@ struct SettingsRootView: View {
                 ))
             }
 
-            Section("灵动岛与 M1 演示") {
+            Section("灵动岛与演示") {
                 Picker("显示屏幕", selection: Binding(
                     get: { vm.config.islandDisplayMode },
                     set: { vm.applyConfig(key: "islandDisplayMode", value: $0.rawValue) }
@@ -124,15 +144,89 @@ struct SettingsRootView: View {
 
     private var engineTab: some View {
         Form {
-            Section("当前里程碑说明") {
-                Text("Milestone 1 运行纯本地 DemoMockEngine，不包含任何云端网络调用。")
+            Section("识别引擎模式 (M2)") {
+                Picker("当前模式", selection: Binding(
+                    get: { vm.config.engineMode },
+                    set: {
+                        vm.applyConfig(key: "engineMode", value: $0.rawValue)
+                        onConfigChanged()
+                    }
+                )) {
+                    Text("本地演示 (M1 离线)").tag(EngineMode.demo)
+                    Text("实时流式 MAI-2-RT (M2)").tag(EngineMode.rtOnly)
+                }
+                Text("Batch 2.5、Hybrid 双擎与快速 LLM 纠错将在 M3 启用；M2 不会静默回退。")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                LabeledContent("Larky 网关 (M2)", value: vm.config.larkyBaseURL)
-                LabeledContent("快速 LLM (M3)", value: "\(vm.config.llmBaseURL) · \(vm.config.llmModel)")
-                LabeledContent("默认超时预算", value: "\(vm.config.llmTimeoutMs) ms")
+            }
+
+            Section("Larky 网关与 API Key（仅存钥匙串或 ~/.config/larky/keys/quill.env）") {
+                HStack {
+                    TextField("网关地址", text: $baseURLDraft)
+                    Button("保存地址") {
+                        vm.applyConfig(key: "larkyBaseURL", value: baseURLDraft)
+                        onConfigChanged()
+                    }
+                    .controlSize(.small)
+                }
+                LabeledContent("当前 Key 状态", value: vm.larkyKeyStatus)
+                HStack {
+                    SecureField("输入 Larky API Key（lky_...）", text: $apiKeyDraft)
+                    Button("保存到钥匙串") {
+                        vm.saveLarkyAPIKey(apiKeyDraft)
+                        apiKeyDraft = ""
+                    }
+                    .controlSize(.small)
+                    Button("清除") {
+                        vm.deleteLarkyAPIKey()
+                    }
+                    .controlSize(.small)
+                }
+                if let feedback = vm.keyFeedbackMessage {
+                    Text(feedback).font(.caption).foregroundStyle(.secondary)
+                }
+                if let statusMessage = vm.statusMessage {
+                    Text(statusMessage).font(.caption).foregroundStyle(.red)
+                }
+            }
+
+            Section("连通性自检") {
+                HStack {
+                    Button(vm.isProbing ? "正在探测…" : "测试连接") {
+                        Task { await vm.runRealtimeProbe() }
+                    }
+                    .disabled(vm.isProbing)
+                    Spacer()
+                    Text("快速 LLM (M3): \(vm.config.llmModel)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let report = vm.probeReport {
+                    probeSummaryView(report)
+                }
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func probeSummaryView(_ report: LarkyProbeReport) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let rtLabel = report.isRealtimeOK
+                ? "OK · \(report.maiRealtime.latencyMs ?? 0) ms"
+                : "失败 · \(report.maiRealtime.errorCode ?? "error")"
+            LabeledContent("MAI-Transcribe-2-RT", value: rtLabel)
+                .foregroundStyle(report.isRealtimeOK ? .green : .red)
+            if report.maiRealtime.errorCode == "ip_not_allowed" {
+                Text("网关返回 403 ip_not_allowed：请确认 Larky 白名单包含当前 IPv4 与 IPv6 /64 前缀。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            LabeledContent("MAI-Transcribe-2.5", value: "M3 待启用 (\(report.maiBatch25.status))")
+                .foregroundStyle(.secondary)
+            LabeledContent("Magpie 快速 LLM", value: "M3 待启用 (\(report.fastLlm.status))")
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
     }
 
     private var vocabularyTab: some View {
@@ -158,7 +252,7 @@ struct SettingsRootView: View {
                 ) {
                     Text("保留最近 \(vm.config.historyLimit) 条（0 为无痕内存模式）")
                 }
-                Text("Milestone 1 不落盘识别历史；将在 Milestone 3 开启环形记录列表。")
+                Text("Milestone 2 不落盘识别历史；将在 Milestone 3 开启环形记录列表。")
                     .foregroundStyle(.secondary)
             }
         }

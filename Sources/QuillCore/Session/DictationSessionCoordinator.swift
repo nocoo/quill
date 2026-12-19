@@ -101,101 +101,15 @@ public final class RejectingNetworkGuard: NetworkRequestGuard, @unchecked Sendab
     }
 }
 
-@Observable
-@MainActor
-public final class SettingsViewModel {
-    public private(set) var config: QuillConfig
-    public private(set) var permissions: PermissionsSnapshot
-    public var statusMessage: String?
-
-    private let store: any QuillConfigStoreProviding
-    private let permissionsReader: @Sendable () -> PermissionsSnapshot
-    private let micRequester: @Sendable () -> Void
-    private let axPrompter: @Sendable () -> Void
-    private let openSettings: @Sendable (PermissionAction) -> Void
-
-    public init(
-        store: any QuillConfigStoreProviding,
-        permissionsReader: @escaping @Sendable () -> PermissionsSnapshot,
-        micRequester: @escaping @Sendable () -> Void,
-        axPrompter: @escaping @Sendable () -> Void,
-        openSettings: @escaping @Sendable (PermissionAction) -> Void
-    ) {
-        self.store = store
-        self.permissionsReader = permissionsReader
-        self.micRequester = micRequester
-        self.axPrompter = axPrompter
-        self.openSettings = openSettings
-        self.config = (try? store.loadConfig()) ?? QuillConfig()
-        self.permissions = permissionsReader()
-    }
-
-    public func reload() {
-        config = (try? store.loadConfig()) ?? config
-        permissions = permissionsReader()
-    }
-
-    public func refreshPermissions() {
-        permissions = permissionsReader()
-    }
-
-    public func applyConfig(key: String, value: String) {
-        do {
-            config = try store.updateConfig { cfg in
-                try cfg.apply(key: key, value: value)
-            }
-            statusMessage = nil
-        } catch {
-            statusMessage = "\(error)"
-        }
-    }
-
-    public func updatePrimaryShortcut(_ spec: ShortcutSpec) {
-        do {
-            config = try store.updateConfig { cfg in
-                cfg.primaryShortcut = spec
-            }
-            statusMessage = nil
-        } catch {
-            statusMessage = "\(error)"
-        }
-    }
-
-    public func updateCommandShortcut(_ spec: ShortcutSpec) {
-        do {
-            config = try store.updateConfig { cfg in
-                cfg.commandShortcut = spec
-            }
-            statusMessage = nil
-        } catch {
-            statusMessage = "\(error)"
-        }
-    }
-
-    public func handleMicrophoneButton() {
-        let machine = PermissionsStateMachine(initial: permissions)
-        switch machine.actionForMicrophoneButton() {
-        case .requestMicrophoneAccess:
-            micRequester()
-        case .openMicrophoneSettings:
-            openSettings(.openMicrophoneSettings)
-        default:
-            break
-        }
-        refreshPermissions()
-    }
-
-    public func handleAccessibilityButton() {
-        let machine = PermissionsStateMachine(initial: permissions)
-        switch machine.actionForAccessibilityButton() {
-        case .promptAccessibilityTrust:
-            axPrompter()
-        default:
-            break
-        }
-        refreshPermissions()
-    }
+public protocol RealtimeDictationClient: Sendable {
+    func start() async throws
+    func appendPCM(_ data: Data) async
+    func commitSegment() async
+    func finish() async -> RealtimeTranscriptResult
+    func abort() async
 }
+
+extension MaiRealtimeStreamClient: RealtimeDictationClient {}
 
 @MainActor
 public final class DictationSessionCoordinator {
@@ -203,6 +117,7 @@ public final class DictationSessionCoordinator {
     public let networkGuard: any NetworkRequestGuard
     public private(set) var lastInsertedText: String?
     public private(set) var lastOutcome: InsertionOutcome?
+    public private(set) var activeEngineMode: EngineMode?
 
     private var shortcutController = ShortcutSessionController()
     private let insertionEngine: TextInsertionEngine
@@ -210,11 +125,19 @@ public final class DictationSessionCoordinator {
     private let snapshotProvider: @Sendable () -> TargetIdentitySnapshot
     private let insertionBackend: any TextInsertionBackend
     private let geometryProvider: @Sendable () -> IslandVisualGeometry?
+    private let credentialProvider: (any LarkyCredentialProviding)?
+    private let realtimeClientFactory: (
+        @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
+        -> any RealtimeDictationClient
+    )?
     private let pasteSettleDelay: @Sendable () -> Void
     private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     private var capturedSnapshot: TargetIdentitySnapshot?
     private var activeDemoEngine: DemoMockEngine?
+    private var activeRealtimeClient: (any RealtimeDictationClient)?
+    private var realtimeStartError: String?
+    private var realtimeSessionToken: UInt64 = 0
     private var demoStepIndex = 0
 
     public init(
@@ -225,8 +148,13 @@ public final class DictationSessionCoordinator {
         configProvider: @escaping @Sendable () -> QuillConfig,
         snapshotProvider: @escaping @Sendable () -> TargetIdentitySnapshot,
         geometryProvider: @escaping @Sendable () -> IslandVisualGeometry?,
+        realtimeClientFactory: (
+            @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
+            -> any RealtimeDictationClient
+        )? = nil,
         pasteSettleDelay: @escaping @Sendable () -> Void = {},
-        restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
+        restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
+        credentialProvider: (any LarkyCredentialProviding)? = nil
     ) {
         self.islandVM = islandVM
         self.networkGuard = networkGuard
@@ -235,17 +163,15 @@ public final class DictationSessionCoordinator {
         self.snapshotProvider = snapshotProvider
         self.insertionBackend = insertionBackend
         self.geometryProvider = geometryProvider
+        self.credentialProvider = credentialProvider
+        self.realtimeClientFactory = realtimeClientFactory
         self.pasteSettleDelay = pasteSettleDelay
         self.restoreScheduler = restoreScheduler
     }
 
-    public var currentShortcutState: ShortcutSessionState {
-        shortcutController.state
-    }
-
-    public var currentGeneration: UInt64 {
-        shortcutController.sessionGeneration
-    }
+    public var currentShortcutState: ShortcutSessionState { shortcutController.state }
+    public var currentGeneration: UInt64 { shortcutController.sessionGeneration }
+    public var isRealtimeSessionActive: Bool { activeEngineMode == .rtOnly && activeRealtimeClient != nil }
 
     public func startManualDemo() {
         beginDemoSession(isLatched: true)
@@ -272,45 +198,62 @@ public final class DictationSessionCoordinator {
         }
     }
 
+    public func appendRealtimePCM(_ data: Data) {
+        guard let client = activeRealtimeClient else { return }
+        Task { await client.appendPCM(data) }
+    }
+
+    public func commitRealtimeSegment() {
+        guard let client = activeRealtimeClient else { return }
+        Task { await client.commitSegment() }
+    }
+
     public func finishActiveDemo() -> InsertionOutcome {
-        guard let engine = activeDemoEngine else {
-            return .deniedNoWrite(.cancelled)
-        }
+        guard let engine = activeDemoEngine else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
         let text = engine.finalizedText()
-        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(shortcutController.sessionGeneration)
-        let outcome = insertionEngine.insert(
-            text: text,
-            captured: captured,
-            mode: .dictation,
-            backend: insertionBackend,
-            settleDelay: pasteSettleDelay,
-            scheduleRestore: restoreScheduler
-        )
-        lastOutcome = outcome
-        activeDemoEngine = nil
-        capturedSnapshot = nil
-        _ = shortcutController.handle(.sessionFinished)
-
-        switch outcome {
-        case .insertedAX, .pastedHID:
-            lastInsertedText = text
-            _ = islandVM.beginCollapse()
-        case .deniedNoWrite(.securityBlocked):
-            _ = islandVM.showFeedback(message: "安全输入已锁定 · 未自动写入", tone: .warning, geometry: geometryProvider())
-        case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
-            _ = islandVM.showFeedback(message: "焦点已切换 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
-        case .deniedNoWrite(.permissionMissing):
-            _ = islandVM.showFeedback(message: "缺少辅助功能权限 · 已暂存", tone: .warning, geometry: geometryProvider())
-        default:
-            _ = islandVM.showFeedback(message: "未能自动写入 · 结果已暂存", tone: .warning, geometry: geometryProvider())
-        }
+        let outcome = performInsertion(text: text)
+        resetActiveSessionState()
+        presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
         return outcome
     }
 
+    public func finishActiveSession(
+        tailPCM: Data? = nil,
+        passesSpeechGate: Bool = true
+    ) async -> InsertionOutcome {
+        guard activeEngineMode == .rtOnly else {
+            return finishActiveDemo()
+        }
+        guard let client = activeRealtimeClient else {
+            let msg = realtimeStartError ?? "实时连接尚未就绪"
+            resetActiveSessionState()
+            _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        }
+        let token = realtimeSessionToken
+        if !passesSpeechGate {
+            await client.abort()
+            guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
+            resetActiveSessionState()
+            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        }
+        if let tailPCM, !tailPCM.isEmpty {
+            await client.appendPCM(tailPCM)
+        }
+        islandVM.phase = .refining
+        let result = await client.finish()
+        guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
+        return handleRealtimeResult(result)
+    }
+
     public func cancelActiveSession() {
-        activeDemoEngine = nil
-        capturedSnapshot = nil
+        let client = activeRealtimeClient
+        resetActiveSessionState()
+        if let client {
+            Task { await client.abort() }
+        }
         _ = shortcutController.handle(.escapeDown(isAutoRepeat: false))
         _ = islandVM.beginCollapse()
     }
@@ -323,37 +266,209 @@ public final class DictationSessionCoordinator {
             capturedSnapshot = snapshotProvider()
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
-            beginDemoSession(isLatched: false)
+            beginConfiguredSession(isLatched: false)
         case .latchToHandsFree:
-            if activeDemoEngine == nil {
-                beginDemoSession(isLatched: true)
+            if activeDemoEngine == nil && activeRealtimeClient == nil {
+                beginConfiguredSession(isLatched: true)
             } else {
                 islandVM.isLatched = true
             }
         case .rejectCommandBeforeNetwork:
-            activeDemoEngine = nil
-            capturedSnapshot = nil
+            cancelRunningClientOnly()
             let msg = "当前无可读选区 · 请从菜单触发剪贴板指令"
             _ = islandVM.showFeedback(message: msg, tone: .info, geometry: geometryProvider())
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
-            activeDemoEngine = nil
-            capturedSnapshot = nil
+            cancelRunningClientOnly()
             _ = islandVM.beginCollapse()
         case .finishAndTranscribe:
-            _ = finishActiveDemo()
+            if activeEngineMode == .demo {
+                _ = finishActiveDemo()
+            }
         default:
             break
         }
         return action
     }
 
-    private func beginDemoSession(isLatched: Bool) {
+    private func beginConfiguredSession(isLatched: Bool) {
         let config = configProvider()
+        switch config.engineMode {
+        case .demo:
+            beginDemoSession(isLatched: isLatched)
+        case .rtOnly, .batchOnly, .hybrid:
+            // M2 strictly runs MAI-Transcribe-2-RT only; batch 2.5 and LLM land in M3.
+            beginRealtimeSession(config: config, isLatched: isLatched)
+        }
+    }
+
+    private func beginDemoSession(isLatched: Bool) {
+        cancelRunningClientOnly()
+        let config = configProvider()
+        activeEngineMode = .demo
         activeDemoEngine = DemoMockEngine(phrase: config.demoPhrase)
         demoStepIndex = 0
         let base = capturedSnapshot ?? snapshotProvider()
         capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
         islandVM.isLatched = isLatched
+    }
+
+    private func beginRealtimeSession(config: QuillConfig, isLatched: Bool) {
+        cancelRunningClientOnly()
+        activeEngineMode = .rtOnly
+        let base = capturedSnapshot ?? snapshotProvider()
+        capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
+        guard let credentialProvider, let realtimeClientFactory else {
+            abortToIdle()
+            realtimeStartError = "实时引擎未配置"
+            _ = islandVM.showFeedback(message: "实时引擎未配置", tone: .error, geometry: geometryProvider())
+            return
+        }
+        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
+        guard let apiKey = creds.apiKey, !apiKey.isEmpty else {
+            abortToIdle()
+            let msg = "未配置 Larky API Key · 请在偏好设置录入"
+            realtimeStartError = msg
+            _ = islandVM.showFeedback(message: msg, tone: .warning, geometry: geometryProvider())
+            return
+        }
+        realtimeSessionToken &+= 1
+        let token = realtimeSessionToken
+        let rtConfig = MaiRealtimeConfig(baseURL: creds.baseURL, apiKey: apiKey)
+        let client = realtimeClientFactory(rtConfig) { [weak self] prev in
+            Task { @MainActor in
+                guard let self, token == self.realtimeSessionToken else { return }
+                self.islandVM.preview = prev
+                if self.configProvider().showLiveTranscript && !prev.combined.isEmpty {
+                    self.islandVM.phase = .listeningExpanded
+                }
+            }
+        }
+        activeRealtimeClient = client
+        realtimeStartError = nil
+        _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+        islandVM.isLatched = isLatched
+        Task { [weak self] in
+            do {
+                try await client.start()
+            } catch {
+                await MainActor.run {
+                    guard let self, token == self.realtimeSessionToken else { return }
+                    let msg = Self.formatRealtimeError("\(error)")
+                    self.realtimeStartError = msg
+                    _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
+                }
+            }
+        }
+    }
+
+    private func handleRealtimeResult(_ result: RealtimeTranscriptResult) -> InsertionOutcome {
+        switch result {
+        case .usable(let rawText, let completeness):
+            let text = TextNormalizer.cleanRealtimeOutput(rawText)
+            guard !text.isEmpty else {
+                resetActiveSessionState()
+                _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+                return .deniedNoWrite(.cancelled)
+            }
+            let outcome = performInsertion(text: text)
+            resetActiveSessionState()
+            presentInsertionFeedback(outcome: outcome, text: text, partialWarning: completeness == .partial)
+            return outcome
+        case .empty:
+            resetActiveSessionState()
+            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        case .failed(let reason):
+            let msg = Self.formatRealtimeError(realtimeStartError ?? reason)
+            resetActiveSessionState()
+            _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        }
+    }
+
+    private func performInsertion(text: String) -> InsertionOutcome {
+        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(shortcutController.sessionGeneration)
+        let outcome = insertionEngine.insert(
+            text: text,
+            captured: captured,
+            mode: .dictation,
+            backend: insertionBackend,
+            settleDelay: pasteSettleDelay,
+            scheduleRestore: restoreScheduler
+        )
+        lastOutcome = outcome
+        return outcome
+    }
+
+    private func presentInsertionFeedback(outcome: InsertionOutcome, text: String, partialWarning: Bool) {
+        switch outcome {
+        case .insertedAX, .pastedHID:
+            lastInsertedText = text
+            if partialWarning {
+                _ = islandVM.showFeedback(
+                    message: "连接超时 · 已保留已确认片段",
+                    tone: .warning,
+                    geometry: geometryProvider()
+                )
+            } else {
+                _ = islandVM.beginCollapse()
+            }
+        case .deniedNoWrite(.securityBlocked):
+            _ = islandVM.showFeedback(message: "安全输入已锁定 · 未自动写入", tone: .warning, geometry: geometryProvider())
+        case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
+            _ = islandVM.showFeedback(message: "焦点已切换 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
+        case .deniedNoWrite(.permissionMissing):
+            _ = islandVM.showFeedback(message: "缺少辅助功能权限 · 已暂存", tone: .warning, geometry: geometryProvider())
+        default:
+            _ = islandVM.showFeedback(message: "未能自动写入 · 结果已暂存", tone: .warning, geometry: geometryProvider())
+        }
+    }
+
+    private func resetActiveSessionState() {
+        realtimeSessionToken &+= 1
+        activeDemoEngine = nil
+        activeRealtimeClient = nil
+        activeEngineMode = nil
+        realtimeStartError = nil
+        capturedSnapshot = nil
+        _ = shortcutController.handle(.sessionFinished)
+    }
+
+    private func abortToIdle() {
+        cancelRunningClientOnly()
+        _ = shortcutController.handle(.escapeDown(isAutoRepeat: false))
+    }
+
+    private func cancelRunningClientOnly() {
+        let client = activeRealtimeClient
+        realtimeSessionToken &+= 1
+        activeDemoEngine = nil
+        activeRealtimeClient = nil
+        activeEngineMode = nil
+        realtimeStartError = nil
+        capturedSnapshot = nil
+        if let client {
+            Task { await client.abort() }
+        }
+    }
+
+}
+
+extension DictationSessionCoordinator {
+    public static func formatRealtimeError(_ raw: String) -> String {
+        if raw.contains("ip_not_allowed") {
+            return "网关拦截 (403) · 请检查 IP/IPv6 白名单"
+        }
+        if raw.contains("401") || raw.contains("unauthorized") {
+            return "API Key 无效 (401) · 请重新保存"
+        }
+        if raw.contains("missingAPIKey") || raw.contains("missing_api_key") || raw.contains("Missing") {
+            return "未配置 Larky API Key"
+        }
+        if raw.contains("handshakeTimeout") || raw.contains("Timed out") {
+            return "Larky 握手超时 · 请检查网络"
+        }
+        return "实时识别失败 · \(raw.prefix(40))"
     }
 }

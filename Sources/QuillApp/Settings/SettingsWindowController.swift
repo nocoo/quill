@@ -10,6 +10,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     init(
         vm: SettingsViewModel,
         onShortcutChanged: @escaping (ShortcutSpec, ShortcutSpec) -> Void,
+        onConfigChanged: @escaping () -> Void,
         onRevealApp: @escaping () -> Void,
         onOpenAccessibilitySettings: @escaping () -> Void,
         onRunDemo: @escaping () -> Void,
@@ -19,6 +20,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let rootView = SettingsRootView(
             vm: vm,
             onShortcutChanged: onShortcutChanged,
+            onConfigChanged: onConfigChanged,
             onRevealApp: onRevealApp,
             onOpenAccessibilitySettings: onOpenAccessibilitySettings,
             onRunDemo: onRunDemo

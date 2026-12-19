@@ -211,6 +211,9 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         guard !commandShortcut.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigError.invalidValue(key: "commandShortcut", value: commandShortcut.displayName)
         }
+        guard (try? LarkyEndpointResolver.resolve(larkyBaseURL)) != nil else {
+            throw ConfigError.invalidValue(key: "larkyBaseURL", value: larkyBaseURL)
+        }
     }
 
     public mutating func apply(key: String, value: String) throws {
@@ -256,6 +259,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             llmEnabled = try Self.parseBool(key: key, value: value)
         case "demoPhrase":
             demoPhrase = value
+        case "larkyBaseURL":
+            larkyBaseURL = value
         default:
             return false
         }

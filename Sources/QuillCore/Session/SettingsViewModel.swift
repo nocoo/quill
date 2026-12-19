@@ -1,0 +1,167 @@
+import Foundation
+import Observation
+
+@Observable
+@MainActor
+public final class SettingsViewModel {
+    public private(set) var config: QuillConfig
+    public private(set) var permissions: PermissionsSnapshot
+    public private(set) var larkyKeyStatus: String = "未配置"
+    public private(set) var probeReport: LarkyProbeReport?
+    public private(set) var isProbing = false
+    public var statusMessage: String?
+    public var keyFeedbackMessage: String?
+
+    private let store: any QuillConfigStoreProviding
+    private let permissionsReader: @Sendable () -> PermissionsSnapshot
+    private let micRequester: @Sendable () -> Void
+    private let axPrompter: @Sendable () -> Void
+    private let openSettings: @Sendable (PermissionAction) -> Void
+    private let credentialProvider: (any LarkyCredentialProviding)?
+    private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
+
+    public init(
+        store: any QuillConfigStoreProviding,
+        permissionsReader: @escaping @Sendable () -> PermissionsSnapshot,
+        micRequester: @escaping @Sendable () -> Void,
+        axPrompter: @escaping @Sendable () -> Void,
+        openSettings: @escaping @Sendable (PermissionAction) -> Void,
+        probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)? = nil,
+        credentialProvider: (any LarkyCredentialProviding)? = nil
+    ) {
+        self.store = store
+        self.permissionsReader = permissionsReader
+        self.micRequester = micRequester
+        self.axPrompter = axPrompter
+        self.openSettings = openSettings
+        self.credentialProvider = credentialProvider
+        self.probeRunner = probeRunner
+        self.config = (try? store.loadConfig()) ?? QuillConfig()
+        self.permissions = permissionsReader()
+        refreshCredentialStatus()
+    }
+
+    public func reload() {
+        config = (try? store.loadConfig()) ?? config
+        permissions = permissionsReader()
+        refreshCredentialStatus()
+    }
+
+    public func refreshPermissions() {
+        permissions = permissionsReader()
+    }
+
+    public func refreshCredentialStatus() {
+        guard let credentialProvider else {
+            larkyKeyStatus = "未配置"
+            return
+        }
+        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
+        if creds.apiKey == nil || creds.source == .unset {
+            larkyKeyStatus = "未配置"
+        } else {
+            larkyKeyStatus = "\(creds.source.rawValue) · \(creds.maskedKey)"
+        }
+    }
+
+    public func applyConfig(key: String, value: String) {
+        do {
+            config = try store.updateConfig { cfg in
+                try cfg.apply(key: key, value: value)
+            }
+            statusMessage = nil
+            if key == "larkyBaseURL" {
+                refreshCredentialStatus()
+            }
+        } catch {
+            statusMessage = "\(error)"
+        }
+    }
+
+    public func updatePrimaryShortcut(_ spec: ShortcutSpec) {
+        do {
+            config = try store.updateConfig { cfg in
+                cfg.primaryShortcut = spec
+            }
+            statusMessage = nil
+        } catch {
+            statusMessage = "\(error)"
+        }
+    }
+
+    public func updateCommandShortcut(_ spec: ShortcutSpec) {
+        do {
+            config = try store.updateConfig { cfg in
+                cfg.commandShortcut = spec
+            }
+            statusMessage = nil
+        } catch {
+            statusMessage = "\(error)"
+        }
+    }
+
+    public func saveLarkyAPIKey(_ rawKey: String) {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            keyFeedbackMessage = "API Key 不能为空"
+            return
+        }
+        guard let credentialProvider else {
+            keyFeedbackMessage = "钥匙串适配器未就绪"
+            return
+        }
+        do {
+            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
+            try credentialProvider.saveKey(trimmed, forOrigin: origin)
+            keyFeedbackMessage = "已安全写入钥匙串（绑定 \(origin)）"
+            refreshCredentialStatus()
+        } catch {
+            keyFeedbackMessage = "保存失败：\(error)"
+        }
+    }
+
+    public func deleteLarkyAPIKey() {
+        guard let credentialProvider else { return }
+        do {
+            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
+            try credentialProvider.deleteKey(forOrigin: origin)
+            keyFeedbackMessage = "已清除钥匙串中的 Key"
+            refreshCredentialStatus()
+        } catch {
+            keyFeedbackMessage = "清除失败：\(error)"
+        }
+    }
+
+    public func runRealtimeProbe() async {
+        guard let probeRunner, !isProbing else { return }
+        isProbing = true
+        let currentConfig = config
+        let report = await probeRunner(currentConfig)
+        probeReport = report
+        isProbing = false
+    }
+
+    public func handleMicrophoneButton() {
+        let machine = PermissionsStateMachine(initial: permissions)
+        switch machine.actionForMicrophoneButton() {
+        case .requestMicrophoneAccess:
+            micRequester()
+        case .openMicrophoneSettings:
+            openSettings(.openMicrophoneSettings)
+        default:
+            break
+        }
+        refreshPermissions()
+    }
+
+    public func handleAccessibilityButton() {
+        let machine = PermissionsStateMachine(initial: permissions)
+        switch machine.actionForAccessibilityButton() {
+        case .promptAccessibilityTrust:
+            axPrompter()
+        default:
+            break
+        }
+        refreshPermissions()
+    }
+}

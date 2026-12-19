@@ -1,0 +1,280 @@
+import Foundation
+import QuillCore
+import Testing
+
+private final class StubCredentialProvider: LarkyCredentialProviding, @unchecked Sendable {
+    var resolved: ResolvedLarkyCredentials
+    var saved: (key: String, origin: String)?
+    var deletedOrigin: String?
+    var shouldThrow = false
+
+    init(resolved: ResolvedLarkyCredentials) {
+        self.resolved = resolved
+    }
+
+    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
+        resolved
+    }
+
+    func saveKey(_ apiKey: String, forOrigin origin: String) throws {
+        if shouldThrow { throw ConfigError.lockTimeout }
+        saved = (apiKey, origin)
+        resolved = ResolvedLarkyCredentials(baseURL: origin, apiKey: apiKey, source: .keychain)
+    }
+
+    func deleteKey(forOrigin origin: String) throws {
+        if shouldThrow { throw ConfigError.lockTimeout }
+        deletedOrigin = origin
+        resolved = ResolvedLarkyCredentials(baseURL: origin, apiKey: nil, source: .unset)
+    }
+}
+
+private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Sendable {
+    private let lock = NSLock()
+    var startError: Error?
+    var finishResult: RealtimeTranscriptResult = .usable(text: "“你好  Quill ！”", completeness: .complete)
+    private var storage: [String] = []
+    var onPreview: (@Sendable (RealtimeTranscriptPreview) -> Void)?
+
+    var events: [String] {
+        lock.withLock { storage }
+    }
+
+    private func record(_ event: String) {
+        lock.withLock { storage.append(event) }
+    }
+
+    func start() async throws {
+        record("start")
+        if let startError { throw startError }
+        onPreview?(RealtimeTranscriptPreview(confirmed: "你好", hypothesis: "Quill"))
+    }
+
+    func appendPCM(_ data: Data) async {
+        record("append:\(data.count)")
+    }
+
+    func commitSegment() async {
+        record("commit")
+    }
+
+    func finish() async -> RealtimeTranscriptResult {
+        record("finish")
+        return finishResult
+    }
+
+    func abort() async {
+        record("abort")
+    }
+}
+
+@Suite("RealtimeCoordinatorAndSettings")
+struct RealtimeCoordinatorAndSettingsTests {
+    private static func makeSnapshot(generation: UInt64 = 0) -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: generation,
+            pid: 55,
+            windowToken: "win",
+            elementToken: "el",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
+        )
+    }
+
+    @Test("rtOnly mode streams preview, normalizes final text, flushes tail before finish, and handles partial toast")
+    @MainActor
+    func rtOnlyCompleteAndPartial() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let creds = StubCredentialProvider(
+            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_1234", source: .envFile)
+        )
+        let client = FakeRealtimeClient()
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, onPreview in
+                client.onPreview = onPreview
+                return client
+            },
+            credentialProvider: creds
+        )
+
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 120))
+        backend.generation = coordinator.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coordinator.currentGeneration)
+        #expect(coordinator.isRealtimeSessionActive)
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        #expect(coordinator.islandVM.phase == .listeningExpanded)
+        #expect(coordinator.islandVM.preview.combined.contains("你好"))
+        coordinator.appendRealtimePCM(Data(repeating: 1, count: 640))
+        coordinator.commitRealtimeSegment()
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 400, doubleTapEnabled: false))
+        let outcome = await coordinator.finishActiveSession(tailPCM: Data(repeating: 2, count: 160))
+        #expect(outcome == .pastedHID)
+        #expect(coordinator.lastInsertedText == "你好 Quill！")
+        let events = client.events
+        let appendIdx = events.firstIndex(of: "append:160") ?? -1
+        let finishIdx = events.firstIndex(of: "finish") ?? -1
+        #expect(appendIdx >= 0 && finishIdx > appendIdx)
+
+        client.finishResult = .usable(text: "已确认片段", completeness: .partial)
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 900))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_020))
+        backend.generation = coordinator.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coordinator.currentGeneration)
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_300, doubleTapEnabled: false))
+        _ = await coordinator.finishActiveSession(tailPCM: nil, passesSpeechGate: true)
+        if case .feedback(let message, .warning) = coordinator.islandVM.phase {
+            #expect(message.contains("已保留"))
+        } else {
+            Issue.record("Expected partial warning toast")
+        }
+    }
+
+    @Test("rtOnly mode rejects missing keys and aborts silent speech gate")
+    @MainActor
+    func rtOnlyMissingKeyAndSilence() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let creds = StubCredentialProvider(
+            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
+        )
+        let client = FakeRealtimeClient()
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in client },
+            credentialProvider: creds
+        )
+
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 120))
+        #expect(!coordinator.isRealtimeSessionActive)
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 150, doubleTapEnabled: false))
+        #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
+
+        creds.resolved = ResolvedLarkyCredentials(
+            baseURL: "https://larky.hexly.ai/mai",
+            apiKey: "lky_ok",
+            source: .keychain
+        )
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 600))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 720))
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 900, doubleTapEnabled: false))
+        _ = await coordinator.finishActiveSession(passesSpeechGate: false)
+        #expect(client.events.contains("abort"))
+    }
+
+    @Test("rtOnly mode handles empty transcript, 403, timeout, and cancel")
+    @MainActor
+    func rtOnlyGatewayErrorsAndCancel() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let creds = StubCredentialProvider(
+            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .keychain)
+        )
+        let client = FakeRealtimeClient()
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in client },
+            credentialProvider: creds
+        )
+
+        client.finishResult = .empty
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_200))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_320))
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_500, doubleTapEnabled: false))
+        #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
+
+        client.finishResult = .failed("ip_not_allowed")
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_800))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_920))
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 2_100, doubleTapEnabled: false))
+        #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
+        if case .feedback(let msg, .error) = coordinator.islandVM.phase {
+            #expect(msg.contains("403"))
+        } else {
+            Issue.record("Expected 403 error feedback")
+        }
+
+        #expect(DictationSessionCoordinator.formatRealtimeError("401 unauthorized").contains("401"))
+        #expect(DictationSessionCoordinator.formatRealtimeError("missingAPIKey").contains("API Key"))
+        #expect(DictationSessionCoordinator.formatRealtimeError("handshakeTimeout").contains("超时"))
+        #expect(DictationSessionCoordinator.formatRealtimeError("other").contains("other"))
+
+        client.startError = TransportError.handshakeTimeout
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 2_400))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 2_520))
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        if case .feedback(let startMsg, .error) = coordinator.islandVM.phase {
+            #expect(startMsg.contains("超时"))
+        } else {
+            Issue.record("Expected handshake timeout error toast")
+        }
+        coordinator.cancelActiveSession()
+        #expect(!coordinator.isRealtimeSessionActive)
+    }
+
+    @Test("SettingsViewModel manages Larky URL, Keychain key lifecycle, and probe execution")
+    @MainActor
+    func settingsKeychainAndProbe() async {
+        let store = InMemoryConfigStore()
+        let creds = StubCredentialProvider(
+            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
+        )
+        let sampleReport = LarkyProbeReport(
+            gatewayOrigin: "https://larky.hexly.ai",
+            keySource: "keychain",
+            maskedKey: "lky_1234****",
+            maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 180),
+            exitCodeValue: CLIExitCode.ok.rawValue
+        )
+        let settingsVM = SettingsViewModel(
+            store: store,
+            permissionsReader: {
+                PermissionsSnapshot(
+                    microphone: .authorized,
+                    accessibilityTrusted: true,
+                    postEventAccess: true,
+                    hotkeyBackend: .hidTap
+                )
+            },
+            micRequester: {},
+            axPrompter: {},
+            openSettings: { _ in },
+            probeRunner: { _ in sampleReport },
+            credentialProvider: creds
+        )
+
+        #expect(settingsVM.larkyKeyStatus == "未配置")
+        settingsVM.saveLarkyAPIKey("   ")
+        #expect(settingsVM.keyFeedbackMessage?.contains("不能为空") == true)
+        settingsVM.saveLarkyAPIKey("lky_12345678")
+        #expect(creds.saved?.origin == "https://larky.hexly.ai")
+        #expect(settingsVM.larkyKeyStatus.contains("keychain"))
+        settingsVM.applyConfig(key: "larkyBaseURL", value: "https://larky.hexly.ai/mai")
+        #expect(settingsVM.statusMessage == nil)
+        settingsVM.applyConfig(key: "larkyBaseURL", value: "http://evil.example.com")
+        #expect(settingsVM.statusMessage != nil)
+        await settingsVM.runRealtimeProbe()
+        #expect(settingsVM.probeReport == sampleReport && !settingsVM.isProbing)
+        settingsVM.deleteLarkyAPIKey()
+        #expect(settingsVM.larkyKeyStatus == "未配置")
+        creds.shouldThrow = true
+        settingsVM.saveLarkyAPIKey("lky_fail")
+        #expect(settingsVM.keyFeedbackMessage?.contains("保存失败") == true)
+        settingsVM.deleteLarkyAPIKey()
+        #expect(settingsVM.keyFeedbackMessage?.contains("清除失败") == true)
+    }
+}

@@ -5,18 +5,25 @@ import QuillPlatform
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let maxPendingGraceFrames = 16
+
     private let paths: QuillPaths
     private let store: FileLockAndAtomicStore
+    private let credentialStore: LarkyCredentialStore
+    private let networkAdapter: EphemeralNetworkAdapter
     private let permissionsAdapter = PermissionsAdapter()
     private let audioAdapter = AVAudioCaptureAdapter()
     private let hotkeyAdapter = CGEventTapAdapter()
     private var statusItem: NSStatusItem?
+    private var statusTitleItem: NSMenuItem?
     private var settingsWindow: SettingsWindowController?
     private weak var activeSettingsVM: SettingsViewModel?
     private var demoTimer: DispatchSourceTimer?
     private var elapsedTimer: DispatchSourceTimer?
     private var chordTimer: DispatchSourceTimer?
     private var permissionPollTimer: DispatchSourceTimer?
+    private var pendingPCMFrames: [Data] = []
+    private var isAudioRunning = false
 
     private lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     private lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -26,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let resolvedPaths = QuillPaths.resolve()
         self.paths = resolvedPaths
         self.store = FileLockAndAtomicStore(paths: resolvedPaths)
+        self.credentialStore = LarkyCredentialStore(isTestMode: resolvedPaths.isTestMode)
+        self.networkAdapter = EphemeralNetworkAdapter(isTestMode: resolvedPaths.isTestMode)
         super.init()
     }
 
@@ -43,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopTimers()
         stopPermissionPollTimer()
         audioAdapter.abort()
+        isAudioRunning = false
         hotkeyAdapter.stop()
     }
 
@@ -55,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func makeCoordinator() -> DictationSessionCoordinator {
         let capturedStore = store
         let capturedAdapter = pasteboardAdapter
+        let capturedNetwork = networkAdapter
         return DictationSessionCoordinator(
             insertionBackend: capturedAdapter,
             configProvider: { (try? capturedStore.loadConfig()) ?? QuillConfig() },
@@ -63,8 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let mode = (try? capturedStore.loadConfig().islandDisplayMode) ?? .followFocusedScreen
                 return MainActor.assumeIsolated { NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode) }
             },
+            realtimeClientFactory: { config, onPreview in
+                MaiRealtimeStreamClient(config: config, transport: capturedNetwork, onPreview: onPreview)
+            },
             pasteSettleDelay: { usleep(25_000) },
-            restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work) }
+            restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work) },
+            credentialProvider: credentialStore
         )
     }
 
@@ -84,12 +99,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.toolTip = "Quill"
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "Quill M1 就绪（本地演示）", action: nil, keyEquivalent: "")
+        let titleItem = NSMenuItem(title: statusMenuTitle(), action: nil, keyEquivalent: "")
+        menu.addItem(titleItem)
+        statusTitleItem = titleItem
         menu.addItem(.separator())
         let demoItem = NSMenuItem(title: "运行灵动岛演示自检", action: #selector(runDemoAction), keyEquivalent: "")
         demoItem.target = self
         menu.addItem(demoItem)
-        let pasteItem = NSMenuItem(title: "粘贴上一次演示结果", action: #selector(copyLastResult), keyEquivalent: "v")
+        let pasteItem = NSMenuItem(title: "粘贴上一次识别结果", action: #selector(copyLastResult), keyEquivalent: "v")
         pasteItem.keyEquivalentModifierMask = [.option, .command]
         pasteItem.target = self
         menu.addItem(pasteItem)
@@ -103,6 +120,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quitItem)
         item.menu = menu
         statusItem = item
+    }
+
+    private func statusMenuTitle() -> String {
+        let mode = (try? store.loadConfig().engineMode) ?? .demo
+        return mode == .demo ? "Quill 就绪（本地演示 M1）" : "Quill 就绪（MAI-2-RT M2）"
+    }
+
+    private func updateStatusMenuTitle() {
+        statusTitleItem?.title = statusMenuTitle()
     }
 
     private func startHotkeyMonitor() {
@@ -151,43 +177,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let action = coordinator.handleShortcutEvent(event)
         switch action {
         case .startLocalBufferOnly(let graceWindowMs):
+            pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(true)
             islandController.presentIfNeeded()
             startChordGraceTimer(afterMs: graceWindowMs)
             startAudioAndElapsed()
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
-            cancelChordTimer()
-            hotkeyAdapter.setEscapeActive(true)
-            islandController.presentIfNeeded()
-            startDemoPreviewTimer(initialDelayMs: 420)
-            startAudioAndElapsed()
+            activateConnectedSession(initialDelayMs: 420)
         case .latchToHandsFree:
-            cancelChordTimer()
-            hotkeyAdapter.setEscapeActive(true)
-            islandController.presentIfNeeded()
-            islandController.updateMousePassthrough()
-            startDemoPreviewTimer(initialDelayMs: 360)
+            activateConnectedSession(initialDelayMs: 360, updatePassthrough: true)
         case .finishAndTranscribe:
             finishSession()
         case .rejectCommandBeforeNetwork:
             cancelChordTimer()
+            pendingPCMFrames.removeAll(keepingCapacity: true)
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
             stopTimers()
+            pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(false)
             audioAdapter.abort()
+            isAudioRunning = false
             islandController.scheduleCollapse()
         default:
             break
         }
     }
 
+    private func activateConnectedSession(initialDelayMs: Int, updatePassthrough: Bool = false) {
+        cancelChordTimer()
+        hotkeyAdapter.setEscapeActive(true)
+        islandController.presentIfNeeded()
+        if case .feedback = coordinator.islandVM.phase {
+            pendingPCMFrames.removeAll(keepingCapacity: true)
+            audioAdapter.abort()
+            isAudioRunning = false
+            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+            return
+        }
+        if updatePassthrough {
+            islandController.updateMousePassthrough()
+        }
+        flushPendingPCMIfRealtime()
+        if coordinator.activeEngineMode == .demo {
+            startDemoPreviewTimer(initialDelayMs: initialDelayMs)
+        }
+        startAudioAndElapsed()
+    }
+
+    private func flushPendingPCMIfRealtime() {
+        guard coordinator.isRealtimeSessionActive else {
+            pendingPCMFrames.removeAll(keepingCapacity: true)
+            return
+        }
+        let queued = pendingPCMFrames
+        pendingPCMFrames.removeAll(keepingCapacity: true)
+        for chunk in queued {
+            coordinator.appendRealtimePCM(chunk)
+        }
+    }
+
     private func finishSession() {
         stopTimers()
         hotkeyAdapter.setEscapeActive(false)
-        audioAdapter.finish()
-        let outcome = coordinator.finishActiveDemo()
+        let summary = audioAdapter.finish()
+        isAudioRunning = false
+        pendingPCMFrames.removeAll(keepingCapacity: true)
+        if coordinator.isRealtimeSessionActive {
+            Task { @MainActor in
+                let outcome = await self.coordinator.finishActiveSession(
+                    tailPCM: summary.tailChunk,
+                    passesSpeechGate: summary.passesSpeechGate
+                )
+                self.presentFinishOutcome(outcome)
+            }
+        } else {
+            let outcome = coordinator.finishActiveDemo()
+            presentFinishOutcome(outcome)
+        }
+    }
+
+    private func presentFinishOutcome(_ outcome: InsertionOutcome) {
+        if case .feedback = coordinator.islandVM.phase {
+            islandController.presentIfNeeded()
+            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+            return
+        }
         if case .insertedAX = outcome {
             islandController.scheduleCollapse()
         } else if case .pastedHID = outcome {
@@ -199,8 +275,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startAudioAndElapsed() {
-        audioAdapter.start { [weak self] frame in
-            Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
+        if !isAudioRunning {
+            isAudioRunning = true
+            audioAdapter.start(
+                onSpectrum: { [weak self] frame in
+                    Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
+                },
+                onPCMChunk: { [weak self] chunk in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if self.coordinator.isRealtimeSessionActive {
+                            self.coordinator.appendRealtimePCM(chunk)
+                        } else if self.coordinator.activeEngineMode == nil,
+                                  self.pendingPCMFrames.count < Self.maxPendingGraceFrames {
+                            self.pendingPCMFrames.append(chunk)
+                        }
+                    }
+                },
+                onCommitSegment: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.coordinator.isRealtimeSessionActive else { return }
+                        self.coordinator.commitRealtimeSegment()
+                    }
+                }
+            )
         }
         guard elapsedTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -212,7 +310,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer.resume()
     }
 
-    private func startDemoPreviewTimer(initialDelayMs: Int) {
+    @objc private func runDemoAction() {
+        stopTimers()
+        pendingPCMFrames.removeAll(keepingCapacity: true)
+        coordinator.startManualDemo()
+        hotkeyAdapter.setEscapeActive(true)
+        islandController.presentIfNeeded()
+        startDemoPreviewTimer(initialDelayMs: 520)
+        startAudioAndElapsed()
+    }
+
+    @objc private func copyLastResult() {
+        guard let text = coordinator.lastInsertedText ?? pasteboardAdapter.heldText else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+
+    @objc private func openSettings() {
+        openSettingsWindow()
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}
+
+private extension AppDelegate {
+    func startDemoPreviewTimer(initialDelayMs: Int) {
         demoTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(initialDelayMs), repeating: .milliseconds(135))
@@ -231,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer.resume()
     }
 
-    private func startChordGraceTimer(afterMs: Int64) {
+    func startChordGraceTimer(afterMs: Int64) {
         cancelChordTimer()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(Int(afterMs)))
@@ -245,12 +370,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer.resume()
     }
 
-    private func cancelChordTimer() {
+    func cancelChordTimer() {
         chordTimer?.cancel()
         chordTimer = nil
     }
 
-    private func stopTimers() {
+    func stopTimers() {
         cancelChordTimer()
         demoTimer?.cancel()
         demoTimer = nil
@@ -258,23 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         elapsedTimer = nil
     }
 
-    @objc private func runDemoAction() {
-        stopTimers()
-        coordinator.startManualDemo()
-        hotkeyAdapter.setEscapeActive(true)
-        islandController.presentIfNeeded()
-        startDemoPreviewTimer(initialDelayMs: 520)
-        startAudioAndElapsed()
-    }
-
-    @objc private func copyLastResult() {
-        guard let text = coordinator.lastInsertedText ?? pasteboardAdapter.heldText else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-    }
-
-    @objc private func openSettings() {
+    func openSettingsWindow() {
         if let settingsWindow {
             settingsWindow.show()
             syncPermissionPollTimer()
@@ -287,6 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onShortcutChanged: { [weak self] primary, command in
                 self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
             },
+            onConfigChanged: { [weak self] in self?.updateStatusMenuTitle() },
             onRevealApp: { [weak self] in self?.permissionsAdapter.revealAppInFinder() },
             onOpenAccessibilitySettings: { [weak self] in
                 self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
@@ -303,8 +413,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         syncPermissionPollTimer()
     }
 
-    private func makeSettingsViewModel() -> SettingsViewModel {
-        SettingsViewModel(
+    func makeSettingsViewModel() -> SettingsViewModel {
+        let capturedCreds = credentialStore
+        let capturedNetwork = networkAdapter
+        return SettingsViewModel(
             store: store,
             permissionsReader: { [weak self] in
                 MainActor.assumeIsolated {
@@ -331,16 +443,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             openSettings: { [weak self] action in
                 Task { @MainActor in self?.permissionsAdapter.openPrivacyPane(action) }
-            }
+            },
+            probeRunner: { config in
+                let creds = capturedCreds.resolve(preferredBaseURL: config.larkyBaseURL)
+                return await LarkyProbeService.probeRealtime(credentials: creds, transport: capturedNetwork)
+            },
+            credentialProvider: capturedCreds
         )
     }
 
-    @objc private func quitApp() {
-        NSApp.terminate(nil)
-    }
-}
-
-private extension AppDelegate {
     static func makeTemplateIcon() -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in

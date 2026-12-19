@@ -14,3 +14,7 @@ Incident and pitfall log for Quill.
   - `DictationSessionCoordinator` needed `withGeneration(_:)` when promoting from `holdPendingChord` (gen 0) to an active session (gen 1+) so `TextInsertionEngine` does not misclassify the session as cancelled.
   - `TextInsertionEngine.scheduleRestore` required `@escaping` for `DispatchQueue.main.asyncAfter(deadline: .now() + 0.5)` in `AppDelegate`, with explicit 25ms settle delay.
 - **L4 script fixture bug**: After corrupt `config.json` recovery moves the file to `config.corrupt-*.json`, `chmod 444 config.json` failed on the missing file; switched the exit-code-4 IO test to swap `quill.lock` for a directory and restore cleanly.
+- **TDD catches during M2 implementation**:
+  - `ShortcutSessionController` ignores `.sessionFinished` while in `.holdListening`; missing-API-key failures in `beginRealtimeSession` now call `abortToIdle()` (via `.escapeDown`) so releasing the key never leaves the hotkey state machine stuck or overwrites the error toast.
+  - `TransportError.handshakeTimeout.description` formats as `"Timed out waiting for session.updated"`; `DictationSessionCoordinator.formatRealtimeError` now matches `"Timed out"` and `"Missing"` in addition to raw error codes.
+  - Returning `tailChunk: Data?` directly from `AVAudioCaptureAdapter.finish()` guarantees the final PCM tail is `await`ed before `MaiRealtimeStreamClient.finish()` sends `input_audio_buffer.commit`, preventing actor-mailbox reordering.
