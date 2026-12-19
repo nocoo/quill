@@ -80,7 +80,7 @@ bash scripts/build.sh --sign "<codesigning-identity>"
 
 ### 版本号维护
 
-根目录 [VERSION](VERSION) 为唯一版本权威源（当前 `v0.1.0`），同步驱动 `QuillVersion.swift`、`Info.plist`、CLI `--version`、设置页页脚与 E2E 校验：
+根目录 [VERSION](VERSION) 为唯一版本权威源（当前 `v0.3.0`），同步驱动 `QuillVersion.swift`、`Info.plist`、CLI `--version`、设置页页脚与 E2E 校验：
 
 ```sh
 # 预览下一个版本（不改文件）
@@ -91,7 +91,7 @@ bash scripts/bump-version.sh minor --dry-run
 bash scripts/bump-version.sh patch
 bash scripts/bump-version.sh minor
 bash scripts/bump-version.sh major
-bash scripts/bump-version.sh 0.2.0
+bash scripts/bump-version.sh 0.3.1
 ```
 
 版本变更记录维护在 [CHANGELOG.md](CHANGELOG.md)。
