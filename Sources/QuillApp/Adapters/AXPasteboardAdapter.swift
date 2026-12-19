@@ -12,12 +12,23 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
     private let generationProvider: @Sendable () -> UInt64
     private var lastHeldText: String?
+    private(set) var lastDiagnostic: String = "暂无插入记录"
+    private var lastObservedRole: String = "-"
 
     init(generationProvider: @escaping @Sendable () -> UInt64) {
         self.generationProvider = generationProvider
     }
 
     var heldText: String? { lastHeldText }
+
+    func recordOutcomeDiagnostic(_ outcome: InsertionOutcome) {
+        let snap = liveSnapshot()
+        let winFlag = snap.windowToken != nil ? "y" : "n"
+        let elemFlag = snap.elementToken != nil ? "y" : "n"
+        lastDiagnostic = "\(outcome) pid=\(snap.pid) role=\(lastObservedRole)"
+            + " win=\(winFlag) elem=\(elemFlag)"
+            + " ax=\(snap.accessibilityTrusted) post=\(snap.postEventAccess)"
+    }
 
     func currentGeneration() -> UInt64 {
         generationProvider()
@@ -38,9 +49,11 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         var focusedRef: CFTypeRef?
         let focusErr = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
         guard focusErr == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+            lastObservedRole = "none(\(focusErr.rawValue))"
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: false, trusted: trusted, postEvent: postEvent)
         }
         let element = unsafeDowncast(focused, to: AXUIElement.self)
+        lastObservedRole = Self.stringAttribute(element, kAXRoleAttribute as CFString) ?? "unknown"
         if Self.stringAttribute(element, kAXSubroleAttribute as CFString) == "AXSecureTextField" {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: true, trusted: trusted, postEvent: postEvent)
         }
@@ -152,13 +165,17 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
     func postCommandDown() -> Bool {
         let flags: CGEventFlags = [.maskCommand, CGEventFlags(rawValue: 0x0000_0008)]
-        return postKey(keyCode: CGKeyCode(kVK_Command), keyDown: true, flags: flags)
+        let ok = postKey(keyCode: CGKeyCode(kVK_Command), keyDown: true, flags: flags)
+        usleep(8_000)
+        return ok
     }
 
     func postVKeyPress() -> Bool {
         let flags: CGEventFlags = [.maskCommand, CGEventFlags(rawValue: 0x0000_0008)]
         let down = postKey(keyCode: CGKeyCode(kVK_ANSI_V), keyDown: true, flags: flags)
+        usleep(12_000)
         let up = postKey(keyCode: CGKeyCode(kVK_ANSI_V), keyDown: false, flags: flags)
+        usleep(8_000)
         return down && up
     }
 
@@ -168,10 +185,12 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
     func holdFallbackText(_ text: String, reason: String) {
         lastHeldText = text
+        lastDiagnostic = "held(\(reason)) role=\(lastObservedRole)"
     }
 
     private func postKey(keyCode: CGKeyCode, keyDown: Bool, flags: CGEventFlags) -> Bool {
-        guard let source = CGEventSource(stateID: .privateState),
+        let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+        guard let source,
               let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: keyDown) else {
             return false
         }
@@ -194,9 +213,15 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
     private static func windowToken(appElement: AXUIElement) -> String? {
         var winRef: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &winRef)
-        guard err == .success, let win = winRef else { return nil }
-        return "\(CFHash(win))"
+        if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+           let win = winRef {
+            return "\(CFHash(win))"
+        }
+        if AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &winRef) == .success,
+           let win = winRef {
+            return "\(CFHash(win))"
+        }
+        return nil
     }
 
     private static func stringAttribute(_ element: AXUIElement, _ attribute: CFString) -> String? {
@@ -226,7 +251,8 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
                 units: units,
                 requireNonEmpty: false
             ) else {
-                return .unreadableOrInconsistent
+                // Electron and web inputs frequently expose bogus sentinel ranges; treat as opaque for Cmd+V dictation.
+                return .opaqueUnsupported
             }
             let directWrite = isSettable && role != "AXWebArea" && role != "AXSecureTextField"
             return .observedText(fullUnits: units, checkedRange: checked, supportsDirectAXWrite: directWrite)
@@ -236,7 +262,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
                 location: cfRange.location,
                 length: cfRange.length
             ) else {
-                return .unreadableOrInconsistent
+                return .opaqueUnsupported
             }
             return .observedRangeOnly(checkedRange: checked)
         }

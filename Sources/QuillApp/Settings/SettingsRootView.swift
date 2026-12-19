@@ -87,6 +87,13 @@ struct SettingsRootView: View {
                     Button("刷新") { vm.refreshPermissions() }
                         .controlSize(.small)
                 }
+                LabeledContent("最近一次插入诊断") {
+                    Text(vm.lastInsertionDiagnostic)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                }
             }
 
             Section("快捷键录入（点击即可录制单修饰键或组合键）") {

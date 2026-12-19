@@ -117,6 +117,7 @@ extension AppDelegate {
     func makeSettingsViewModel() -> SettingsViewModel {
         let capturedCreds = credentialStore
         let capturedNetwork = networkAdapter
+        let capturedAdapter = pasteboardAdapter
         return SettingsViewModel(
             store: store,
             permissionsReader: { [weak self] in
@@ -149,6 +150,7 @@ extension AppDelegate {
                 let creds = capturedCreds.resolve(preferredBaseURL: config.larkyBaseURL)
                 return await LarkyProbeService.probeRealtime(credentials: creds, transport: capturedNetwork)
             },
+            diagnosticProvider: { capturedAdapter.lastDiagnostic },
             credentialProvider: capturedCreds
         )
     }

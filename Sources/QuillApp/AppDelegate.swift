@@ -257,6 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentFinishOutcome(_ outcome: InsertionOutcome) {
+        pasteboardAdapter.recordOutcomeDiagnostic(outcome)
+        activeSettingsVM?.refreshPermissions()
         if case .feedback = coordinator.islandVM.phase {
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)

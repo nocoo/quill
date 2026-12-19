@@ -117,15 +117,14 @@ struct TextInsertionEngineTests {
         }
     }
 
-    @Test("same-field drift, nil identity, and command AX failure never fall through to Channel B paste")
+    @Test("dictation allows same-input Cmd+V fallback while command strictly rejects drift and missing identity")
     func deniesDriftAndBlocksCommandFallback() {
         let units = Array("hello world".utf16)
         let range = CheckedRange(location: 0, length: 5)
         let captured = Self.makeSnapshot(
             observation: .observedText(fullUnits: units, checkedRange: range, supportsDirectAXWrite: true)
         )
-        let backend = FakeInsertionBackend(snapshot: captured)
-        backend.snapshot = Self.makeSnapshot(
+        let driftedLive = Self.makeSnapshot(
             observation: .observedText(
                 fullUnits: units,
                 checkedRange: CheckedRange(location: 6, length: 5),
@@ -133,25 +132,39 @@ struct TextInsertionEngineTests {
             )
         )
         let engine = TextInsertionEngine()
-        let drifted = engine.insert(text: "X", captured: captured, mode: .dictation, backend: backend)
-        #expect(drifted == .deniedNoWrite(.targetSnapshotDrifted))
-        #expect(!backend.events.contains("vPress"))
+        let dictationBackend = FakeInsertionBackend(snapshot: driftedLive)
+        let dictationOutcome = engine.insert(text: "X", captured: captured, mode: .dictation, backend: dictationBackend)
+        #expect(dictationOutcome == .pastedHID)
+        #expect(dictationBackend.events.contains("vPress"))
 
-        let nilTarget = Self.makeSnapshot(window: nil, element: nil)
-        let nilBackend = FakeInsertionBackend(snapshot: nilTarget)
-        #expect(engine.insert(text: "X", captured: nilTarget, mode: .dictation, backend: nilBackend) ==
+        let cmdDriftBackend = FakeInsertionBackend(snapshot: driftedLive)
+        let cmdDrifted = engine.insert(
+            text: "Translated",
+            captured: captured,
+            mode: .command(expectedSelectedText: "hello"),
+            backend: cmdDriftBackend
+        )
+        #expect(cmdDrifted == .deniedNoWrite(.targetSnapshotDrifted))
+        #expect(!cmdDriftBackend.events.contains("vPress"))
+
+        let opaque = Self.makeSnapshot(window: nil, element: nil)
+        let opaqueBackend = FakeInsertionBackend(snapshot: opaque)
+        #expect(engine.insert(text: "X", captured: opaque, mode: .dictation, backend: opaqueBackend) == .pastedHID)
+        let cmdNil = FakeInsertionBackend(snapshot: opaque)
+        let hiMode = InsertionMode.command(expectedSelectedText: "hi")
+        let cmdNilOut = engine.insert(text: "X", captured: opaque, mode: hiMode, backend: cmdNil)
+        #expect(cmdNilOut == .deniedNoWrite(.unknownTarget))
+
+        let zeroPID = Self.makeSnapshot(pid: 0, window: nil, element: nil)
+        let zeroBackend = FakeInsertionBackend(snapshot: zeroPID)
+        #expect(engine.insert(text: "X", captured: zeroPID, mode: .dictation, backend: zeroBackend) ==
             .deniedNoWrite(.unknownTarget))
 
         let cmdBackend = FakeInsertionBackend(snapshot: captured)
         cmdBackend.axOutcome = .notInserted
-        let cmdOutcome = engine.insert(
-            text: "Translated",
-            captured: captured,
-            mode: .command(expectedSelectedText: "hello"),
-            backend: cmdBackend
-        )
-        #expect(cmdOutcome == .heldClipboardCommandPreview)
-        #expect(!cmdBackend.events.contains("vPress"))
+        let cmdMode = InsertionMode.command(expectedSelectedText: "hello")
+        let cmdOutcome = engine.insert(text: "Translated", captured: captured, mode: cmdMode, backend: cmdBackend)
+        #expect(cmdOutcome == .heldClipboardCommandPreview && !cmdBackend.events.contains("vPress"))
     }
 
     @Test("beforePasteKeyDown catches late field switch, Esc, security block, and pairs Command-up")

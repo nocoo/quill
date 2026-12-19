@@ -1,60 +1,5 @@
 import Foundation
 
-public struct CheckedRange: Sendable, Equatable {
-    public let location: Int
-    public let length: Int
-    public var end: Int { location + length }
-    public var isEmpty: Bool { length == 0 }
-    public var swiftRange: Range<Int> { location..<end }
-
-    public init(location: Int, length: Int) {
-        self.location = location
-        self.length = length
-    }
-}
-
-public enum UTF16RangeValidator {
-    public static let cfNotFound = -1
-
-    private static func isTrailSurrogate(_ unit: UInt16) -> Bool {
-        unit >= 0xDC00 && unit <= 0xDFFF
-    }
-
-    public static func validate(
-        location: Int,
-        length: Int,
-        units: [UInt16],
-        requireNonEmpty: Bool
-    ) -> CheckedRange? {
-        guard location != cfNotFound, length != cfNotFound else { return nil }
-        let count = units.count
-        guard location >= 0, location <= count else { return nil }
-        guard length >= 0, length <= count - location else { return nil }
-        if requireNonEmpty && length == 0 {
-            return nil
-        }
-        let end = location + length
-        if location < count && isTrailSurrogate(units[location]) {
-            return nil
-        }
-        if end > 0 && end < count && isTrailSurrogate(units[end]) {
-            return nil
-        }
-        return CheckedRange(location: location, length: length)
-    }
-
-    public static func validateRangeOnly(location: Int, length: Int) -> CheckedRange? {
-        guard location != cfNotFound, length != cfNotFound else { return nil }
-        guard location >= 0, length >= 0, location <= Int.max - length else { return nil }
-        return CheckedRange(location: location, length: length)
-    }
-
-    public static func sliceEquals(units: [UInt16], range: CheckedRange, expected: String) -> Bool {
-        let slice = Array(units[range.swiftRange])
-        return slice == Array(expected.utf16)
-    }
-}
-
 public enum AXObservationState: Sendable, Equatable {
     case observedText(fullUnits: [UInt16], checkedRange: CheckedRange, supportsDirectAXWrite: Bool)
     case observedRangeOnly(checkedRange: CheckedRange)
@@ -267,28 +212,31 @@ public struct TextInsertionEngine: Sendable {
         mode: InsertionMode,
         requirePostEvent: Bool = false
     ) -> WriteAuthorization {
+        let isCommand: Bool
+        if case .command = mode { isCommand = true } else { isCommand = false }
         if let denial = checkPreconditions(
             captured: captured,
             live: live,
             currentGeneration: currentGeneration,
-            requirePostEvent: requirePostEvent
+            requirePostEvent: requirePostEvent,
+            allowOpaqueIdentityFallback: !isCommand
         ) {
             return .denied(denial)
         }
-        if !Self.snapshotsMatch(captured: captured.axObservation, live: live.axObservation) {
-            return .denied(.targetSnapshotDrifted)
-        }
+        let exactMatch = Self.snapshotsMatch(captured: captured.axObservation, live: live.axObservation)
         if case .command(let expected) = mode {
-            guard case .observedText(let units, let range, true) = live.axObservation,
+            guard exactMatch,
+                  case .observedText(let units, let range, true) = live.axObservation,
                   !range.isEmpty,
                   UTF16RangeValidator.sliceEquals(units: units, range: range, expected: expected) else {
-                return .denied(.commandReplacementUnprovable)
+                return .denied(exactMatch ? .commandReplacementUnprovable : .targetSnapshotDrifted)
             }
             return .authorizedCommandAXOnly
         }
-        if case .observedText(_, _, true) = live.axObservation {
+        if exactMatch, case .observedText(_, _, true) = live.axObservation {
             return .authorizedDictationAXPreferred
         }
+        // In dictation mode, dynamic updates in the same focused input fall back to Cmd+V instead of dropping speech.
         return .authorizedDictationPasteChannelB
     }
 
@@ -465,22 +413,33 @@ public struct TextInsertionEngine: Sendable {
         captured: TargetIdentitySnapshot,
         live: TargetIdentitySnapshot,
         currentGeneration: UInt64,
-        requirePostEvent: Bool
+        requirePostEvent: Bool,
+        allowOpaqueIdentityFallback: Bool
     ) -> WriteDenialReason? {
         if currentGeneration != captured.capturedGeneration { return .cancelled }
         if captured.securityBlocked || live.securityBlocked { return .securityBlocked }
-        if !live.accessibilityTrusted || (requirePostEvent && !live.postEventAccess) {
-            return .permissionMissing
-        }
-        guard let capWin = captured.windowToken, let liveWin = live.windowToken,
-              let capElem = captured.elementToken, let liveElem = live.elementToken,
-              captured.axObservation != .unreadableOrInconsistent,
-              live.axObservation != .unreadableOrInconsistent else {
-            return .unknownTarget
-        }
-        if live.pid != captured.pid || liveWin != capWin || liveElem != capElem {
-            return .targetFocusChanged
-        }
+        if !live.accessibilityTrusted || (requirePostEvent && !live.postEventAccess) { return .permissionMissing }
+        guard live.pid > 0, captured.pid > 0 else { return .unknownTarget }
+        if live.pid != captured.pid { return .targetFocusChanged }
+        return checkElementIdentity(
+            captured: captured,
+            live: live,
+            allowOpaque: allowOpaqueIdentityFallback
+        )
+    }
+
+    private func checkElementIdentity(
+        captured: TargetIdentitySnapshot,
+        live: TargetIdentitySnapshot,
+        allowOpaque: Bool
+    ) -> WriteDenialReason? {
+        let badObs = captured.axObservation == .unreadableOrInconsistent
+            || live.axObservation == .unreadableOrInconsistent
+        if badObs && !allowOpaque { return .unknownTarget }
+        if let cw = captured.windowToken, let lw = live.windowToken, cw != lw { return .targetFocusChanged }
+        if let ce = captured.elementToken, let le = live.elementToken, ce != le { return .targetFocusChanged }
+        if !allowOpaque && (captured.windowToken == nil || live.windowToken == nil
+            || captured.elementToken == nil || live.elementToken == nil) { return .unknownTarget }
         return nil
     }
 

@@ -7,6 +7,7 @@ public final class SettingsViewModel {
     public private(set) var config: QuillConfig
     public private(set) var permissions: PermissionsSnapshot
     public private(set) var larkyKeyStatus: String = "未配置"
+    public private(set) var lastInsertionDiagnostic: String = "暂无插入记录"
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
     public var statusMessage: String?
@@ -19,6 +20,7 @@ public final class SettingsViewModel {
     private let openSettings: @Sendable (PermissionAction) -> Void
     private let credentialProvider: (any LarkyCredentialProviding)?
     private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
+    private let diagnosticProvider: (@Sendable () -> String)?
 
     public init(
         store: any QuillConfigStoreProviding,
@@ -27,6 +29,7 @@ public final class SettingsViewModel {
         axPrompter: @escaping @Sendable () -> Void,
         openSettings: @escaping @Sendable (PermissionAction) -> Void,
         probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)? = nil,
+        diagnosticProvider: (@Sendable () -> String)? = nil,
         credentialProvider: (any LarkyCredentialProviding)? = nil
     ) {
         self.store = store
@@ -36,8 +39,12 @@ public final class SettingsViewModel {
         self.openSettings = openSettings
         self.credentialProvider = credentialProvider
         self.probeRunner = probeRunner
+        self.diagnosticProvider = diagnosticProvider
         self.config = (try? store.loadConfig()) ?? QuillConfig()
         self.permissions = permissionsReader()
+        if let diagnosticProvider {
+            self.lastInsertionDiagnostic = diagnosticProvider()
+        }
         refreshCredentialStatus()
     }
 
@@ -49,6 +56,9 @@ public final class SettingsViewModel {
 
     public func refreshPermissions() {
         permissions = permissionsReader()
+        if let diagnosticProvider {
+            lastInsertionDiagnostic = diagnosticProvider()
+        }
     }
 
     public func refreshCredentialStatus() {

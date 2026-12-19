@@ -402,30 +402,6 @@ public final class DictationSessionCoordinator {
         return outcome
     }
 
-    private func presentInsertionFeedback(outcome: InsertionOutcome, text: String, partialWarning: Bool) {
-        switch outcome {
-        case .insertedAX, .pastedHID:
-            lastInsertedText = text
-            if partialWarning {
-                _ = islandVM.showFeedback(
-                    message: "连接超时 · 已保留已确认片段",
-                    tone: .warning,
-                    geometry: geometryProvider()
-                )
-            } else {
-                _ = islandVM.beginCollapse()
-            }
-        case .deniedNoWrite(.securityBlocked):
-            _ = islandVM.showFeedback(message: "安全输入已锁定 · 未自动写入", tone: .warning, geometry: geometryProvider())
-        case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
-            _ = islandVM.showFeedback(message: "焦点已切换 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
-        case .deniedNoWrite(.permissionMissing):
-            _ = islandVM.showFeedback(message: "缺少辅助功能权限 · 已暂存", tone: .warning, geometry: geometryProvider())
-        default:
-            _ = islandVM.showFeedback(message: "未能自动写入 · 结果已暂存", tone: .warning, geometry: geometryProvider())
-        }
-    }
-
     private func resetActiveSessionState() {
         realtimeSessionToken &+= 1
         activeDemoEngine = nil
@@ -453,10 +429,39 @@ public final class DictationSessionCoordinator {
             Task { await client.abort() }
         }
     }
-
 }
 
 extension DictationSessionCoordinator {
+    func presentInsertionFeedback(outcome: InsertionOutcome, text: String, partialWarning: Bool) {
+        switch outcome {
+        case .insertedAX, .pastedHID:
+            lastInsertedText = text
+            if partialWarning {
+                _ = islandVM.showFeedback(
+                    message: "连接超时 · 已保留已确认片段",
+                    tone: .warning,
+                    geometry: geometryProvider()
+                )
+            } else {
+                _ = islandVM.beginCollapse()
+            }
+        case .deniedNoWrite(.securityBlocked):
+            _ = islandVM.showFeedback(message: "安全输入已锁定 · 未自动写入", tone: .warning, geometry: geometryProvider())
+        case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
+            _ = islandVM.showFeedback(message: "焦点已切换 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
+        case .deniedNoWrite(.permissionMissing):
+            _ = islandVM.showFeedback(message: "缺少辅助功能/发键权限 · 已暂存", tone: .warning, geometry: geometryProvider())
+        case .deniedNoWrite(.unknownTarget):
+            _ = islandVM.showFeedback(message: "未检测到活跃输入框 · 已暂存", tone: .warning, geometry: geometryProvider())
+        case .abortedModifiersHeld:
+            _ = islandVM.showFeedback(message: "请先松开快捷键修饰键 · 已暂存", tone: .warning, geometry: geometryProvider())
+        case .heldOnClipboardUnverified:
+            _ = islandVM.showFeedback(message: "输入框未确认写入 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
+        default:
+            _ = islandVM.showFeedback(message: "未能自动写入 · 结果已暂存", tone: .warning, geometry: geometryProvider())
+        }
+    }
+
     public static func formatRealtimeError(_ raw: String) -> String {
         if raw.contains("ip_not_allowed") {
             return "网关拦截 (403) · 请检查 IP/IPv6 白名单"
