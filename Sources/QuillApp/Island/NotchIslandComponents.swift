@@ -1,6 +1,48 @@
 import QuillCore
 import SwiftUI
 
+private struct QuillSpindleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let midX = rect.midX
+        let waistY = rect.minY + rect.height * 0.46
+        let halfW = rect.width * 0.5
+        let tipR = min(halfW * 0.34, rect.height * 0.08)
+
+        var path = Path()
+        path.move(to: CGPoint(x: midX - tipR, y: rect.minY + tipR * 0.6))
+        path.addQuadCurve(
+            to: CGPoint(x: midX + tipR, y: rect.minY + tipR * 0.6),
+            control: CGPoint(x: midX, y: rect.minY - tipR * 0.3)
+        )
+        path.addCurve(
+            to: CGPoint(x: rect.maxX, y: waistY),
+            control1: CGPoint(x: midX + halfW * 0.72, y: rect.minY + rect.height * 0.16),
+            control2: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.32)
+        )
+        path.addCurve(
+            to: CGPoint(x: midX + tipR, y: rect.maxY - tipR * 0.6),
+            control1: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.66),
+            control2: CGPoint(x: midX + halfW * 0.72, y: rect.maxY - rect.height * 0.18)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: midX - tipR, y: rect.maxY - tipR * 0.6),
+            control: CGPoint(x: midX, y: rect.maxY + tipR * 0.3)
+        )
+        path.addCurve(
+            to: CGPoint(x: rect.minX, y: waistY),
+            control1: CGPoint(x: midX - halfW * 0.72, y: rect.maxY - rect.height * 0.18),
+            control2: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.66)
+        )
+        path.addCurve(
+            to: CGPoint(x: midX - tipR, y: rect.minY + tipR * 0.6),
+            control1: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.32),
+            control2: CGPoint(x: midX - halfW * 0.72, y: rect.minY + rect.height * 0.16)
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
 struct SpectrumBarsView: View {
     let frame: AudioSpectrumFrame
     let isCompact: Bool
@@ -49,28 +91,29 @@ struct SpectrumBarsView: View {
         )
     ]
 
-    private let restHeights: [CGFloat] = [0.46, 0.68, 0.88, 1.0, 0.86, 0.66, 0.44]
+    private let restHeights: [CGFloat] = [0.28, 0.56, 0.88, 1.00, 0.78, 0.48, 0.24]
+    private let crestOffsets: [CGFloat] = [1.4, 0.4, -0.7, -1.2, -0.4, 0.7, 1.6]
 
     var body: some View {
         TimelineView(.animation(paused: !frame.isAudioAlive)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let hueDrift = Angle.degrees(sin(time * 0.95) * 18.0)
-            HStack(spacing: 3.25) {
+            HStack(spacing: 2.66) {
                 ForEach(0..<AudioSpectrumFrame.bandCount, id: \.self) { index in
                     let raw = index < frame.bands.count ? max(0, Double(frame.bands[index])) : 0
-                    let boosted = pow(raw, 0.75) * 1.35
-                    let waveA = sin(time * 5.6 - Double(index) * 0.72)
-                    let waveB = sin(time * 3.1 + Double(index) * 0.58)
-                    let ambient = (0.34 + 0.26 * waveA + 0.14 * waveB) * Double(restHeights[index])
+                    let boosted = pow(raw, 0.72) * 1.45
+                    let waveA = sin(time * 5.8 - Double(index) * 0.76)
+                    let waveB = sin(time * 3.2 + Double(index) * 0.62)
+                    let ambient = (0.34 + 0.28 * waveA + 0.14 * waveB) * Double(restHeights[index])
                     let target = frame.isAudioAlive
-                        ? CGFloat(max(0.24, min(1.0, max(ambient, boosted))))
-                        : 0.14
-                    let maxTravel: CGFloat = isCompact ? 19.5 : 17.5
-                    let barHeight = 4.0 + target * maxTravel
+                        ? CGFloat(max(0.20, min(1.0, max(ambient, boosted))))
+                        : 0.12
+                    let maxTravel: CGFloat = isCompact ? 18.5 : 16.5
+                    let barHeight = 5.0 + target * maxTravel
                     let palette = Self.barPalettes[index % Self.barPalettes.count]
                     let fill = frame.isAudioAlive
                         ? LinearGradient(
-                            colors: [Color.white.opacity(0.92), palette.top, palette.bottom],
+                            colors: [Color.white.opacity(0.95), palette.top, palette.bottom],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -82,15 +125,18 @@ struct SpectrumBarsView: View {
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                    Capsule(style: .continuous)
+                    QuillSpindleShape()
                         .fill(fill)
-                        .frame(width: 3.5, height: barHeight)
+                        .frame(width: 4.0, height: barHeight)
+                        .offset(y: frame.isAudioAlive ? crestOffsets[index] : 0)
                         .shadow(
                             color: (frame.isAudioAlive ? palette.glow : Color.orange)
-                                .opacity(frame.isAudioAlive ? 0.58 : 0.45),
-                            radius: frame.isAudioAlive ? 4.5 : 3.0
+                                .opacity(frame.isAudioAlive ? 0.62 : 0.45),
+                            radius: frame.isAudioAlive ? 4.5 : 3.0,
+                            x: 0,
+                            y: 0
                         )
-                        .animation(.interpolatingSpring(stiffness: 360, damping: 20), value: target)
+                        .animation(.interpolatingSpring(stiffness: 380, damping: 18), value: target)
                 }
             }
             .hueRotation(frame.isAudioAlive ? hueDrift : .zero)

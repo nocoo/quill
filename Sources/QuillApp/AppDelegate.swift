@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var elapsedTimer: DispatchSourceTimer?
     var chordTimer: DispatchSourceTimer?
     var permissionPollTimer: DispatchSourceTimer?
+    var menuBarWaveTimer: DispatchSourceTimer?
     var activeFinishTask: Task<Void, Never>?
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false

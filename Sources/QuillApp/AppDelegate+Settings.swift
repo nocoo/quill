@@ -95,10 +95,35 @@ extension AppDelegate {
 
     func refreshMenuBarIcon() {
         let active = coordinator.isCloudSessionActive || isAudioRunning
-        let appearance = statusItem?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        statusItem?.button?.image = Self.makeTemplateIcon(active: active, isDarkAppearance: isDark)
         toggleDictationItem?.title = active ? "停止听写并插入光标" : "开始语音听写"
+        if active {
+            startMenuBarAnimationTimer()
+        } else {
+            stopMenuBarAnimationTimer()
+            statusItem?.button?.image = Self.makeTemplateIcon()
+        }
+    }
+
+    func startMenuBarAnimationTimer() {
+        guard menuBarWaveTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(50))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let time = ProcessInfo.processInfo.systemUptime
+                let bands = self.coordinator.islandVM.spectrum.bands
+                let heights = Self.animatedMenuHeights(time: time, bands: bands)
+                self.statusItem?.button?.image = Self.makeTemplateIcon(heights: heights)
+            }
+        }
+        menuBarWaveTimer = timer
+        timer.resume()
+    }
+
+    func stopMenuBarAnimationTimer() {
+        menuBarWaveTimer?.cancel()
+        menuBarWaveTimer = nil
     }
 
     @objc func toggleDictationAction() {
@@ -190,6 +215,7 @@ extension AppDelegate {
         demoTimer = nil
         elapsedTimer?.cancel()
         elapsedTimer = nil
+        stopMenuBarAnimationTimer()
     }
 
     func openSettingsWindow() {
@@ -265,31 +291,73 @@ extension AppDelegate {
         )
     }
 
-    static func makeTemplateIcon(active: Bool = false, isDarkAppearance: Bool = true) -> NSImage {
+    private static let idleMenuHeights: [CGFloat] = [5.0, 9.5, 14.5, 10.0, 4.5]
+
+    static func animatedMenuHeights(time: TimeInterval, bands: [Float]) -> [CGFloat] {
+        let crest: [Double] = [0.46, 0.78, 1.00, 0.82, 0.42]
+        return (0..<5).map { idx in
+            let bandIdx = min(bands.count - 1, idx + 1)
+            let raw = bandIdx >= 0 ? max(0, Double(bands[bandIdx])) : 0
+            let boosted = pow(raw, 0.72) * 1.35
+            let wave = 0.42 + 0.34 * sin(time * 8.0 - Double(idx) * 0.95)
+            let level = max(0.22, min(1.0, max(wave * crest[idx], boosted)))
+            return CGFloat(3.8 + level * 12.2)
+        }
+    }
+
+    static func makeTemplateIcon(heights: [CGFloat]? = nil) -> NSImage {
         let size = NSSize(width: 18, height: 18)
+        let barHeights = heights ?? idleMenuHeights
         let image = NSImage(size: size, flipped: false) { _ in
-            // When active, isTemplate is false so the red dot stays colored; tint bars explicitly for Dark/Light.
-            let barColor: NSColor = active
-                ? (isDarkAppearance ? .white : .black)
-                : .black
-            barColor.setFill()
-            let heights: [CGFloat] = active ? [8, 14, 16, 12, 7] : [5, 10, 14, 9, 5]
-            let width: CGFloat = 2.0
-            let gap: CGFloat = 1.6
-            let totalW = CGFloat(heights.count) * width + CGFloat(heights.count - 1) * gap
+            // Always template so macOS tints idle and animated bars identically in Dark and Light menu bars.
+            NSColor.black.setFill()
+            let width: CGFloat = 2.5
+            let gap: CGFloat = 1.2
+            let totalW = CGFloat(barHeights.count) * width + CGFloat(barHeights.count - 1) * gap
             let startX = (size.width - totalW) * 0.5
-            for (index, height) in heights.enumerated() {
+            let offsets: [CGFloat] = [-0.7, -0.2, 0.4, 0.0, -0.6]
+            for (index, height) in barHeights.enumerated() {
                 let x = startX + CGFloat(index) * (width + gap)
-                let rect = NSRect(x: x, y: (size.height - height) * 0.5, width: width, height: height)
-                NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1).fill()
-            }
-            if active {
-                NSColor(red: 0.96, green: 0.36, blue: 0.32, alpha: 1.0).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13.0, y: 13.0, width: 4.5, height: 4.5)).fill()
+                let rect = NSRect(
+                    x: x,
+                    y: (size.height - height) * 0.5 + offsets[index],
+                    width: width,
+                    height: height
+                )
+                quillSpindlePath(in: rect).fill()
             }
             return true
         }
-        image.isTemplate = !active
+        image.isTemplate = true
         return image
+    }
+
+    private static func quillSpindlePath(in rect: NSRect) -> NSBezierPath {
+        let midX = rect.midX
+        let waistY = rect.minY + rect.height * 0.54
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: midX, y: rect.maxY))
+        path.curve(
+            to: NSPoint(x: rect.maxX, y: waistY),
+            controlPoint1: NSPoint(x: midX + rect.width * 0.36, y: rect.maxY - rect.height * 0.14),
+            controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY - rect.height * 0.30)
+        )
+        path.curve(
+            to: NSPoint(x: midX, y: rect.minY),
+            controlPoint1: NSPoint(x: rect.maxX, y: rect.minY + rect.height * 0.34),
+            controlPoint2: NSPoint(x: midX + rect.width * 0.36, y: rect.minY + rect.height * 0.14)
+        )
+        path.curve(
+            to: NSPoint(x: rect.minX, y: waistY),
+            controlPoint1: NSPoint(x: midX - rect.width * 0.36, y: rect.minY + rect.height * 0.14),
+            controlPoint2: NSPoint(x: rect.minX, y: rect.minY + rect.height * 0.34)
+        )
+        path.curve(
+            to: NSPoint(x: midX, y: rect.maxY),
+            controlPoint1: NSPoint(x: rect.minX, y: rect.maxY - rect.height * 0.30),
+            controlPoint2: NSPoint(x: midX - rect.width * 0.36, y: rect.maxY - rect.height * 0.14)
+        )
+        path.close()
+        return path
     }
 }
