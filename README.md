@@ -1,3 +1,4 @@
+<p align="center"><img src="assets/brand/icon-rounded.png" width="128" alt="Quill logo" /></p>
 <h1 align="center">Quill</h1>
 <p align="center">面向 macOS 的极轻量灵动岛原生云端语音输入法（Typeless 平替）。</p>
 <p align="center"><a href="docs/README.en.md">English</a></p>

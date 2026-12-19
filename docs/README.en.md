@@ -1,3 +1,4 @@
+<p align="center"><img src="../assets/brand/icon-rounded.png" width="128" alt="Quill logo" /></p>
 <h1 align="center">Quill</h1>
 <p align="center">Ultra-lightweight macOS native cloud dictation app with Dynamic Island integration (Typeless alternative).</p>
 <p align="center"><a href="../README.md">简体中文</a></p>

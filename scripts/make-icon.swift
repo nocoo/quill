@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ImageIO
 
 guard CommandLine.arguments.count == 2 else {
     fputs("Usage: make-icon.swift <output-iconset-dir>\n", stderr)
@@ -8,6 +9,14 @@ guard CommandLine.arguments.count == 2 else {
 
 let outputDir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+let masterURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("assets/brand/icon.png")
+guard let masterSource = CGImageSourceCreateWithURL(masterURL as CFURL, nil),
+      let masterIcon = CGImageSourceCreateImageAtIndex(masterSource, 0, nil) else {
+    fatalError("Failed to load assets/brand/icon.png")
+}
 
 func renderIcon(size: Int) -> Data {
     let s = CGFloat(size)
@@ -32,68 +41,12 @@ func renderIcon(size: Int) -> Data {
     let cardRadius = s * 0.22
     let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cardRadius, cornerHeight: cardRadius, transform: nil)
 
+    ctx.interpolationQuality = .high
     ctx.saveGState()
     ctx.addPath(cardPath)
     ctx.clip()
-
-    let bgColors = [
-        CGColor(red: 0.05, green: 0.055, blue: 0.075, alpha: 1.0),
-        CGColor(red: 0.01, green: 0.01, blue: 0.015, alpha: 1.0)
-    ] as CFArray
-    if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0]) {
-        ctx.drawLinearGradient(bgGrad, start: CGPoint(x: s * 0.5, y: s), end: CGPoint(x: s * 0.5, y: 0), options: [])
-    }
-
-    let glowColors = [
-        CGColor(red: 0.96, green: 0.88, blue: 0.72, alpha: 0.20),
-        CGColor(red: 0.96, green: 0.88, blue: 0.72, alpha: 0.0)
-    ] as CFArray
-    if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
-        ctx.drawRadialGradient(
-            glow,
-            startCenter: CGPoint(x: s * 0.5, y: s * 0.52),
-            startRadius: 0,
-            endCenter: CGPoint(x: s * 0.5, y: s * 0.52),
-            endRadius: s * 0.44,
-            options: []
-        )
-    }
-
+    ctx.draw(masterIcon, in: cardRect)
     ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(cardPath)
-    ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.14))
-    ctx.setLineWidth(max(1.0, s * 0.008))
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    let barHeights: [CGFloat] = [0.16, 0.28, 0.44, 0.56, 0.40, 0.24, 0.14]
-    let barWidth = s * 0.052
-    let gap = s * 0.032
-    let totalW = CGFloat(barHeights.count) * barWidth + CGFloat(barHeights.count - 1) * gap
-    let startX = (s - totalW) * 0.5
-
-    let waveColors = [
-        CGColor(red: 1.0, green: 0.98, blue: 0.93, alpha: 0.98),
-        CGColor(red: 0.88, green: 0.77, blue: 0.59, alpha: 0.92)
-    ] as CFArray
-    let waveGrad = CGGradient(colorsSpace: colorSpace, colors: waveColors, locations: [0.0, 1.0])
-
-    for (idx, frac) in barHeights.enumerated() {
-        let h = s * frac
-        let x = startX + CGFloat(idx) * (barWidth + gap)
-        let y = (s - h) * 0.5
-        let rect = CGRect(x: x, y: y, width: barWidth, height: h)
-        let path = CGPath(roundedRect: rect, cornerWidth: barWidth * 0.5, cornerHeight: barWidth * 0.5, transform: nil)
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.clip()
-        if let waveGrad {
-            ctx.drawLinearGradient(waveGrad, start: CGPoint(x: x, y: y + h), end: CGPoint(x: x, y: y), options: [])
-        }
-        ctx.restoreGState()
-    }
 
     guard let image = ctx.makeImage() else {
         fatalError("Failed to make CGImage")
