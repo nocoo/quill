@@ -36,11 +36,9 @@ final class AudioMuteAdapter {
         guard enabled else { return }
         guard let deviceID = Self.defaultOutputDeviceID() else { return }
         let uid = Self.deviceUID(for: deviceID)
-        if savedStates.contains(where: { state in
+        let existingIdx = savedStates.firstIndex { state in
             if let uid, let existingUID = state.deviceUID { return uid == existingUID }
             return state.deviceID == deviceID
-        }) {
-            return
         }
         let candidates = Self.mutableOutputElements(for: deviceID)
         guard !candidates.isEmpty else { return }
@@ -54,7 +52,11 @@ final class AudioMuteAdapter {
                 changed.append(element)
             }
         }
-        if !changed.isEmpty {
+        guard !changed.isEmpty else { return }
+        if let idx = existingIdx {
+            let merged = Array(Set(savedStates[idx].mutedElements + changed)).sorted()
+            savedStates[idx] = SavedMuteState(deviceID: deviceID, deviceUID: uid, mutedElements: merged)
+        } else {
             savedStates.append(SavedMuteState(deviceID: deviceID, deviceUID: uid, mutedElements: changed))
         }
     }

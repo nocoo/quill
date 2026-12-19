@@ -51,6 +51,9 @@ public struct QuillPaths: Sendable, Equatable {
             return
         }
         let attrs = try manager.attributesOfItem(atPath: configDirectory.path)
+        guard (attrs[.type] as? FileAttributeType) == .typeDirectory else {
+            throw CocoaError(.fileWriteFileExists)
+        }
         let currentMode = (attrs[.posixPermissions] as? NSNumber)?.intValue
         if currentMode != 0o700 {
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)

@@ -197,7 +197,11 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         )
     }
 
-    func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
+    func writeTransientPasteboard(
+        text: String,
+        sessionUUID: String,
+        expectedOwnership: PasteboardOwnership?
+    ) -> PasteboardWriteResult {
         let item = NSPasteboardItem()
         guard item.setString(text, forType: .string),
               item.setString("", forType: Self.transientType),
@@ -206,6 +210,10 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
             return .failedBeforeClear
         }
         let pb = NSPasteboard.general
+        if let expected = expectedOwnership,
+           pb.changeCount != expected.changeCount || pb.string(forType: Self.sessionType) != expected.sessionUUID {
+            return .failedBeforeClear
+        }
         let clearedCount = pb.clearContents()
         guard pb.writeObjects([item]) else {
             return pb.changeCount == clearedCount
@@ -216,7 +224,10 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     }
 
     @discardableResult
-    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
+    func restorePasteboard(
+        _ snapshot: PasteboardSnapshot,
+        expectedOwnership: PasteboardOwnership?
+    ) -> PasteboardRestoreResult {
         var objects: [NSPasteboardItem] = []
         objects.reserveCapacity(snapshot.items.count)
         for entries in snapshot.items {
@@ -229,6 +240,10 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
             objects.append(item)
         }
         let pb = NSPasteboard.general
+        if let expected = expectedOwnership,
+           pb.changeCount != expected.changeCount || pb.string(forType: Self.sessionType) != expected.sessionUUID {
+            return .skippedExternalChange
+        }
         let clearedCount = pb.clearContents()
         if !objects.isEmpty {
             return pb.writeObjects(objects) ? .restored : .failedAfterClear(changeCount: clearedCount)
@@ -293,8 +308,10 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         event.post(tap: .cghidEventTap)
         return true
     }
+}
 
-    private static func currentFocusedAXElement() -> AXUIElement? {
+private extension AXPasteboardAdapter {
+    static func currentFocusedAXElement() -> AXUIElement? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else { return nil }
         let appElement = AXUIElementCreateApplication(pid)
         var focusedRef: CFTypeRef?
@@ -305,7 +322,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         return unsafeDowncast(focused, to: AXUIElement.self)
     }
 
-    private static func windowToken(appElement: AXUIElement) -> String? {
+    static func windowToken(appElement: AXUIElement) -> String? {
         var winRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
            let win = winRef {
@@ -318,13 +335,13 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         return nil
     }
 
-    private static func stringAttribute(_ element: AXUIElement, _ attribute: CFString) -> String? {
+    static func stringAttribute(_ element: AXUIElement, _ attribute: CFString) -> String? {
         var valueRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &valueRef) == .success else { return nil }
         return valueRef as? String
     }
 
-    private static func readObservation(element: AXUIElement) -> AXObservationState {
+    static func readObservation(element: AXUIElement) -> AXObservationState {
         let value = stringAttribute(element, kAXValueAttribute as CFString)
         var rangeRef: CFTypeRef?
         let rangeErr = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef)

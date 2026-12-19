@@ -281,42 +281,64 @@ extension DictationSessionCoordinator {
         )
     }
 
-    public func commitStreamingPreviewNow() async -> InsertionOutcome {
-        let raw = islandVM.preview.combined
-        let text = TextNormalizer.cleanRealtimeOutput(raw)
+    func captureSkipWaitCommitSynchronously() -> PendingSkipWaitCommit? {
+        let text = TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined)
         let token = realtimeSessionToken
-        let preClaimed = skipWaitClaimedToken == token
-        skipWaitClaimedToken = nil
         guard !text.isEmpty else {
             resetActiveSessionState(reason: .cancelled)
             _ = islandVM.showFeedback(message: "已跳过等待 · 暂无实时文本", tone: .info, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
+            return nil
         }
-        if !preClaimed {
-            guard claimToken(&claimedInsertTokens, token) else {
-                return .deniedNoWrite(.cancelled)
-            }
+        guard claimToken(&claimedInsertTokens, token) else {
+            return nil
         }
         let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
         let rtMetrics = pendingRealtimeMetrics
         let ownsFast = claimToken(&fastClaimedTokens, token)
         teardownSession(reason: .committedPreview, clearSnapshot: true, shortcutDisposition: .finish)
-        let myInsertID = activeInsertID
-        let outcome = await performInsertion(text: text, capturedOverride: captured, ownerInsertID: myInsertID)
-        if myInsertID == activeInsertID {
+        return PendingSkipWaitCommit(
+            token: token,
+            text: text,
+            captured: captured,
+            rtMetrics: rtMetrics,
+            ownsFast: ownsFast,
+            insertID: activeInsertID
+        )
+    }
+
+    public func executeSkipWaitCommit(_ pending: PendingSkipWaitCommit) async -> InsertionOutcome {
+        guard pending.insertID == activeInsertID else {
+            return .deniedNoWrite(.cancelled)
+        }
+        let outcome = await performInsertion(
+            text: pending.text,
+            capturedOverride: pending.captured,
+            ownerInsertID: pending.insertID
+        )
+        if pending.insertID == activeInsertID {
             recordLatencyMetrics(RealtimeLatencyMetrics(
-                connectMs: rtMetrics?.connectMs ?? 0,
-                firstTextMs: rtMetrics?.firstTextMs,
+                connectMs: pending.rtMetrics?.connectMs ?? 0,
+                firstTextMs: pending.rtMetrics?.firstTextMs,
                 finishMs: 0,
-                reusedConnection: rtMetrics?.reusedConnection ?? false,
+                reusedConnection: pending.rtMetrics?.reusedConnection ?? false,
                 strategyLabel: "RT即刻上屏"
             ))
-            presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
+            presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
         }
-        if ownsFast && configProvider().llmEnabled {
-            scheduleHotwordExtraction(from: text, proposedTerms: [], needsFastPass: true, token: token)
+        if pending.ownsFast && configProvider().llmEnabled {
+            scheduleHotwordExtraction(from: pending.text, proposedTerms: [], needsFastPass: true, token: pending.token)
         }
         return outcome
+    }
+
+    public func commitStreamingPreviewNow() async -> InsertionOutcome {
+        if let pending = takePendingSkipWaitCommit() {
+            return await executeSkipWaitCommit(pending)
+        }
+        guard let captured = captureSkipWaitCommitSynchronously() else {
+            return .deniedNoWrite(.cancelled)
+        }
+        return await executeSkipWaitCommit(captured)
     }
 
     func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {

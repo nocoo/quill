@@ -6,6 +6,7 @@ import QuillCore
 struct AudioCaptureFinishSummary: Sendable, Equatable {
     let passesSpeechGate: Bool
     let pcmByteCount: Int
+    let queuedEvents: [AVAudioCaptureAdapter.OutboxItem]
     let tailChunk: Data?
     let wavData: Data?
 }
@@ -68,7 +69,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var engineEpoch: UInt64 = 1
     private var captureGeneration: UInt64 = 0
     private var activeGeneration: UInt64 = 0
-    enum OutboxItem: Sendable {
+    enum OutboxItem: Sendable, Equatable {
         case pcm(Data)
         case commitSegment
     }
@@ -127,7 +128,13 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             sealed = self.ring.sealForFinish()
             _ = self.ring.advanceSessionEpoch()
         }
-        var summary = AudioCaptureFinishSummary(passesSpeechGate: false, pcmByteCount: 0, tailChunk: nil, wavData: nil)
+        var summary = AudioCaptureFinishSummary(
+            passesSpeechGate: false,
+            pcmByteCount: 0,
+            queuedEvents: [],
+            tailChunk: nil,
+            wavData: nil
+        )
         consumerQueue.sync {
             let drained = self.ring.drain(through: sealed.sealedWriteSeq, activeSessionEpoch: sealed.sessionEpoch)
             self.processFramesLocked(drained, emitLiveChunks: false, allowSegmentCommit: false)
@@ -146,21 +153,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             let wav = includeWAV && self.recordWAV && self.accumulator.pcmByteCount > 0
                 ? self.accumulator.consumeFinalizedWAVData()
                 : nil
-            let queued = self.outboxLock.withLock { () -> [Data] in
-                var chunks: [Data] = []
-                for entry in self.outbox where entry.gen == self.activeGeneration {
-                    if case .pcm(let data) = entry.item { chunks.append(data) }
-                }
-                self.outbox.removeAll(keepingCapacity: true)
-                return chunks
-            }
-            var combinedTail = Data()
-            for chunk in queued { combinedTail.append(chunk) }
-            if let remainingTail { combinedTail.append(remainingTail) }
+            let queuedEvents = self.drainQueuedOutboxLocked()
             summary = AudioCaptureFinishSummary(
                 passesSpeechGate: speechGate,
                 pcmByteCount: byteCount,
-                tailChunk: combinedTail.isEmpty ? nil : combinedTail,
+                queuedEvents: queuedEvents,
+                tailChunk: remainingTail,
                 wavData: wav
             )
             self.captureGeneration &+= 1
@@ -169,6 +167,14 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.callbacks = nil
         }
         return summary
+    }
+
+    private func drainQueuedOutboxLocked() -> [OutboxItem] {
+        outboxLock.withLock {
+            let items = outbox.filter { $0.gen == activeGeneration }.map(\.item)
+            outbox.removeAll(keepingCapacity: true)
+            return items
+        }
     }
 
     func takeOutboxEvents(for generation: UInt64) -> [OutboxItem] {

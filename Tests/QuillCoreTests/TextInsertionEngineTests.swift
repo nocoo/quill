@@ -33,7 +33,15 @@ final class FakeInsertionBackend: TextInsertionBackend, @unchecked Sendable {
     func waitForModifiersClear(timeoutMs: Int) -> Bool { modifiersCleared }
     func readPasteboard() -> PasteboardSnapshot { pasteboard }
 
-    func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
+    func writeTransientPasteboard(
+        text: String,
+        sessionUUID: String,
+        expectedOwnership: PasteboardOwnership?
+    ) -> PasteboardWriteResult {
+        if let expected = expectedOwnership,
+           pasteboard.changeCount != expected.changeCount || pasteboard.sessionUUID != expected.sessionUUID {
+            return .failedBeforeClear
+        }
         nextChangeCount += 1
         pasteboard = PasteboardSnapshot(
             byteCount: text.utf8.count,
@@ -46,7 +54,14 @@ final class FakeInsertionBackend: TextInsertionBackend, @unchecked Sendable {
     }
 
     @discardableResult
-    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
+    func restorePasteboard(
+        _ snapshot: PasteboardSnapshot,
+        expectedOwnership: PasteboardOwnership?
+    ) -> PasteboardRestoreResult {
+        if let expected = expectedOwnership,
+           pasteboard.changeCount != expected.changeCount || pasteboard.sessionUUID != expected.sessionUUID {
+            return .skippedExternalChange
+        }
         pasteboard = snapshot
         events.append("pbRestore:\(snapshot.text ?? "")")
         return .restored
@@ -215,30 +230,31 @@ struct TextInsertionEngineTests {
             snapshot: captured,
             pasteboard: PasteboardSnapshot(byteCount: 1, text: "A", changeCount: 1)
         )
-        var pendingRestore: (@Sendable () -> Void)?
+        final class RestoreSlot: @unchecked Sendable { var fn: (@Sendable () -> Void)? }
+        let pendingRestore = RestoreSlot()
         let r1 = engine.insert(
             text: "T1",
             captured: captured,
             mode: .dictation,
             backend: backend,
             settleDelay: {},
-            scheduleRestore: { pendingRestore = $0 }
+            scheduleRestore: { pendingRestore.fn = $0 }
         )
         #expect(r1 == .pastedHID)
 
         backend.pasteboard = PasteboardSnapshot(byteCount: 1, text: "B", changeCount: 99)
-        var pendingRestore2: (@Sendable () -> Void)?
+        let pendingRestore2 = RestoreSlot()
         let r2 = engine.insert(
             text: "T2",
             captured: captured,
             mode: .dictation,
             backend: backend,
             settleDelay: {},
-            scheduleRestore: { pendingRestore2 = $0 }
+            scheduleRestore: { pendingRestore2.fn = $0 }
         )
         #expect(r2 == .pastedHID)
-        pendingRestore?()
-        pendingRestore2?()
+        pendingRestore.fn?()
+        pendingRestore2.fn?()
         #expect(backend.pasteboard.text == "B")
 
         let raceBackend = FakeInsertionBackend(
@@ -320,17 +336,18 @@ struct TextInsertionEngineTests {
             snapshot: opaque,
             pasteboard: PasteboardSnapshot(byteCount: 20, text: nil, changeCount: 9, items: multiItem)
         )
-        var restoreRich: (@Sendable () -> Void)?
+        final class RichSlot: @unchecked Sendable { var fn: (@Sendable () -> Void)? }
+        let restoreRich = RichSlot()
         let outcome = engine.insert(
             text: "hi",
             captured: opaque,
             mode: .dictation,
             backend: richPB,
             settleDelay: {},
-            scheduleRestore: { restoreRich = $0 }
+            scheduleRestore: { restoreRich.fn = $0 }
         )
         #expect(outcome == .pastedHID)
-        restoreRich?()
+        restoreRich.fn?()
         #expect(richPB.pasteboard.items == multiItem)
     }
 
@@ -344,12 +361,19 @@ struct TextInsertionEngineTests {
         }
         func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
         func readPasteboard() -> PasteboardSnapshot { base.readPasteboard() }
-        func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
+        func writeTransientPasteboard(
+            text: String,
+            sessionUUID: String,
+            expectedOwnership: PasteboardOwnership?
+        ) -> PasteboardWriteResult {
             .failedBeforeClear
         }
         @discardableResult
-        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
-            base.restorePasteboard(snapshot)
+        func restorePasteboard(
+            _ snapshot: PasteboardSnapshot,
+            expectedOwnership: PasteboardOwnership?
+        ) -> PasteboardRestoreResult {
+            base.restorePasteboard(snapshot, expectedOwnership: expectedOwnership)
         }
         func beforePasteKeyDown() {}
         func postCommandDown() -> Bool { true }

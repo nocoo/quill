@@ -2,6 +2,46 @@ import Foundation
 @testable import QuillCore
 import Testing
 
+private final class FailingRestorePB: TextInsertionBackend, @unchecked Sendable {
+    var pb = PasteboardSnapshot(byteCount: 3, text: "OLD", changeCount: 1)
+    func currentGeneration() -> UInt64 { 1 }
+    func liveSnapshot() -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: 1,
+            pid: 1,
+            windowToken: "w",
+            elementToken: "e",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
+        )
+    }
+    func performAXReplace(text: String, originalUnits: [UInt16], range: CheckedRange) -> AXWriteOutcome {
+        .notInserted
+    }
+    func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
+    func readPasteboard() -> PasteboardSnapshot { pb }
+    func writeTransientPasteboard(
+        text: String,
+        sessionUUID: String,
+        expectedOwnership: PasteboardOwnership?
+    ) -> PasteboardWriteResult {
+        pb = PasteboardSnapshot(byteCount: text.utf8.count, text: text, changeCount: 2, sessionUUID: sessionUUID)
+        return .wrote(changeCount: 2)
+    }
+    @discardableResult
+    func restorePasteboard(
+        _ snapshot: PasteboardSnapshot,
+        expectedOwnership: PasteboardOwnership?
+    ) -> PasteboardRestoreResult { .failedBeforeClear }
+    func beforePasteKeyDown() {}
+    func postCommandDown() -> Bool { true }
+    func postVKeyPress() -> Bool { true }
+    func postCommandUp() {}
+    func holdFallbackText(_ text: String, reason: String) {}
+}
+
 @Suite("RoundThreeRegressions")
 struct RoundThreeRegressionsTests {
     private final class RetryRestoreBackend: TextInsertionBackend, @unchecked Sendable {
@@ -28,14 +68,29 @@ struct RoundThreeRegressionsTests {
         }
         func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
         func readPasteboard() -> PasteboardSnapshot { pb }
-        func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
+        func writeTransientPasteboard(
+            text: String,
+            sessionUUID: String,
+            expectedOwnership: PasteboardOwnership?
+        ) -> PasteboardWriteResult {
             if failWriteBeforeClear { return .failedBeforeClear }
+            if let expected = expectedOwnership,
+               pb.changeCount != expected.changeCount || pb.sessionUUID != expected.sessionUUID {
+                return .failedBeforeClear
+            }
             pb = PasteboardSnapshot(byteCount: 0, text: nil, changeCount: pb.changeCount + 1)
             return .failedAfterClear(changeCount: pb.changeCount)
         }
         @discardableResult
-        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
+        func restorePasteboard(
+            _ snapshot: PasteboardSnapshot,
+            expectedOwnership: PasteboardOwnership?
+        ) -> PasteboardRestoreResult {
             restoreCalls += 1
+            if let expected = expectedOwnership,
+               pb.changeCount != expected.changeCount || pb.sessionUUID != expected.sessionUUID {
+                return .skippedExternalChange
+            }
             if failRestoreBeforeClear {
                 failRestoreBeforeClear = false
                 return .failedBeforeClear
@@ -105,13 +160,13 @@ struct RoundThreeRegressionsTests {
     }
 
     private struct SlowHybridRT: RealtimeDictationClient {
-        let onFinishStarted: @Sendable () -> Void
+        let started: AsyncGate
         let gate: AsyncGate
         func start() async throws {}
         func appendPCM(_ data: Data) async {}
         func commitSegment() async {}
         func finish() async -> RealtimeTranscriptResult {
-            onFinishStarted()
+            await started.open()
             await gate.wait()
             return .usable(text: "Hello hybrid", completeness: .complete)
         }
@@ -119,9 +174,19 @@ struct RoundThreeRegressionsTests {
     }
 
     private actor AsyncGate {
-        private var cont: CheckedContinuation<Void, Never>?
-        func wait() async { await withCheckedContinuation { cont = $0 } }
-        func open() { cont?.resume(); cont = nil }
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            guard !isOpen else { return }
+            isOpen = true
+            let pending = waiters
+            waiters.removeAll()
+            for waiter in pending { waiter.resume() }
+        }
     }
 
     private actor FastCounter: TranscriptPostProcessor {
@@ -149,10 +214,9 @@ struct RoundThreeRegressionsTests {
     @Test("hybrid skip-wait prevents a second Fast pass when delayed pair resolves")
     @MainActor
     func hybridSkipWaitSingleFast() async {
+        let started = AsyncGate()
         let gate = AsyncGate()
         let counter = FastCounter()
-        final class Flag: @unchecked Sendable { var started = false }
-        let flag = Flag()
         let backend = RetryRestoreBackend()
         let snap = backend.liveSnapshot()
         let coord = DictationSessionCoordinator(
@@ -163,7 +227,7 @@ struct RoundThreeRegressionsTests {
             snapshotProvider: { snap },
             geometryProvider: { nil },
             realtimeClientFactory: { _, _ in
-                SlowHybridRT(onFinishStarted: { flag.started = true }, gate: gate)
+                SlowHybridRT(started: started, gate: gate)
             },
             postProcessor: counter,
             credentialProvider: Creds()
@@ -175,7 +239,7 @@ struct RoundThreeRegressionsTests {
         let finishTask = Task {
             await coord.finishActiveSession(tailPCM: nil, wavData: nil, passesSpeechGate: true, pcmByteCount: 16_000)
         }
-        for _ in 0..<50 where !flag.started { try? await Task.sleep(nanoseconds: 2_000_000) }
+        await started.wait()
         #expect(coord.handleShortcutEvent(.uiStopTap) == .commitStreamingNow(generation: coord.currentGeneration))
         _ = await coord.commitStreamingPreviewNow()
         await gate.open()
@@ -183,6 +247,53 @@ struct RoundThreeRegressionsTests {
         for _ in 0..<50 where await counter.calls == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
         try? await Task.sleep(nanoseconds: 20_000_000)
         #expect(await counter.calls == 1)
+    }
+
+    @Test("stale skip-wait commit is ignored and pasteboard restore retries are bounded")
+    @MainActor
+    func staleSkipWaitAndBoundedRetry() async {
+        let pbBackend = RetryRestoreBackend()
+        let snap = pbBackend.liveSnapshot()
+        let coord = DictationSessionCoordinator(
+            insertionBackend: pbBackend,
+            configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: false, activationMode: .toggle) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in InstantRT() },
+            credentialProvider: Creds()
+        )
+        coord.beginPendingInsertion()
+        #expect(coord.activeInsertionCount == 1)
+        coord.endPendingInsertion()
+        #expect(coord.activeInsertionCount == 0)
+        let stalePending = DictationSessionCoordinator.PendingSkipWaitCommit(
+            token: 999,
+            text: "Stale",
+            captured: snap,
+            rtMetrics: nil,
+            ownsFast: false,
+            insertID: 999
+        )
+        #expect(await coord.executeSkipWaitCommit(stalePending) == .deniedNoWrite(.cancelled))
+
+        final class ScheduleLog: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            func bump() { lock.withLock { count += 1 } }
+        }
+        let log = ScheduleLog()
+        let out = await TextInsertionEngine().insertAsync(
+            text: "Retry",
+            captured: snap,
+            mode: .dictation,
+            backend: FailingRestorePB(),
+            settleDelay: {},
+            scheduleRestore: { work in
+                log.bump()
+                work()
+            }
+        )
+        #expect(out == .pastedHID && log.count == 4)
     }
 
     @Test("probe scrubs exact key error code, handshake preserves error, and skip-wait honors pre-claim")

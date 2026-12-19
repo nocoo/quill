@@ -12,8 +12,11 @@ extension AppDelegate {
         stopTimers()
         audioMuteAdapter.restoreIfNeeded()
         hotkeyAdapter.setEscapeActive(false)
+        guard let pending = coordinator.takePendingSkipWaitCommit() else { return }
+        coordinator.beginPendingInsertion()
         Task { @MainActor in
-            let outcome = await self.coordinator.commitStreamingPreviewNow()
+            defer { self.coordinator.endPendingInsertion() }
+            let outcome = await self.coordinator.executeSkipWaitCommit(pending)
             guard myGen == self.finishGeneration else { return }
             self.refreshTelemetryUI()
             self.presentFinishOutcome(outcome)

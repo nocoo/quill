@@ -32,9 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
-    private let configWatchQueue = DispatchQueue(label: "com.nocoo.quill.config.watch", qos: .utility)
-    private var configReloadWorkItem: DispatchWorkItem?
-    private var configDirWatcher: DispatchSourceFileSystemObject?
+    private var configDirWatcher: ConfigDirectoryWatcher?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -84,57 +82,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startConfigDirectoryWatcher() {
         stopConfigDirectoryWatcher()
         try? paths.ensureDirectoryExists()
-        let fd = open(paths.configDirectory.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename],
-            queue: configWatchQueue
-        )
-        source.setEventHandler { [weak self] in
-            self?.scheduleBackgroundConfigRefresh()
-        }
-        source.setCancelHandler {
-            close(fd)
-        }
-        configDirWatcher = source
-        source.resume()
-    }
-
-    private func scheduleBackgroundConfigRefresh() {
-        configReloadWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
+        let watcher = ConfigDirectoryWatcher(
+            directoryPath: paths.configDirectory.path,
+            store: store,
+            snapshotCache: snapshotCache
+        ) { [weak self] configChanged in
             guard let self else { return }
-            let nextCfg = try? self.store.loadConfig()
-            let nextVocab = try? self.store.loadVocabulary()
-            var configChanged = false
-            var vocabChanged = false
-            if let nextCfg, nextCfg != self.snapshotCache.config() {
-                self.snapshotCache.setConfig(nextCfg)
-                configChanged = true
-            }
-            if let nextVocab, nextVocab != self.snapshotCache.vocabulary() {
-                self.snapshotCache.setVocabulary(nextVocab)
-                vocabChanged = true
-            }
-            guard configChanged || vocabChanged else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.activeSettingsVM?.reload()
-                if configChanged {
-                    self.refreshTelemetryUI()
-                    self.prewarmRealtimeIfNeeded()
-                }
+            self.activeSettingsVM?.reload()
+            if configChanged {
+                self.refreshTelemetryUI()
+                self.prewarmRealtimeIfNeeded()
             }
         }
-        configReloadWorkItem = item
-        configWatchQueue.asyncAfter(deadline: .now() + .milliseconds(50), execute: item)
+        watcher?.start()
+        configDirWatcher = watcher
     }
 
     private func stopConfigDirectoryWatcher() {
-        configReloadWorkItem?.cancel()
-        configReloadWorkItem = nil
-        configDirWatcher?.cancel()
+        configDirWatcher?.stop()
         configDirWatcher = nil
     }
 
@@ -257,6 +222,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isAudioRunning = false
         pendingPCMFrames.removeAll(keepingCapacity: true)
         if coordinator.isCloudSessionActive {
+            for event in summary.queuedEvents {
+                switch event {
+                case .pcm(let chunk):
+                    coordinator.appendRealtimePCM(chunk)
+                case .commitSegment:
+                    if coordinator.isRealtimeSessionActive {
+                        coordinator.commitRealtimeSegment()
+                    }
+                }
+            }
             islandController.updateMousePassthrough()
             activeFinishTask = Task { @MainActor in
                 guard myGen == self.finishGeneration else { return }
@@ -277,6 +252,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             islandController.scheduleCollapse()
         }
+    }
+}
+
+final class ConfigDirectoryWatcher: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.nocoo.quill.config.watch", qos: .utility)
+    private let directoryPath: String
+    private let store: FileLockAndAtomicStore
+    private let snapshotCache: AppSnapshotCache
+    private let onChanged: @MainActor (Bool) -> Void
+    private var source: DispatchSourceFileSystemObject?
+    private var pendingItem: DispatchWorkItem?
+
+    init?(
+        directoryPath: String,
+        store: FileLockAndAtomicStore,
+        snapshotCache: AppSnapshotCache,
+        onChanged: @escaping @MainActor (Bool) -> Void
+    ) {
+        self.directoryPath = directoryPath
+        self.store = store
+        self.snapshotCache = snapshotCache
+        self.onChanged = onChanged
+    }
+
+    func start() {
+        let fd = open(directoryPath, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let fsSource = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename],
+            queue: queue
+        )
+        fsSource.setEventHandler { [weak self] in
+            self?.scheduleReload()
+        }
+        fsSource.setCancelHandler {
+            close(fd)
+        }
+        source = fsSource
+        fsSource.resume()
+    }
+
+    func stop() {
+        pendingItem?.cancel()
+        pendingItem = nil
+        source?.cancel()
+        source = nil
+    }
+
+    private func scheduleReload() {
+        pendingItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let nextCfg = try? self.store.loadConfig()
+            let nextVocab = try? self.store.loadVocabulary()
+            var configChanged = false
+            var vocabChanged = false
+            if let nextCfg, nextCfg != self.snapshotCache.config() {
+                self.snapshotCache.setConfig(nextCfg)
+                configChanged = true
+            }
+            if let nextVocab, nextVocab != self.snapshotCache.vocabulary() {
+                self.snapshotCache.setVocabulary(nextVocab)
+                vocabChanged = true
+            }
+            guard configChanged || vocabChanged else { return }
+            let callback = self.onChanged
+            let cfgChanged = configChanged
+            Task { @MainActor in callback(cfgChanged) }
+        }
+        pendingItem = item
+        queue.asyncAfter(deadline: .now() + .milliseconds(50), execute: item)
     }
 }
 

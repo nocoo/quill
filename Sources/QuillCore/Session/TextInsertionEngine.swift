@@ -56,7 +56,7 @@ public struct TextInsertionEngine: Sendable {
         mode: InsertionMode,
         backend: any TextInsertionBackend,
         settleDelay: () -> Void = {},
-        scheduleRestore: (@escaping @Sendable () -> Void) -> Void = { $0() }
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) -> InsertionOutcome {
         let auth = authorizeWrite(
             captured: captured,
@@ -98,7 +98,7 @@ public struct TextInsertionEngine: Sendable {
         mode: InsertionMode,
         backend: any TextInsertionBackend,
         settleDelay: @MainActor () async -> Void = {},
-        scheduleRestore: (@escaping @Sendable () -> Void) -> Void = { $0() }
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) async -> InsertionOutcome {
         let auth = authorizeWrite(
             captured: captured,
@@ -188,7 +188,7 @@ private extension TextInsertionEngine {
         text: String,
         context: ChannelBContext,
         settleDelay: @MainActor () async -> Void,
-        scheduleRestore: (@escaping @Sendable () -> Void) -> Void
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) async -> InsertionOutcome {
         let backend = context.backend
         guard backend.hasPostEventAccess() else {
@@ -216,14 +216,12 @@ private extension TextInsertionEngine {
             tx: tx,
             sessionUUID: sessionUUID
         )
-        let coordinator = pasteboardCoordinator
-        scheduleRestore {
-            coordinator.restoreIfStillOwned(
-                expectedChangeCount: tx.changeCount,
-                sessionUUID: sessionUUID,
-                backend: backend
-            )
-        }
+        scheduleRestoreWithRetry(
+            expectedChangeCount: tx.changeCount,
+            sessionUUID: sessionUUID,
+            backend: backend,
+            scheduleRestore: scheduleRestore
+        )
         return posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
 
@@ -253,7 +251,7 @@ private extension TextInsertionEngine {
         text: String,
         context: ChannelBContext,
         settleDelay: () -> Void,
-        scheduleRestore: (@escaping @Sendable () -> Void) -> Void
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) -> InsertionOutcome {
         let backend = context.backend
         guard backend.hasPostEventAccess() else {
@@ -276,15 +274,46 @@ private extension TextInsertionEngine {
             return aborted
         }
         let posted = performGuardedCommandV(backend: backend, capturedGeneration: context.captured.capturedGeneration)
+        scheduleRestoreWithRetry(
+            expectedChangeCount: tx.changeCount,
+            sessionUUID: sessionUUID,
+            backend: backend,
+            scheduleRestore: scheduleRestore
+        )
+        return posted ? .pastedHID : .deniedNoWrite(.cancelled)
+    }
+
+    private func scheduleRestoreWithRetry(
+        expectedChangeCount: Int,
+        sessionUUID: String,
+        backend: any TextInsertionBackend,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        final class RetryState: @unchecked Sendable {
+            private let lock = NSLock()
+            var remaining = 3
+            var step: (@Sendable () -> Void)?
+            func shouldRetry() -> Bool {
+                lock.withLock {
+                    guard remaining > 0 else { return false }
+                    remaining -= 1
+                    return true
+                }
+            }
+        }
         let coordinator = pasteboardCoordinator
-        scheduleRestore {
-            coordinator.restoreIfStillOwned(
-                expectedChangeCount: tx.changeCount,
+        let state = RetryState()
+        let attempt: @Sendable () -> Void = {
+            if !coordinator.restoreIfStillOwned(
+                expectedChangeCount: expectedChangeCount,
                 sessionUUID: sessionUUID,
                 backend: backend
-            )
+            ), state.shouldRetry(), let next = state.step {
+                scheduleRestore(next)
+            }
         }
-        return posted ? .pastedHID : .deniedNoWrite(.cancelled)
+        state.step = attempt
+        scheduleRestore(attempt)
     }
 
     func verifyBeforePaste(
