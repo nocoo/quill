@@ -6,19 +6,22 @@ public struct CommandCleanupInput: Sendable {
     public let selectedText: String
     public let vocabulary: [String]
     public let mappings: [VocabularyMapping]
+    public let isExplicitCommand: Bool
 
     public init(
         instructionRT: String?,
         instructionBatch: String?,
         selectedText: String,
         vocabulary: [String] = [],
-        mappings: [VocabularyMapping] = []
+        mappings: [VocabularyMapping] = [],
+        isExplicitCommand: Bool = true
     ) {
         self.instructionRT = instructionRT
         self.instructionBatch = instructionBatch
         self.selectedText = selectedText
         self.vocabulary = vocabulary
         self.mappings = mappings
+        self.isExplicitCommand = isExplicitCommand
     }
 }
 
@@ -34,6 +37,22 @@ public extension MagpieCleanupClient {
         3. Preserve original formatting, line breaks, code identifiers, and URLs unless asked to change them.
         4. When asked to translate (e.g. "翻译成日文", "translate to English"), output only the translation.
         5. When <candidates> provides <rt> and <batch>, reconcile them to infer the exact spoken instruction.
+        """
+
+    static let selectionAwareSystemPrompt = """
+        You are a selection-aware macOS dictation and voice command assistant.
+        Output ONLY valid minified JSON with exact keys "text" and "terms":
+        {"text":"<result>","terms":[]}
+        Rules:
+        1. Examine <selected_text> and the user's speech in <instruction> (or reconciled <candidates>).
+        2. If the speech is a command/edit about <selected_text> (e.g. translate, rewrite, polish, summarize,
+           shorten, expand, fix grammar, change tone or format, "改成西班牙语", "翻译成英文"), execute it on
+           <selected_text> and return ONLY the transformed result inside "text".
+        3. If the speech is unrelated new dictation meant to replace the selection (e.g. "明天三点开会"),
+           return the cleaned new dictation text inside "text".
+        4. Never echo the spoken instruction, explanations, markdown code fences, or preambles like "好的，"
+           or "Here is".
+        5. Preserve formatting, line breaks, code identifiers, and URLs unless asked to change them.
         """
 
     func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult {
@@ -52,9 +71,15 @@ public extension MagpieCleanupClient {
             instructionBatch: batch.isEmpty ? nil : batch,
             selectedText: input.selectedText,
             vocabulary: input.vocabulary,
-            mappings: input.mappings
+            mappings: input.mappings,
+            isExplicitCommand: input.isExplicitCommand
         )
-        let payload = Self.buildCommandPayload(userMessage: Self.buildCommandUserMessage(normalized), config: config)
+        let systemPrompt = input.isExplicitCommand ? Self.commandSystemPrompt : Self.selectionAwareSystemPrompt
+        let payload = Self.buildCommandPayload(
+            systemPrompt: systemPrompt,
+            userMessage: Self.buildCommandUserMessage(normalized),
+            config: config
+        )
         let start = Date()
         let timeout = max(TimeInterval(config.llmTimeoutMs) / 1_000.0, 2.0)
         guard !Task.isCancelled,
@@ -83,12 +108,16 @@ public extension MagpieCleanupClient {
         )
     }
 
-    private static func buildCommandPayload(userMessage: String, config: QuillConfig) -> [String: Any] {
+    private static func buildCommandPayload(
+        systemPrompt: String,
+        userMessage: String,
+        config: QuillConfig
+    ) -> [String: Any] {
         var payload: [String: Any] = [
             "model": config.llmModel,
             "temperature": 0,
             "messages": [
-                ["role": "system", "content": Self.commandSystemPrompt],
+                ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userMessage]
             ]
         ]

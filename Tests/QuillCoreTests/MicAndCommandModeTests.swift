@@ -398,6 +398,42 @@ struct MicAndCommandModeTests {
         let offOut = await offCoord.finishActiveSession(passesSpeechGate: true, pcmByteCount: 16_000)
         #expect(offOut == .deniedNoWrite(.cancelled))
     }
+}
+
+extension MicAndCommandModeTests {
+    @Test("auto selection-aware dictation uses selection prompt and badge on primary hotkey")
+    @MainActor
+    func autoSelectionAwareFlow() async throws {
+        let http = CommandMockHTTP()
+        await http.setReply(#"{"text":"Hoy hace buen tiempo.","terms":[]}"#)
+        let snap = TargetIdentitySnapshot(
+            capturedGeneration: 1,
+            pid: 99,
+            windowToken: "w1",
+            elementToken: "e1",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
+        )
+        let backend = CommandMockBackend(snapshot: snap, selectedText: "今天天气真好")
+        let coord = makeCommandCoordinator(backend: backend, http: http, rtText: "把它改成西班牙语")
+        coord.setPendingCommandProbe(CommandSelectionProbe(
+            snapshot: .verifiedReadOnly(text: "今天天气真好"),
+            capturedSnapshot: snap,
+            isEditablePasteCandidate: true,
+            isExplicitCommand: false
+        ))
+        coord.handleShortcutEvent(.uiStartTap)
+        #expect(coord.isCommandModeActive && coord.islandVM.outputLanguageBadge == "选区·6字")
+        coord.handleShortcutEvent(.uiStopTap)
+        let outcome = await coord.finishActiveSession(passesSpeechGate: true, pcmByteCount: 16_000)
+        #expect(outcome == .pastedHID)
+        let body = await http.lastBody ?? Data()
+        let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        let sys = (json?["messages"] as? [[String: String]])?.first?["content"] ?? ""
+        #expect(sys.contains("selection-aware"))
+    }
 
     @MainActor
     private func makeCommandCoordinator(

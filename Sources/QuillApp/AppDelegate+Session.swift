@@ -169,8 +169,27 @@ extension AppDelegate {
         case .commandChordCompleted(_, let nowMs):
             let probe = prepareCommandProbe()
             return .commandChordCompleted(hasReadableSelection: probe, nowMs: nowMs)
+        case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStartTap:
+            prepareAutoSelectionProbe()
+            return event
         default:
             return event
+        }
+    }
+
+    private func prepareAutoSelectionProbe() {
+        guard snapshotCache.config().llmEnabled else {
+            coordinator.setPendingCommandProbe(nil)
+            return
+        }
+        let probe = pasteboardAdapter.probeCommandSelection(
+            generation: coordinator.currentGeneration,
+            isExplicitCommand: false
+        )
+        if probe.rejectionMessage == nil, let selected = probe.selectedText, !selected.isEmpty {
+            coordinator.setPendingCommandProbe(probe)
+        } else {
+            coordinator.setPendingCommandProbe(nil)
         }
     }
 

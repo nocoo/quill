@@ -17,6 +17,7 @@ extension DictationSessionCoordinator {
             selectedText: text,
             isDirectAXWritable: probe.isDirectAXWritable,
             allowsVerifiedPasteReplace: probe.isEditablePasteCandidate,
+            isExplicitCommand: probe.isExplicitCommand,
             capturedSnapshot: probe.capturedSnapshot
         )
         capturedSnapshot = probe.capturedSnapshot
@@ -25,7 +26,8 @@ extension DictationSessionCoordinator {
     func applyCommandPresentationIfNeeded() {
         guard let ctx = activeCommandContext else { return }
         islandVM.isCommandMode = true
-        islandVM.outputLanguageBadge = "指令·\(ctx.selectedText.count)字"
+        let prefix = ctx.isExplicitCommand ? "指令" : "选区"
+        islandVM.outputLanguageBadge = "\(prefix)·\(ctx.selectedText.count)字"
     }
 
     func finishCommandSession(
@@ -60,13 +62,15 @@ extension DictationSessionCoordinator {
             instructionBatch: batchClean.isEmpty ? nil : batchClean,
             selectedText: ctx.selectedText,
             vocabulary: vocabularyProvider?() ?? [],
-            mappings: vocabularyMappingsProvider?() ?? []
+            mappings: vocabularyMappingsProvider?() ?? [],
+            isExplicitCommand: ctx.isExplicitCommand
         )
         let res = await postProcessor.executeCommand(input, config: config)
         guard token == realtimeSessionToken, !Task.isCancelled else {
             return .deniedNoWrite(.cancelled)
         }
-        recordCommandMetrics(startedAt: startedAt, batchMs: batchMs, llmMs: res.latencyMs)
+        let label = ctx.isExplicitCommand ? "选区指令" : "选区感知"
+        recordCommandMetrics(startedAt: startedAt, batchMs: batchMs, llmMs: res.latencyMs, label: label)
         guard res.outcome == .cleaned, !res.text.isEmpty else {
             resetActiveSessionState(reason: .cancelled)
             _ = islandVM.showFeedback(
@@ -79,7 +83,7 @@ extension DictationSessionCoordinator {
         return await deliverCommandResult(res.text, context: ctx, token: token)
     }
 
-    private func recordCommandMetrics(startedAt: Date, batchMs: Int?, llmMs: Int?) {
+    private func recordCommandMetrics(startedAt: Date, batchMs: Int?, llmMs: Int?, label: String) {
         let finishMs = max(0, Int(Date().timeIntervalSince(startedAt) * 1_000.0))
         recordLatencyMetrics(RealtimeLatencyMetrics(
             connectMs: pendingRealtimeMetrics?.connectMs ?? 0,
@@ -88,7 +92,7 @@ extension DictationSessionCoordinator {
             reusedConnection: pendingRealtimeMetrics?.reusedConnection ?? false,
             batchMs: batchMs,
             llmMs: llmMs,
-            strategyLabel: "选区指令"
+            strategyLabel: label
         ))
     }
 
