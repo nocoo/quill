@@ -60,11 +60,12 @@ public final class DictationSessionCoordinator {
     var realtimeSessionToken: UInt64 = 0
     var activeSessionAPIKey: String = ""
     var endedReasons: [UInt64: SessionEndReason] = [:]
-    var fastStartedTokens: Set<UInt64> = []
-    var hybridProcessingTokens: Set<UInt64> = []
+    var fastClaimedTokens: Set<UInt64> = []
     var shadowOwnerTokens: Set<UInt64> = []
     var claimedInsertTokens: Set<UInt64> = []
+    var skipWaitClaimedToken: UInt64?
     var activeInsertID: UInt64 = 0
+    public private(set) var activeInsertionCount = 0
 
     enum RTOutboundEvent: Sendable {
         case append(Data)
@@ -213,14 +214,34 @@ extension DictationSessionCoordinator {
             effectiveEvent = event
         }
         let hasPreview = !TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined).isEmpty
+        if shouldIgnoreSkipWait(event: effectiveEvent, hasPreview: hasPreview) {
+            return .none
+        }
+        let wasIdle = shortcutController.state == .idle
         let action = shortcutController.handle(
             effectiveEvent,
             activationMode: cfg.activationMode,
             hasCommitablePreview: hasPreview
         )
+        if wasIdle && shortcutController.state != .idle {
+            activeInsertID &+= 1
+        }
+        applyShortcutAction(action, config: cfg)
+        return action
+    }
+
+    private func shouldIgnoreSkipWait(event: ShortcutEvent, hasPreview: Bool) -> Bool {
+        guard case .refining(let isCommand) = shortcutController.state,
+              !isCommand, hasPreview,
+              Self.isSkipWaitEvent(event) else {
+            return false
+        }
+        return claimedInsertTokens.contains(realtimeSessionToken)
+    }
+
+    private func applyShortcutAction(_ action: ShortcutAction, config cfg: QuillConfig) {
         switch action {
         case .startLocalBufferOnly:
-            activeInsertID &+= 1
             capturedSnapshot = snapshotProvider()
             let mode = cfg.engineMode
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
@@ -234,6 +255,11 @@ extension DictationSessionCoordinator {
             } else {
                 islandVM.isLatched = true
             }
+        case .commitStreamingNow:
+            let token = realtimeSessionToken
+            if claimToken(&claimedInsertTokens, token) {
+                skipWaitClaimedToken = token
+            }
         case .rejectCommandBeforeNetwork:
             teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .none)
             let msg = "当前无可读选区 · 请从菜单触发剪贴板指令"
@@ -244,7 +270,6 @@ extension DictationSessionCoordinator {
         default:
             break
         }
-        return action
     }
 
     private func beginConfiguredSession(isLatched: Bool) {
@@ -307,9 +332,16 @@ extension DictationSessionCoordinator {
         launchRealtimeClient(client, token: token)
     }
 
-    func performInsertion(text: String, capturedOverride: TargetIdentitySnapshot? = nil) async -> InsertionOutcome {
+    func performInsertion(
+        text: String,
+        capturedOverride: TargetIdentitySnapshot? = nil,
+        ownerInsertID: UInt64? = nil
+    ) async -> InsertionOutcome {
+        let resolvedInsertID = ownerInsertID ?? activeInsertID
         let captured = (capturedOverride ?? capturedSnapshot ?? snapshotProvider())
             .withGeneration(capturedOverride?.capturedGeneration ?? shortcutController.sessionGeneration)
+        activeInsertionCount += 1
+        defer { activeInsertionCount = max(0, activeInsertionCount - 1) }
         let outcome = await insertionEngine.insertAsync(
             text: text,
             captured: captured,
@@ -318,8 +350,27 @@ extension DictationSessionCoordinator {
             settleDelay: pasteSettleDelay,
             scheduleRestore: restoreScheduler
         )
-        lastOutcome = outcome
+        if resolvedInsertID == activeInsertID {
+            lastOutcome = outcome
+        }
         return outcome
+    }
+
+    func claimToken(_ set: inout Set<UInt64>, _ token: UInt64, limit: Int = 32) -> Bool {
+        guard set.insert(token).inserted else { return false }
+        while set.count > limit, let oldest = set.min() {
+            set.remove(oldest)
+        }
+        return true
+    }
+
+    private static func isSkipWaitEvent(_ event: ShortcutEvent) -> Bool {
+        switch event {
+        case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStopTap:
+            return true
+        default:
+            return false
+        }
     }
 
     enum ShortcutDisposition {

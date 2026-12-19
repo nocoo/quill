@@ -168,7 +168,7 @@ public enum LarkyProbeService {
             let exitCode: CLIExitCode = (status == 401 || status == 403)
                 ? .configOrAuthError
                 : .upstreamOrNetworkError
-            let safeCode = Self.sanitizeErrorCode(code, fallbackStatus: status)
+            let safeCode = Self.sanitizeErrorCode(code, fallbackStatus: status, apiKey: credentials.apiKey)
             return LarkyProbeReport(
                 gatewayOrigin: endpoints.gatewayOrigin,
                 keySource: credentials.source.rawValue,
@@ -195,9 +195,12 @@ public enum LarkyProbeService {
         }
     }
 
-    private static func sanitizeErrorCode(_ raw: String?, fallbackStatus: Int) -> String {
+    private static func sanitizeErrorCode(_ raw: String?, fallbackStatus: Int, apiKey: String?) -> String {
         guard let raw, !raw.isEmpty, raw.count <= 48,
               raw.range(of: #"^[a-zA-Z0-9_.-]+$"#, options: .regularExpression) != nil else {
+            return "http_\(fallbackStatus)"
+        }
+        if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty, raw.contains(key) {
             return "http_\(fallbackStatus)"
         }
         return raw

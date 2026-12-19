@@ -164,7 +164,14 @@ public actor MaiRealtimeStreamClient {
 
     public func finish() async -> RealtimeTranscriptResult {
         let finishStart = Date()
-        guard phase != .closed else { return .failed("cancelled") }
+        guard phase != .closed else {
+            let err = handshakeFailedError
+            await cleanup(normal: false, reusable: false)
+            if let err {
+                return .failed(lastError ?? "\(err)")
+            }
+            return .failed(lastError ?? "cancelled")
+        }
         if phase == .connecting {
             do {
                 try await waitForSessionReady()
@@ -173,7 +180,10 @@ public actor MaiRealtimeStreamClient {
                 return .failed(lastError ?? "\(error)")
             }
         }
-        guard phase != .closed else { return .failed("cancelled") }
+        guard phase != .closed else {
+            await cleanup(normal: false, reusable: false)
+            return .failed(lastError ?? handshakeFailedError.map { "\($0)" } ?? "cancelled")
+        }
         phase = .finishing
         outboundQueue.append(.finish)
         await drainOutboundQueue()

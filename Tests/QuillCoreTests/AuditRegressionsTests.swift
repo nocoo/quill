@@ -246,15 +246,15 @@ struct AuditRegressionsTests {
         }
         func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
         func readPasteboard() -> PasteboardSnapshot { pb }
-        func writeTransientPasteboard(text: String, sessionUUID: String) -> Int {
+        func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
             pb = PasteboardSnapshot(byteCount: 0, text: nil, changeCount: 2, sessionUUID: nil, items: [])
-            return -1
+            return .failedAfterClear(changeCount: 2)
         }
         @discardableResult
-        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool {
+        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
             restoredCount += 1
             pb = snapshot
-            return true
+            return .restored
         }
         func beforePasteKeyDown() {}
         func postCommandDown() -> Bool { true }

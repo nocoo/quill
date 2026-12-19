@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
+    private let configWatchQueue = DispatchQueue(label: "com.nocoo.quill.config.watch", qos: .utility)
+    private var configReloadWorkItem: DispatchWorkItem?
     private var configDirWatcher: DispatchSourceFileSystemObject?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
@@ -86,11 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
-            eventMask: [.write, .rename, .attrib],
-            queue: .main
+            eventMask: [.write, .rename],
+            queue: configWatchQueue
         )
         source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.refreshSnapshotCache() }
+            self?.scheduleBackgroundConfigRefresh()
         }
         source.setCancelHandler {
             close(fd)
@@ -99,7 +101,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.resume()
     }
 
+    private func scheduleBackgroundConfigRefresh() {
+        configReloadWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let nextCfg = try? self.store.loadConfig()
+            let nextVocab = try? self.store.loadVocabulary()
+            var configChanged = false
+            var vocabChanged = false
+            if let nextCfg, nextCfg != self.snapshotCache.config() {
+                self.snapshotCache.setConfig(nextCfg)
+                configChanged = true
+            }
+            if let nextVocab, nextVocab != self.snapshotCache.vocabulary() {
+                self.snapshotCache.setVocabulary(nextVocab)
+                vocabChanged = true
+            }
+            guard configChanged || vocabChanged else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.activeSettingsVM?.reload()
+                if configChanged {
+                    self.refreshTelemetryUI()
+                    self.prewarmRealtimeIfNeeded()
+                }
+            }
+        }
+        configReloadWorkItem = item
+        configWatchQueue.asyncAfter(deadline: .now() + .milliseconds(50), execute: item)
+    }
+
     private func stopConfigDirectoryWatcher() {
+        configReloadWorkItem?.cancel()
+        configReloadWorkItem = nil
         configDirWatcher?.cancel()
         configDirWatcher = nil
     }
@@ -111,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if isAudioRunning || coordinator.currentShortcutState != .idle {
+        if isAudioRunning || coordinator.currentShortcutState != .idle || coordinator.activeInsertionCount > 0 {
             let noticeGen = coordinator.islandVM.showTransientNotice("正在听写，请先结束后再退出")
             islandController.presentIfNeeded()
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in

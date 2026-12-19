@@ -330,7 +330,11 @@ struct MaiRealtimeClientTests {
         if case .failed = afterAbort { #expect(Bool(true)) } else { Issue.record("Expected failure after close") }
 
         await client3.abort()
-        #expect(await client3.finish() == .failed("cancelled"))
+        if case .failed(let abortMsg) = await client3.finish() {
+            #expect(!abortMsg.isEmpty)
+        } else {
+            Issue.record("Expected failure after abort")
+        }
     }
 
     @Test("ledger handles unattributed committed, duplicate error, and empty fallback from deltas")

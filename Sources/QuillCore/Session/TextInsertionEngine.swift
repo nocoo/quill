@@ -241,7 +241,12 @@ private extension TextInsertionEngine {
               verifyBeforePaste(text: text, context: context, tx: tx, sessionUUID: sessionUUID) == nil else {
             return false
         }
-        return await backend.postVKeyPressAsync()
+        // Keep verification and V Down in one uninterrupted @MainActor turn.
+        guard backend.postVKeyDown() else { return false }
+        try? await Task.sleep(nanoseconds: 12_000_000)
+        let up = backend.postVKeyUp()
+        try? await Task.sleep(nanoseconds: 8_000_000)
+        return up
     }
 
     func executeChannelB(

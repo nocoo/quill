@@ -136,6 +136,18 @@ public struct PasteboardSnapshot: Sendable, Equatable {
     }
 }
 
+public enum PasteboardWriteResult: Sendable, Equatable {
+    case wrote(changeCount: Int)
+    case failedBeforeClear
+    case failedAfterClear(changeCount: Int)
+}
+
+public enum PasteboardRestoreResult: Sendable, Equatable {
+    case restored
+    case failedBeforeClear
+    case failedAfterClear(changeCount: Int)
+}
+
 public protocol TextInsertionBackend: Sendable {
     func currentGeneration() -> UInt64
     func liveSnapshot() -> TargetIdentitySnapshot
@@ -149,14 +161,15 @@ public protocol TextInsertionBackend: Sendable {
     func hasPostEventAccess() -> Bool
     func readPasteboardOwnership() -> PasteboardOwnership
     func readPasteboard() -> PasteboardSnapshot
-    func writeTransientPasteboard(text: String, sessionUUID: String) -> Int
+    func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult
     @discardableResult
-    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult
     func beforePasteKeyDown()
     func postCommandDown() -> Bool
     func postCommandDownAsync() async -> Bool
     func postVKeyPress() -> Bool
-    func postVKeyPressAsync() async -> Bool
+    func postVKeyDown() -> Bool
+    func postVKeyUp() -> Bool
     func postCommandUp()
     func holdFallbackText(_ text: String, reason: String)
 }
@@ -179,17 +192,33 @@ public extension TextInsertionBackend {
         postCommandDown()
     }
 
-    func postVKeyPressAsync() async -> Bool {
+    func postVKeyDown() -> Bool {
         postVKeyPress()
+    }
+
+    func postVKeyUp() -> Bool {
+        true
     }
 }
 
 public final class PasteboardTransactionCoordinator: @unchecked Sendable {
     public static let maxBackupBytes = 16_000_000
 
+    private enum OwnershipState: Equatable {
+        case transientOwned(changeCount: Int, sessionUUID: String)
+        case clearedPendingRestore(changeCount: Int)
+
+        var expectedChangeCount: Int {
+            switch self {
+            case .transientOwned(let cc, _), .clearedPendingRestore(let cc):
+                return cc
+            }
+        }
+    }
+
     private struct ActiveTransaction {
         let sessionUUID: String
-        let expectedChangeCount: Int
+        var state: OwnershipState
         let originalSnapshot: PasteboardSnapshot
     }
 
@@ -206,10 +235,10 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         let ownership = backend.readPasteboardOwnership()
         let prev = lock.withLock { active }
         let original: PasteboardSnapshot
-        if let prev,
-           ownership.changeCount == prev.expectedChangeCount,
-           ownership.sessionUUID == prev.sessionUUID {
+        let reusedPrev: Bool
+        if let prev, Self.matches(prev, ownership: ownership) {
             original = prev.originalSnapshot
+            reusedPrev = true
         } else {
             lock.withLock { active = nil }
             let current = backend.readPasteboard()
@@ -217,31 +246,65 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
                 return (current.changeCount, false)
             }
             original = current
+            reusedPrev = false
         }
-        let nextChangeCount = backend.writeTransientPasteboard(text: text, sessionUUID: sessionUUID)
-        guard nextChangeCount >= 0 else {
-            let afterFail = backend.readPasteboardOwnership()
-            if afterFail.sessionUUID == nil || afterFail.sessionUUID == sessionUUID {
-                if !backend.restorePasteboard(original) {
-                    lock.withLock {
-                        active = ActiveTransaction(
-                            sessionUUID: sessionUUID,
-                            expectedChangeCount: afterFail.changeCount,
-                            originalSnapshot: original
-                        )
-                    }
-                }
+        switch backend.writeTransientPasteboard(text: text, sessionUUID: sessionUUID) {
+        case .wrote(let nextChangeCount):
+            lock.withLock {
+                active = ActiveTransaction(
+                    sessionUUID: sessionUUID,
+                    state: .transientOwned(changeCount: nextChangeCount, sessionUUID: sessionUUID),
+                    originalSnapshot: original
+                )
+            }
+            return (nextChangeCount, true)
+        case .failedBeforeClear:
+            if !reusedPrev {
+                lock.withLock { active = nil }
             }
             return (ownership.changeCount, false)
-        }
-        lock.withLock {
-            active = ActiveTransaction(
+        case .failedAfterClear(let clearedCount):
+            handleWriteFailedAfterClear(
+                clearedCount: clearedCount,
                 sessionUUID: sessionUUID,
-                expectedChangeCount: nextChangeCount,
-                originalSnapshot: original
+                original: original,
+                backend: backend
             )
+            return (clearedCount, false)
         }
-        return (nextChangeCount, true)
+    }
+
+    private func handleWriteFailedAfterClear(
+        clearedCount: Int,
+        sessionUUID: String,
+        original: PasteboardSnapshot,
+        backend: any TextInsertionBackend
+    ) {
+        let afterFail = backend.readPasteboardOwnership()
+        guard afterFail.changeCount == clearedCount, afterFail.sessionUUID == nil else {
+            lock.withLock { active = nil }
+            return
+        }
+        switch backend.restorePasteboard(original) {
+        case .restored:
+            lock.withLock { active = nil }
+        case .failedBeforeClear:
+            lock.withLock {
+                active = ActiveTransaction(
+                    sessionUUID: sessionUUID,
+                    state: .clearedPendingRestore(changeCount: clearedCount),
+                    originalSnapshot: original
+                )
+            }
+        case .failedAfterClear(let restoreClearedCount):
+            lock.withLock {
+                active = ActiveTransaction(
+                    sessionUUID: sessionUUID,
+                    state: .clearedPendingRestore(changeCount: restoreClearedCount),
+                    originalSnapshot: original
+                )
+            }
+        }
     }
 
     public func stillOwns(expectedChangeCount: Int, sessionUUID: String, backend: any TextInsertionBackend) -> Bool {
@@ -251,7 +314,9 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
 
     public func retireIfLost(expectedChangeCount: Int, sessionUUID: String) {
         lock.withLock {
-            if active?.expectedChangeCount == expectedChangeCount && active?.sessionUUID == sessionUUID {
+            if let tx = active,
+               tx.sessionUUID == sessionUUID,
+               tx.state.expectedChangeCount == expectedChangeCount {
                 active = nil
             }
         }
@@ -263,28 +328,50 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         sessionUUID: String,
         backend: any TextInsertionBackend
     ) -> Bool {
-        guard let tx = lock.withLock({ active }),
-              tx.expectedChangeCount == expectedChangeCount,
-              tx.sessionUUID == sessionUUID else {
+        guard let tx = lock.withLock({ active }), tx.sessionUUID == sessionUUID else {
             return true
         }
-        guard stillOwns(expectedChangeCount: expectedChangeCount, sessionUUID: sessionUUID, backend: backend) else {
+        if case .transientOwned(let cc, _) = tx.state, cc != expectedChangeCount {
+            return true
+        }
+        let ownership = backend.readPasteboardOwnership()
+        guard Self.matches(tx, ownership: ownership) else {
             lock.withLock { active = nil }
             return true
         }
-        let restored = backend.restorePasteboard(tx.originalSnapshot)
-        if restored {
+        switch backend.restorePasteboard(tx.originalSnapshot) {
+        case .restored:
             lock.withLock { active = nil }
+            return true
+        case .failedBeforeClear:
+            return false
+        case .failedAfterClear(let restoreClearedCount):
+            lock.withLock {
+                active = ActiveTransaction(
+                    sessionUUID: tx.sessionUUID,
+                    state: .clearedPendingRestore(changeCount: restoreClearedCount),
+                    originalSnapshot: tx.originalSnapshot
+                )
+            }
+            return false
         }
-        return restored
     }
 
     public func restoreAllOwned(backend: any TextInsertionBackend) {
         guard let tx = lock.withLock({ active }) else { return }
         _ = restoreIfStillOwned(
-            expectedChangeCount: tx.expectedChangeCount,
+            expectedChangeCount: tx.state.expectedChangeCount,
             sessionUUID: tx.sessionUUID,
             backend: backend
         )
+    }
+
+    private static func matches(_ tx: ActiveTransaction, ownership: PasteboardOwnership) -> Bool {
+        switch tx.state {
+        case .transientOwned(let changeCount, let uuid):
+            return ownership.changeCount == changeCount && ownership.sessionUUID == uuid
+        case .clearedPendingRestore(let clearedCount):
+            return ownership.changeCount == clearedCount && ownership.sessionUUID == nil
+        }
     }
 }

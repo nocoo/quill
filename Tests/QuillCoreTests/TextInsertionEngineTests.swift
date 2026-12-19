@@ -33,7 +33,7 @@ final class FakeInsertionBackend: TextInsertionBackend, @unchecked Sendable {
     func waitForModifiersClear(timeoutMs: Int) -> Bool { modifiersCleared }
     func readPasteboard() -> PasteboardSnapshot { pasteboard }
 
-    func writeTransientPasteboard(text: String, sessionUUID: String) -> Int {
+    func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
         nextChangeCount += 1
         pasteboard = PasteboardSnapshot(
             byteCount: text.utf8.count,
@@ -42,14 +42,14 @@ final class FakeInsertionBackend: TextInsertionBackend, @unchecked Sendable {
             sessionUUID: sessionUUID
         )
         events.append("pbWrite:\(text)")
-        return nextChangeCount
+        return .wrote(changeCount: nextChangeCount)
     }
 
     @discardableResult
-    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool {
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
         pasteboard = snapshot
         events.append("pbRestore:\(snapshot.text ?? "")")
-        return true
+        return .restored
     }
 
     func beforePasteKeyDown() {
@@ -344,9 +344,13 @@ struct TextInsertionEngineTests {
         }
         func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
         func readPasteboard() -> PasteboardSnapshot { base.readPasteboard() }
-        func writeTransientPasteboard(text: String, sessionUUID: String) -> Int { -1 }
+        func writeTransientPasteboard(text: String, sessionUUID: String) -> PasteboardWriteResult {
+            .failedBeforeClear
+        }
         @discardableResult
-        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool { base.restorePasteboard(snapshot) }
+        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> PasteboardRestoreResult {
+            base.restorePasteboard(snapshot)
+        }
         func beforePasteKeyDown() {}
         func postCommandDown() -> Bool { true }
         func postVKeyPress() -> Bool { true }

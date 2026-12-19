@@ -68,10 +68,14 @@ extension AppDelegate {
     }
 
     func handleShortcut(_ event: ShortcutEvent) {
+        let wasIdle = coordinator.currentShortcutState == .idle
         let action = coordinator.handleShortcutEvent(event)
+        if wasIdle && coordinator.currentShortcutState != .idle {
+            activeFinishTask = nil
+            finishGeneration &+= 1
+        }
         switch action {
         case .startLocalBufferOnly(let graceWindowMs):
-            finishGeneration &+= 1
             pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(true)
             islandController.presentIfNeeded()

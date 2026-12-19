@@ -22,7 +22,9 @@ extension AppDelegate {
     }
 
     func presentFinishOutcome(_ outcome: InsertionOutcome) {
-        hotkeyAdapter.setEscapeActive(false)
+        if coordinator.currentShortcutState == .idle {
+            hotkeyAdapter.setEscapeActive(false)
+        }
         pasteboardAdapter.recordOutcomeDiagnostic(outcome)
         activeSettingsVM?.refreshPermissions()
         refreshMenuBarIcon()
@@ -109,17 +111,12 @@ extension AppDelegate {
             },
             onPCMChunk: { [weak self] gen, _ in
                 Task { @MainActor in
-                    guard let self, gen == self.activeCaptureGeneration else { return }
-                    for chunk in self.audioAdapter.takeQueuedChunks(for: gen) {
-                        self.forwardPCMChunk(chunk)
-                    }
+                    self?.drainAudioOutbox(for: gen)
                 }
             },
             onCommitSegment: { [weak self] gen in
                 Task { @MainActor in
-                    guard let self, gen == self.activeCaptureGeneration,
-                          self.coordinator.isRealtimeSessionActive else { return }
-                    self.coordinator.commitRealtimeSegment()
+                    self?.drainAudioOutbox(for: gen)
                 }
             },
             onNoAudioWarning: { [weak self] gen, warning in
@@ -156,6 +153,20 @@ extension AppDelegate {
             refreshMenuBarIcon()
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+        }
+    }
+
+    private func drainAudioOutbox(for gen: UInt64) {
+        guard gen == activeCaptureGeneration else { return }
+        for event in audioAdapter.takeOutboxEvents(for: gen) {
+            switch event {
+            case .pcm(let chunk):
+                forwardPCMChunk(chunk)
+            case .commitSegment:
+                if coordinator.isRealtimeSessionActive {
+                    coordinator.commitRealtimeSegment()
+                }
+            }
         }
     }
 

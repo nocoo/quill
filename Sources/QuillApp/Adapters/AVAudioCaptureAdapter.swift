@@ -68,8 +68,13 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var engineEpoch: UInt64 = 1
     private var captureGeneration: UInt64 = 0
     private var activeGeneration: UInt64 = 0
-    private let pcmOutboxLock = NSLock()
-    private var pcmOutbox: [(gen: UInt64, data: Data)] = []
+    enum OutboxItem: Sendable {
+        case pcm(Data)
+        case commitSegment
+    }
+
+    private let outboxLock = NSLock()
+    private var outbox: [(gen: UInt64, item: OutboxItem)] = []
     private var engine: AVAudioEngine?
     private var consumeTimer: DispatchSourceTimer?
     private var callbacks: AudioCaptureCallbacks?
@@ -94,7 +99,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.recordWAV = recordWAV
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.callbacks = callbacks
-            self.pcmOutboxLock.withLock { self.pcmOutbox.removeAll(keepingCapacity: true) }
+            self.outboxLock.withLock { self.outbox.removeAll(keepingCapacity: true) }
             return nextGen
         }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
@@ -105,7 +110,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         controlQueue.async { [weak self] in
             self?.startEngineLocked(generation: gen, sessionEpoch: sessionEpoch, onStartResult: callbacks.onStartResult)
         }
-        startConsumerTimer()
+        startConsumerTimer(generation: gen, sessionEpoch: sessionEpoch)
         return gen
     }
 
@@ -141,10 +146,13 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             let wav = includeWAV && self.recordWAV && self.accumulator.pcmByteCount > 0
                 ? self.accumulator.consumeFinalizedWAVData()
                 : nil
-            let queued = self.pcmOutboxLock.withLock { () -> [Data] in
-                let items = self.pcmOutbox.filter { $0.gen == self.activeGeneration }.map(\.data)
-                self.pcmOutbox.removeAll(keepingCapacity: true)
-                return items
+            let queued = self.outboxLock.withLock { () -> [Data] in
+                var chunks: [Data] = []
+                for entry in self.outbox where entry.gen == self.activeGeneration {
+                    if case .pcm(let data) = entry.item { chunks.append(data) }
+                }
+                self.outbox.removeAll(keepingCapacity: true)
+                return chunks
             }
             var combinedTail = Data()
             for chunk in queued { combinedTail.append(chunk) }
@@ -163,10 +171,18 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         return summary
     }
 
-    func takeQueuedChunks(for generation: UInt64) -> [Data] {
-        pcmOutboxLock.withLock {
-            let matching = pcmOutbox.filter { $0.gen == generation }.map(\.data)
-            pcmOutbox.removeAll { $0.gen == generation }
+    func takeOutboxEvents(for generation: UInt64) -> [OutboxItem] {
+        outboxLock.withLock {
+            var matching: [OutboxItem] = []
+            var remaining: [(gen: UInt64, item: OutboxItem)] = []
+            for entry in outbox {
+                if entry.gen == generation {
+                    matching.append(entry.item)
+                } else {
+                    remaining.append(entry)
+                }
+            }
+            outbox = remaining
             return matching
         }
     }
@@ -174,7 +190,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     func abort() {
         _ = ring.advanceSessionEpoch()
         stopConsumerTimer()
-        pcmOutboxLock.withLock { pcmOutbox.removeAll(keepingCapacity: true) }
+        outboxLock.withLock { outbox.removeAll(keepingCapacity: true) }
         consumerQueue.sync {
             self.captureGeneration &+= 1
             self.activeGeneration = 0
@@ -270,12 +286,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         )
     }
 
-    private func startConsumerTimer() {
+    private func startConsumerTimer(generation: UInt64, sessionEpoch: UInt64) {
         stopConsumerTimer()
         let timer = DispatchSource.makeTimerSource(queue: consumerQueue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(20))
         timer.setEventHandler { [weak self] in
-            self?.drainLiveFramesLocked()
+            self?.drainLiveFramesLocked(generation: generation, sessionEpoch: sessionEpoch)
         }
         consumeTimer = timer
         timer.resume()
@@ -286,14 +302,15 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         consumeTimer = nil
     }
 
-    private func drainLiveFramesLocked() {
+    private func drainLiveFramesLocked(generation: UInt64, sessionEpoch: UInt64) {
+        guard activeGeneration == generation else { return }
         let elapsed = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
         let warning = speechMonitor.checkTimeout(elapsedSeconds: elapsed)
         if warning != lastReportedWarning, let cb = callbacks {
             lastReportedWarning = warning
             cb.onNoAudioWarning(activeGeneration, warning)
         }
-        let frames = ring.drain()
+        let frames = ring.drain(activeSessionEpoch: sessionEpoch)
         guard !frames.isEmpty else { return }
         processFramesLocked(frames, emitLiveChunks: true, allowSegmentCommit: true)
     }
@@ -365,7 +382,7 @@ private extension AVAudioCaptureAdapter {
             let end = pendingPCMReadOffset + Self.chunkByteCount
             let chunk = Data(pendingPCMBytes[pendingPCMReadOffset..<end])
             pendingPCMReadOffset = end
-            pcmOutboxLock.withLock { pcmOutbox.append((activeGeneration, chunk)) }
+            outboxLock.withLock { outbox.append((activeGeneration, .pcm(chunk))) }
             cb.onPCMChunk(activeGeneration, chunk)
         }
         if pendingPCMReadOffset == pendingPCMBytes.count {
@@ -410,6 +427,7 @@ private extension AVAudioCaptureAdapter {
             segmentDurationMs = 0
             segmentSpeechMs = 0
             trailingSilenceMs = 0
+            outboxLock.withLock { outbox.append((activeGeneration, .commitSegment)) }
             callbacks?.onCommitSegment(activeGeneration)
         }
     }

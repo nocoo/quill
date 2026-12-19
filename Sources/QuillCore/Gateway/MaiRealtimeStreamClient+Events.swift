@@ -28,7 +28,7 @@ extension MaiRealtimeStreamClient {
 
     func handleTransportFailure(_ error: Error) {
         if phase == .connecting {
-            handshakeFailedError = error
+            handshakeFailedError = handshakeFailedError ?? error
             phase = .closed
             outboundQueue.removeAll()
         }
@@ -77,9 +77,13 @@ extension MaiRealtimeStreamClient {
             ledger.recordItemFailed(itemID: itemID, code: code)
         } else if phase == .connecting {
             let err = TransportError.connectionClosed(lastError ?? code)
-            handshakeFailedError = err
+            handshakeFailedError = handshakeFailedError ?? err
             phase = .closed
             outboundQueue.removeAll()
+            receiveTask?.cancel()
+            receiveTask = nil
+            directSession?.close(normal: false)
+            directSession = nil
             resumeReadyWaiters(error: err)
         } else {
             ledger.recordError(serverEventID: serverEventID, clientEventID: clientEventID, code: code)
@@ -120,7 +124,9 @@ extension MaiRealtimeStreamClient {
     func waitForSessionReady() async throws {
         if let err = handshakeFailedError { throw err }
         if phase != .connecting {
-            if phase == .closed { throw TransportError.connectionClosed("cancelled") }
+            if phase == .closed {
+                throw TransportError.connectionClosed(lastError ?? "cancelled")
+            }
             return
         }
         let timeoutNs = UInt64(max(0.1, config.handshakeTimeoutSeconds) * 1_000_000_000)

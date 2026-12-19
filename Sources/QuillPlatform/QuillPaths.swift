@@ -42,11 +42,18 @@ public struct QuillPaths: Sendable, Equatable {
 
     public func ensureDirectoryExists() throws {
         let manager = FileManager.default
-        try manager.createDirectory(
-            at: configDirectory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+        if !manager.fileExists(atPath: configDirectory.path) {
+            try manager.createDirectory(
+                at: configDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            return
+        }
+        let attrs = try manager.attributesOfItem(atPath: configDirectory.path)
+        let currentMode = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        if currentMode != 0o700 {
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+        }
     }
 }
