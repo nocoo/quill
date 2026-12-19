@@ -186,6 +186,9 @@ struct TriggerWordTests {
         #expect(vm.config.triggerWords.first?.arguments == ["send", "{text}"])
         vm.removeTriggerWord(id: rule.id)
         #expect(vm.config.triggerWords.isEmpty)
+        #expect(vm.config.soundEffectsEnabled)
+        vm.applyConfig(key: "soundEffectsEnabled", value: "false")
+        #expect(!vm.config.soundEffectsEnabled)
     }
 
     @Test("coordinator dispatches trigger word without cursor insertion and surfaces success or failure")

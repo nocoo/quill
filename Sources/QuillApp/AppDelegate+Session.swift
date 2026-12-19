@@ -105,6 +105,8 @@ extension AppDelegate {
             stopTimers()
             pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(false)
+            deferredMuteTask?.cancel()
+            deferredMuteTask = nil
             audioAdapter.abort()
             audioMuteAdapter.restoreIfNeeded()
             isAudioRunning = false
@@ -120,6 +122,8 @@ extension AppDelegate {
         stopTimers()
         pendingPCMFrames.removeAll(keepingCapacity: true)
         hotkeyAdapter.setEscapeActive(false)
+        deferredMuteTask?.cancel()
+        deferredMuteTask = nil
         audioAdapter.abort()
         audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false

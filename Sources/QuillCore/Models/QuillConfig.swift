@@ -185,6 +185,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var islandDisplayMode: IslandDisplayMode
     public var showLiveTranscript: Bool
     public var muteBackgroundAudio: Bool
+    public var soundEffectsEnabled: Bool
     public var microphoneMode: MicrophoneMode
     public var selectedMicrophoneUID: String?
     public var outputLanguage: OutputLanguage
@@ -208,6 +209,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         islandDisplayMode: IslandDisplayMode = .followFocusedScreen,
         showLiveTranscript: Bool = true,
         muteBackgroundAudio: Bool = true,
+        soundEffectsEnabled: Bool = true,
         microphoneMode: MicrophoneMode = .autoBuiltIn,
         selectedMicrophoneUID: String? = nil,
         outputLanguage: OutputLanguage = .auto,
@@ -230,6 +232,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.islandDisplayMode = islandDisplayMode
         self.showLiveTranscript = showLiveTranscript
         self.muteBackgroundAudio = muteBackgroundAudio
+        self.soundEffectsEnabled = soundEffectsEnabled
         self.microphoneMode = microphoneMode
         self.selectedMicrophoneUID = selectedMicrophoneUID
         self.outputLanguage = outputLanguage
@@ -269,6 +272,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             ?? defaults.showLiveTranscript
         muteBackgroundAudio = try box.decodeIfPresent(Bool.self, forKey: .muteBackgroundAudio)
             ?? defaults.muteBackgroundAudio
+        soundEffectsEnabled = try box.decodeIfPresent(Bool.self, forKey: .soundEffectsEnabled)
+            ?? defaults.soundEffectsEnabled
         microphoneMode = try box.decodeIfPresent(MicrophoneMode.self, forKey: .microphoneMode)
             ?? defaults.microphoneMode
         selectedMicrophoneUID = try box.decodeIfPresent(String.self, forKey: .selectedMicrophoneUID)
@@ -391,6 +396,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             showLiveTranscript = try Self.parseBool(key: key, value: value)
         case "muteBackgroundAudio":
             muteBackgroundAudio = try Self.parseBool(key: key, value: value)
+        case "soundEffectsEnabled":
+            soundEffectsEnabled = try Self.parseBool(key: key, value: value)
         case "llmEnabled":
             llmEnabled = try Self.parseBool(key: key, value: value)
         case "larkyBaseURL":

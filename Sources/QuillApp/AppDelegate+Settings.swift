@@ -97,13 +97,30 @@ extension AppDelegate {
         let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid
         let callbacks = makeAudioCallbacks()
         isAudioRunning = true
-        audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
-        activeCaptureGeneration = audioAdapter.start(
+        deferredMuteTask?.cancel()
+        deferredMuteTask = nil
+        let gen = audioAdapter.start(
             recordWAV: needsWAV,
             microphoneMode: cfg.microphoneMode,
             selectedMicrophoneUID: cfg.selectedMicrophoneUID,
             callbacks: callbacks
         )
+        activeCaptureGeneration = gen
+        if cfg.soundEffectsEnabled {
+            audioCueAdapter.play(.start)
+            if cfg.muteBackgroundAudio {
+                deferredMuteTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    guard !Task.isCancelled,
+                          let self,
+                          self.isAudioRunning,
+                          self.activeCaptureGeneration == gen else { return }
+                    self.audioMuteAdapter.muteForRecordingIfNeeded(enabled: true)
+                }
+            }
+        } else {
+            audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
+        }
     }
 
     private func makeAudioCallbacks() -> AudioCaptureCallbacks {
@@ -303,6 +320,7 @@ extension AppDelegate {
             onOpenAccessibilitySettings: { [weak self] in
                 self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
             },
+            onPreviewCue: { [weak self] in self?.audioCueAdapter.previewPair() },
             onRecordingChanged: { [weak self] active in
                 self?.hotkeyAdapter.setRecordingShortcut(active)
             }

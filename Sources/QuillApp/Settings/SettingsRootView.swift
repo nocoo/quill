@@ -8,6 +8,7 @@ struct SettingsRootView: View {
     let onPrewarmTapped: () -> Void
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
+    let onPreviewCue: () -> Void
     let onRecordingChanged: (Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -57,6 +58,7 @@ struct SettingsRootView: View {
                 sessionActive: island.phase.isListening || island.phase == .refining,
                 onRevealApp: onRevealApp,
                 onOpenAccessibilitySettings: onOpenAccessibilitySettings,
+                onPreviewCue: onPreviewCue,
                 onRecordingChanged: onRecordingChanged
             )
         case .engine:

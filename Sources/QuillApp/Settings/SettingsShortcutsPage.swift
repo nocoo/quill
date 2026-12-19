@@ -7,6 +7,7 @@ struct SettingsShortcutsPage: View {
     let sessionActive: Bool
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
+    let onPreviewCue: () -> Void
     let onRecordingChanged: (Bool) -> Void
 
     @State private var recorder = ShortcutRecorder()
@@ -207,6 +208,19 @@ struct SettingsShortcutsPage: View {
                 ))
                 .toggleStyle(QuillToggleStyle())
                 .labelsHidden()
+            }
+            Divider()
+            PreferenceRow("提示音", detail: "开始与结束时播放轻柔短音，取消保持静音", symbol: "waveform") {
+                HStack(spacing: 12) {
+                    Button("试听", action: onPreviewCue)
+                        .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+                    Toggle("提示音", isOn: Binding(
+                        get: { vm.config.soundEffectsEnabled },
+                        set: { vm.applyConfig(key: "soundEffectsEnabled", value: String($0)) }
+                    ))
+                    .toggleStyle(QuillToggleStyle())
+                    .labelsHidden()
+                }
             }
         }
     }

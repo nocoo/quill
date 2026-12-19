@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let permissionsAdapter = PermissionsAdapter()
     let audioAdapter = AVAudioCaptureAdapter()
     lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
+    lazy var audioCueAdapter = AudioCueAdapter(isTestMode: paths.isTestMode)
+    var deferredMuteTask: Task<Void, Never>?
     let hotkeyAdapter = CGEventTapAdapter()
     let snapshotCache = AppSnapshotCache()
     var menuBarController: MenuBarPanelController?
@@ -159,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopConfigDirectoryWatcher()
         inputDeviceWatcher?.stop()
         inputDeviceWatcher = nil
+        deferredMuteTask?.cancel()
+        deferredMuteTask = nil
+        audioCueAdapter.stopAll()
         menuBarController?.dismiss()
         audioAdapter.abort()
         if !coordinator.restoreOwnedPasteboardOnTerminate() {
@@ -265,7 +270,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mode = coordinator.activeEngineMode
         let needsWAV = mode == .batchOnly || mode == .hybrid
         let summary = audioAdapter.finish(includeWAV: needsWAV)
+        deferredMuteTask?.cancel()
+        deferredMuteTask = nil
         audioMuteAdapter.restoreIfNeeded()
+        if snapshotCache.config().soundEffectsEnabled {
+            audioCueAdapter.play(.stop)
+        }
         isAudioRunning = false
         pendingPCMFrames.removeAll(keepingCapacity: true)
         if coordinator.isCloudSessionActive {
