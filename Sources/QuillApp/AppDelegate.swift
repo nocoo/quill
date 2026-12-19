@@ -208,8 +208,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MaiBatchTranscribeClient(config: config, transport: capturedNetwork)
             },
             postProcessor: MagpieCleanupClient(transport: capturedNetwork),
-            vocabularyProvider: { capturedCache.vocabulary().terms },
+            vocabularyProvider: {
+                TriggerWordMatcher.effectiveVocabulary(
+                    base: capturedCache.vocabulary().terms,
+                    triggerWords: capturedCache.config().triggerWords
+                )
+            },
             vocabularyMappingsProvider: { capturedCache.vocabulary().mappings },
+            triggerCommandExecutor: TriggerCommandRunner(),
             pasteSettleDelay: { [weak self] in
                 await self?.menuBarController?.dismiss()
                 try? await Task.sleep(nanoseconds: 30_000_000)
@@ -234,6 +240,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.activeSettingsVM?.updateHotwordStatus(status)
         }
         coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
+        coordinator.onTriggerCompleted = { [weak self] in
+            guard let self else { return }
+            self.islandController.presentIfNeeded()
+            self.islandController.scheduleToastDismiss(toastGeneration: self.coordinator.islandVM.toastGeneration)
+        }
     }
 
     private func syncSessionControls() {

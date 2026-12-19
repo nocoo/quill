@@ -113,4 +113,43 @@ extension DictationSessionCoordinator {
             }
         }
     }
+
+    func tryDispatchTriggerWord(text: String) -> Bool {
+        guard let executor = triggerCommandExecutor,
+              let match = TriggerWordMatcher.match(transcript: text, rules: configProvider().triggerWords) else {
+            return false
+        }
+        lastTranscript = match.payload
+        resetActiveSessionState()
+        let phrase = match.rule.phrase
+        _ = islandVM.showFeedback(
+            message: "已触发「\(phrase)」· 发送中",
+            tone: .info,
+            geometry: geometryProvider(),
+            copyableText: match.payload
+        )
+        let onCompleted = onTriggerCompleted
+        Task { @MainActor [weak self] in
+            let result = await executor.execute(rule: match.rule, payload: match.payload)
+            guard let self else { return }
+            if result.succeeded {
+                _ = self.islandVM.showFeedback(
+                    message: "已发送至「\(phrase)」",
+                    tone: .info,
+                    geometry: self.geometryProvider(),
+                    copyableText: match.payload
+                )
+            } else {
+                let reason = result.detail.isEmpty ? "执行失败" : result.detail
+                _ = self.islandVM.showFeedback(
+                    message: "触发「\(phrase)」失败 · \(reason)",
+                    tone: .error,
+                    geometry: self.geometryProvider(),
+                    copyableText: match.payload
+                )
+            }
+            onCompleted?()
+        }
+        return true
+    }
 }

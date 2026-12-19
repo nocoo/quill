@@ -43,8 +43,10 @@ public final class DictationSessionCoordinator {
     let postProcessor: (any TranscriptPostProcessor)?
     let vocabularyProvider: (@Sendable () -> [String])?
     let vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])?
+    let triggerCommandExecutor: (any TriggerCommandExecuting)?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
+    public var onTriggerCompleted: (@MainActor () -> Void)?
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient
@@ -98,6 +100,7 @@ public final class DictationSessionCoordinator {
         postProcessor: (any TranscriptPostProcessor)? = nil,
         vocabularyProvider: (@Sendable () -> [String])? = nil,
         vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])? = nil,
+        triggerCommandExecutor: (any TriggerCommandExecuting)? = nil,
         pasteSettleDelay: @escaping @Sendable () async -> Void = {},
         restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
         credentialProvider: (any LarkyCredentialProviding)? = nil
@@ -114,6 +117,7 @@ public final class DictationSessionCoordinator {
         self.postProcessor = postProcessor
         self.vocabularyProvider = vocabularyProvider
         self.vocabularyMappingsProvider = vocabularyMappingsProvider
+        self.triggerCommandExecutor = triggerCommandExecutor
         self.pasteSettleDelay = pasteSettleDelay
         self.restoreScheduler = restoreScheduler
     }

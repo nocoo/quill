@@ -211,6 +211,33 @@ public final class SettingsViewModel {
         updateConfig { $0.commandShortcut = spec }
     }
 
+    public func upsertTriggerWord(_ rule: TriggerWordRule) {
+        updateConfig { cfg in
+            try rule.validate()
+            if let index = cfg.triggerWords.firstIndex(where: { $0.id == rule.id }) {
+                cfg.triggerWords[index] = rule
+            } else {
+                guard cfg.triggerWords.count < TriggerWordRule.maxRules else {
+                    throw ConfigError.invalidValue(key: "triggerWords", value: "\(cfg.triggerWords.count + 1)")
+                }
+                cfg.triggerWords.append(rule)
+            }
+        }
+    }
+
+    public func toggleTriggerWord(id: String, enabled: Bool) {
+        updateConfig { cfg in
+            guard let index = cfg.triggerWords.firstIndex(where: { $0.id == id }) else { return }
+            cfg.triggerWords[index].enabled = enabled
+        }
+    }
+
+    public func removeTriggerWord(id: String) {
+        updateConfig { cfg in
+            cfg.triggerWords.removeAll { $0.id == id }
+        }
+    }
+
     private func updateConfig(_ transform: (inout QuillConfig) throws -> Void) {
         do {
             applyStoredConfig(try store.updateConfig(transform))

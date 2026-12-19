@@ -189,6 +189,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var selectedMicrophoneUID: String?
     public var outputLanguage: OutputLanguage
     public var historyLimit: Int
+    public var triggerWords: [TriggerWordRule]
 
     public init(
         schemaVersion: Int = QuillConfig.currentSchemaVersion,
@@ -210,7 +211,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         microphoneMode: MicrophoneMode = .autoBuiltIn,
         selectedMicrophoneUID: String? = nil,
         outputLanguage: OutputLanguage = .auto,
-        historyLimit: Int = 50
+        historyLimit: Int = 50,
+        triggerWords: [TriggerWordRule] = []
     ) {
         self.schemaVersion = schemaVersion
         self.larkyBaseURL = larkyBaseURL
@@ -232,6 +234,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.selectedMicrophoneUID = selectedMicrophoneUID
         self.outputLanguage = outputLanguage
         self.historyLimit = historyLimit
+        self.triggerWords = triggerWords
     }
 
     public init(from decoder: Decoder) throws {
@@ -272,6 +275,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         outputLanguage = try box.decodeIfPresent(OutputLanguage.self, forKey: .outputLanguage)
             ?? defaults.outputLanguage
         historyLimit = try box.decodeIfPresent(Int.self, forKey: .historyLimit) ?? defaults.historyLimit
+        triggerWords = try box.decodeIfPresent([TriggerWordRule].self, forKey: .triggerWords)
+            ?? defaults.triggerWords
     }
 
     public func validate() throws {
@@ -295,6 +300,12 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         }
         guard (try? LarkyEndpointResolver.resolve(llmBaseURL)) != nil else {
             throw ConfigError.invalidValue(key: "llmBaseURL", value: llmBaseURL)
+        }
+        guard triggerWords.count <= TriggerWordRule.maxRules else {
+            throw ConfigError.invalidValue(key: "triggerWords", value: "\(triggerWords.count)")
+        }
+        for rule in triggerWords {
+            try rule.validate()
         }
     }
 

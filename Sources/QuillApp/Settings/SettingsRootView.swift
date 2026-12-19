@@ -63,6 +63,8 @@ struct SettingsRootView: View {
             SettingsEnginePage(vm: vm, onConfigChanged: onConfigChanged, onPrewarmTapped: onPrewarmTapped)
         case .vocabulary:
             SettingsVocabularyPage(vm: vm)
+        case .triggers:
+            SettingsTriggersPage(vm: vm)
         case .history:
             SettingsHistoryPage(vm: vm)
         case .about:

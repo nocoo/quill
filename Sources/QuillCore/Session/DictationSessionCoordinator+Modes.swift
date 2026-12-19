@@ -441,6 +441,9 @@ extension DictationSessionCoordinator {
                 _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
                 return .deniedNoWrite(.cancelled)
             }
+            if tryDispatchTriggerWord(text: text) {
+                return .deniedNoWrite(.cancelled)
+            }
             guard claimToken(&claimedInsertTokens, resolvedToken) else {
                 return .deniedNoWrite(.cancelled)
             }

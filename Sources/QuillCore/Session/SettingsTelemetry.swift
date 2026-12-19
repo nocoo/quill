@@ -5,6 +5,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
     case shortcuts
     case engine
     case vocabulary
+    case triggers
     case history
     case about
 
@@ -16,6 +17,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .shortcuts: "快捷键"
         case .engine: "双擎"
         case .vocabulary: "热词"
+        case .triggers: "触发词"
         case .history: "历史"
         case .about: "关于"
         }
@@ -27,6 +29,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .shortcuts: "command"
         case .engine: "waveform.path.ecg"
         case .vocabulary: "character.book.closed"
+        case .triggers: "terminal"
         case .history: "clock.arrow.circlepath"
         case .about: "info.circle"
         }
