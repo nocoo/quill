@@ -1,135 +1,334 @@
 import Foundation
 
-public struct PrewarmedRealtimeSlot: Sendable {
-    public let baseURL: String
-    public let apiKey: String
-    public let language: String?
-    public let session: any RealtimeWebSocketSession
-    public let readyAt: Date
+public enum WarmConnectionStatus: String, Sendable, Equatable {
+    case cold
+    case connecting
+    case ready
+    case reused
+}
+
+public struct RealtimeLatencyMetrics: Sendable, Equatable {
+    public let connectMs: Int
+    public let firstTextMs: Int?
+    public let finishMs: Int
+    public let reusedConnection: Bool
+
+    public init(connectMs: Int, firstTextMs: Int?, finishMs: Int, reusedConnection: Bool) {
+        self.connectMs = connectMs
+        self.firstTextMs = firstTextMs
+        self.finishMs = finishMs
+        self.reusedConnection = reusedConnection
+    }
+
+    public var summaryText: String {
+        let mode = reusedConnection ? "复用" : "新建"
+        let first = firstTextMs.map { "\($0)ms" } ?? "-"
+        return "\(mode) · 建连 \(connectMs)ms · 首字 \(first) · 收尾 \(finishMs)ms"
+    }
+}
+
+// Single-owner reader loop around a RealtimeWebSocketSession so the underlying socket
+// can safely serve multiple sequential dictation turns with zero duplicate receive() races.
+public actor ReusableRealtimeSession {
+    nonisolated public let baseURL: String
+    nonisolated public let apiKey: String
+    nonisolated public let language: String?
+    public static let maxTurnsPerSocket = 12
+
+    private let session: any RealtimeWebSocketSession
+    private var readerTask: Task<Void, Never>?
+    private var activeHandler: (@Sendable (String) -> Void)?
+    private var activeFailureHandler: (@Sendable (Error) -> Void)?
+    private var activeTurnID: UInt64 = 0
+    private var turnsCompleted = 0
+    private var isAlive = true
+    private var readyWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var sessionUpdated = false
+    private var lastActivityAt: Date
 
     public init(
         baseURL: String,
         apiKey: String,
         language: String?,
         session: any RealtimeWebSocketSession,
-        readyAt: Date
+        alreadyReady: Bool = false,
+        now: Date = Date()
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.language = language
         self.session = session
-        self.readyAt = readyAt
+        self.sessionUpdated = alreadyReady
+        self.lastActivityAt = now
+    }
+
+    public func startReaderIfNeeded() {
+        guard readerTask == nil else { return }
+        let ws = session
+        readerTask = Task {
+            while !Task.isCancelled {
+                do {
+                    let text = try await ws.receiveText()
+                    self.handleIncoming(text)
+                } catch {
+                    self.handleClosed(error)
+                    return
+                }
+            }
+        }
+    }
+
+    public func waitUntilSessionUpdated(timeoutSeconds: TimeInterval = 5.0) async -> Bool {
+        if sessionUpdated { return true }
+        guard isAlive else { return false }
+        startReaderIfNeeded()
+        let timeoutNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+        return await withCheckedContinuation { cont in
+            readyWaiters.append(cont)
+            Task {
+                try? await Task.sleep(nanoseconds: timeoutNs)
+                self.resumeReadyWaiters(false)
+            }
+        }
+    }
+
+    public func attachTurn(
+        onText: @escaping @Sendable (String) -> Void,
+        onFailure: @escaping @Sendable (Error) -> Void
+    ) -> UInt64? {
+        guard isAlive, sessionUpdated, turnsCompleted < Self.maxTurnsPerSocket else { return nil }
+        startReaderIfNeeded()
+        activeTurnID &+= 1
+        activeHandler = onText
+        activeFailureHandler = onFailure
+        lastActivityAt = Date()
+        return activeTurnID
+    }
+
+    public func sendText(_ text: String) async throws {
+        guard isAlive else { throw TransportError.connectionClosed("closed") }
+        lastActivityAt = Date()
+        try await session.sendText(text)
+    }
+
+    public func detachTurn(turnID: UInt64, reusable: Bool, now: Date = Date()) -> Bool {
+        guard turnID == activeTurnID else { return false }
+        activeHandler = nil
+        activeFailureHandler = nil
+        lastActivityAt = now
+        if reusable && isAlive {
+            turnsCompleted += 1
+            return turnsCompleted < Self.maxTurnsPerSocket
+        }
+        return false
+    }
+
+    nonisolated public func matches(config: MaiRealtimeConfig) -> Bool {
+        baseURL == config.baseURL && apiKey == config.apiKey && language == config.language
+    }
+
+    public func canReuse(idleTTLSeconds: TimeInterval, now: Date) -> Bool {
+        isAlive && sessionUpdated && turnsCompleted < Self.maxTurnsPerSocket
+            && now.timeIntervalSince(lastActivityAt) < idleTTLSeconds
+    }
+
+    public func close(normal: Bool) {
+        isAlive = false
+        let fail = activeFailureHandler
+        activeHandler = nil
+        activeFailureHandler = nil
+        readerTask?.cancel()
+        readerTask = nil
+        resumeReadyWaiters(false)
+        session.close(normal: normal)
+        fail?(TransportError.connectionClosed("closed"))
+    }
+
+    private func handleIncoming(_ text: String) {
+        lastActivityAt = Date()
+        if !sessionUpdated {
+            if text.contains("\"session.updated\"") {
+                sessionUpdated = true
+                resumeReadyWaiters(true)
+                return
+            }
+            if text.contains("\"type\":\"error\"") || text.contains("\"type\": \"error\"") {
+                isAlive = false
+                resumeReadyWaiters(false)
+                return
+            }
+        }
+        activeHandler?(text)
+    }
+
+    private func handleClosed(_ error: Error) {
+        isAlive = false
+        let fail = activeFailureHandler
+        activeHandler = nil
+        activeFailureHandler = nil
+        readerTask = nil
+        resumeReadyWaiters(false)
+        fail?(error)
+    }
+
+    private func resumeReadyWaiters(_ ready: Bool) {
+        let list = readyWaiters
+        readyWaiters.removeAll()
+        for waiter in list {
+            waiter.resume(returning: ready)
+        }
     }
 }
 
-// Single-slot zero-audio warm standby pool that hides Larky's ~1.2s TLS+WS+session.update
-// cold handshake while sending zero audio bytes and closing automatically after idleTTL.
+// Single-slot zero-audio warm pool supporting single-flight coalescing and multi-turn WS reuse.
 public actor LarkyWarmConnectionPool {
     private let transport: any RealtimeWebSocketTransport
     private let isTestMode: Bool
     private let idleTTLSeconds: TimeInterval
     private let nowProvider: @Sendable () -> Date
+    private var statusObserver: (@Sendable (WarmConnectionStatus) -> Void)?
 
-    private var slot: PrewarmedRealtimeSlot?
-    private var expiryTask: Task<Void, Never>?
+    private var readySession: ReusableRealtimeSession?
+    private var inFlightConfig: MaiRealtimeConfig?
+    private var inFlightWaiters: [CheckedContinuation<ReusableRealtimeSession?, Never>] = []
     private var inFlightTask: Task<Void, Never>?
+    private var expiryTask: Task<Void, Never>?
     private var slotGeneration: UInt64 = 0
 
     public init(
         transport: any RealtimeWebSocketTransport,
         isTestMode: Bool = false,
-        idleTTLSeconds: TimeInterval = 40.0,
-        nowProvider: @escaping @Sendable () -> Date = { Date() }
+        idleTTLSeconds: TimeInterval = 90.0,
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
+        statusObserver: (@Sendable (WarmConnectionStatus) -> Void)? = nil
     ) {
         self.transport = transport
         self.isTestMode = isTestMode
         self.idleTTLSeconds = idleTTLSeconds
         self.nowProvider = nowProvider
+        self.statusObserver = statusObserver
+    }
+
+    public func setStatusObserver(_ observer: (@Sendable (WarmConnectionStatus) -> Void)?) {
+        statusObserver = observer
     }
 
     public var hasReadySlot: Bool {
-        slot != nil
+        readySession != nil
+    }
+
+    public var currentStatus: WarmConnectionStatus {
+        if readySession != nil { return .ready }
+        if inFlightTask != nil { return .connecting }
+        return .cold
     }
 
     public func prewarm(config: MaiRealtimeConfig) {
         guard !isTestMode, !config.apiKey.isEmpty else { return }
-        if let existing = slot,
-           matches(existing, config: config),
-           nowProvider().timeIntervalSince(existing.readyAt) < idleTTLSeconds {
+        if let existing = readySession, existing.matches(config: config) {
+            return
+        }
+        if let current = inFlightConfig, current == config, inFlightTask != nil {
             return
         }
         invalidate()
         slotGeneration &+= 1
         let gen = slotGeneration
+        inFlightConfig = config
+        emitStatus(.connecting)
         let capturedTransport = transport
         inFlightTask = Task {
-            guard let endpoints = try? LarkyEndpointResolver.resolve(config.baseURL) else { return }
-            guard let ws = try? await capturedTransport.connect(
-                url: endpoints.realtimeWebSocketURL,
-                headers: ["api-key": config.apiKey],
-                timeoutSeconds: config.handshakeTimeoutSeconds
-            ) else {
-                return
-            }
-            if Task.isCancelled {
-                ws.close(normal: true)
-                return
-            }
-            do {
-                try await ws.sendText(MaiRealtimeProtocol.sessionUpdateJSON(language: config.language))
-                let ready = try await Self.waitForSessionUpdated(session: ws, timeoutSeconds: 5.0)
-                guard ready, !Task.isCancelled else {
-                    ws.close(normal: true)
-                    return
-                }
-                self.installSlot(
-                    PrewarmedRealtimeSlot(
-                        baseURL: config.baseURL,
-                        apiKey: config.apiKey,
-                        language: config.language,
-                        session: ws,
-                        readyAt: nowProvider()
-                    ),
-                    generation: gen
-                )
-            } catch {
-                ws.close(normal: false)
-            }
+            let created = await Self.connectAndInitialize(config: config, transport: capturedTransport)
+            self.finishInFlight(created, config: config, generation: gen)
         }
     }
 
-    public func takeReadySession(for config: MaiRealtimeConfig) -> (any RealtimeWebSocketSession)? {
-        guard let existing = slot else { return nil }
-        guard matches(existing, config: config),
-              nowProvider().timeIntervalSince(existing.readyAt) < idleTTLSeconds else {
-            invalidate()
-            return nil
+    public func acquireSession(for config: MaiRealtimeConfig) async -> ReusableRealtimeSession? {
+        guard !isTestMode else { return nil }
+        if let existing = readySession {
+            readySession = nil
+            cancelExpiry()
+            if existing.matches(config: config),
+               await existing.canReuse(idleTTLSeconds: idleTTLSeconds, now: nowProvider()) {
+                emitStatus(.reused)
+                return existing
+            }
+            await existing.close(normal: true)
+            emitStatus(.cold)
         }
-        slot = nil
-        expiryTask?.cancel()
-        expiryTask = nil
-        return existing.session
+        if inFlightConfig == config, inFlightTask != nil {
+            return await withCheckedContinuation { cont in
+                inFlightWaiters.append(cont)
+            }
+        }
+        return nil
+    }
+
+    public func returnReusableSession(_ session: ReusableRealtimeSession, for config: MaiRealtimeConfig) async {
+        guard !isTestMode,
+              await session.canReuse(idleTTLSeconds: idleTTLSeconds, now: nowProvider()) else {
+            await session.close(normal: true)
+            prewarm(config: config)
+            return
+        }
+        guard readySession == nil, inFlightTask == nil else {
+            await session.close(normal: true)
+            return
+        }
+        readySession = session
+        scheduleExpiry(generation: slotGeneration)
+        emitStatus(.ready)
     }
 
     public func invalidate() {
         slotGeneration &+= 1
         inFlightTask?.cancel()
         inFlightTask = nil
-        expiryTask?.cancel()
-        expiryTask = nil
-        if let existing = slot {
-            slot = nil
-            existing.session.close(normal: true)
+        inFlightConfig = nil
+        let waiters = inFlightWaiters
+        inFlightWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: nil)
         }
+        cancelExpiry()
+        if let existing = readySession {
+            readySession = nil
+            Task { await existing.close(normal: true) }
+        }
+        emitStatus(.cold)
     }
 
-    private func installSlot(_ newSlot: PrewarmedRealtimeSlot, generation: UInt64) {
+    private func finishInFlight(
+        _ session: ReusableRealtimeSession?,
+        config: MaiRealtimeConfig,
+        generation: UInt64
+    ) {
         guard generation == slotGeneration else {
-            newSlot.session.close(normal: true)
+            if let session { Task { await session.close(normal: true) } }
             return
         }
-        slot = newSlot
         inFlightTask = nil
+        inFlightConfig = nil
+        let waiters = inFlightWaiters
+        inFlightWaiters.removeAll()
+        if let first = waiters.first, let session {
+            first.resume(returning: session)
+            for extra in waiters.dropFirst() { extra.resume(returning: nil) }
+            emitStatus(.reused)
+            return
+        }
+        for waiter in waiters { waiter.resume(returning: nil) }
+        guard let session else {
+            emitStatus(.cold)
+            return
+        }
+        readySession = session
+        scheduleExpiry(generation: generation)
+        emitStatus(.ready)
+    }
+
+    private func scheduleExpiry(generation: UInt64) {
+        cancelExpiry()
         let ttlNs = UInt64(max(0.1, idleTTLSeconds) * 1_000_000_000)
         expiryTask = Task {
             try? await Task.sleep(nanoseconds: ttlNs)
@@ -143,26 +342,47 @@ public actor LarkyWarmConnectionPool {
         invalidate()
     }
 
-    private func matches(_ existing: PrewarmedRealtimeSlot, config: MaiRealtimeConfig) -> Bool {
-        existing.baseURL == config.baseURL
-            && existing.apiKey == config.apiKey
-            && existing.language == config.language
+    private func cancelExpiry() {
+        expiryTask?.cancel()
+        expiryTask = nil
     }
 
-    private static func waitForSessionUpdated(
-        session: any RealtimeWebSocketSession,
-        timeoutSeconds: TimeInterval
-    ) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline && !Task.isCancelled {
-            let text = try await session.receiveText()
-            if text.contains("\"session.updated\"") {
-                return true
-            }
-            if text.contains("\"type\":\"error\"") || text.contains("\"type\": \"error\"") {
-                return false
-            }
+    private func emitStatus(_ status: WarmConnectionStatus) {
+        statusObserver?(status)
+    }
+
+    private static func connectAndInitialize(
+        config: MaiRealtimeConfig,
+        transport: any RealtimeWebSocketTransport
+    ) async -> ReusableRealtimeSession? {
+        guard let endpoints = try? LarkyEndpointResolver.resolve(config.baseURL) else { return nil }
+        guard let ws = try? await transport.connect(
+            url: endpoints.realtimeWebSocketURL,
+            headers: ["api-key": config.apiKey],
+            timeoutSeconds: config.handshakeTimeoutSeconds
+        ) else {
+            return nil
         }
-        return false
+        if Task.isCancelled {
+            ws.close(normal: true)
+            return nil
+        }
+        let reusable = ReusableRealtimeSession(
+            baseURL: config.baseURL,
+            apiKey: config.apiKey,
+            language: config.language,
+            session: ws
+        )
+        do {
+            try await reusable.sendText(MaiRealtimeProtocol.sessionUpdateJSON(language: config.language))
+            guard await reusable.waitUntilSessionUpdated(timeoutSeconds: 5.0), !Task.isCancelled else {
+                await reusable.close(normal: true)
+                return nil
+            }
+            return reusable
+        } catch {
+            await reusable.close(normal: false)
+            return nil
+        }
     }
 }
