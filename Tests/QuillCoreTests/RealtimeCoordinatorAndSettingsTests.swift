@@ -232,13 +232,21 @@ struct RealtimeCoordinatorAndSettingsTests {
         _ = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 0)
         #expect(client.events.contains("abort"))
 
-        // Low-RMS speech with already-streamed preview or >=200ms audio must NOT be aborted locally.
-        client.finishResult = .usable(text: "低音量识别成功", completeness: .complete)
+        // Silence longer than 200ms without cloud preview must abort immediately without entering refining/LLM.
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_100))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_220))
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_400, doubleTapEnabled: false))
+        let silentLong = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 16_000)
+        #expect(silentLong == .deniedNoWrite(.cancelled) && coordinator.islandVM.phase == .committed)
+
+        // Low-RMS speech with already-streamed cloud preview must NOT be aborted locally.
+        client.finishResult = .usable(text: "低音量识别成功", completeness: .complete)
+        _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_600))
+        _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_720))
         backend.generation = coordinator.currentGeneration
         backend.snapshot = Self.makeSnapshot(generation: coordinator.currentGeneration)
-        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_400, doubleTapEnabled: false))
+        coordinator.islandVM.preview = RealtimeTranscriptPreview(confirmed: "低音量", hypothesis: "")
+        _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_900, doubleTapEnabled: false))
         let rescued = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 16_000)
         #expect(rescued == .pastedHID && coordinator.lastInsertedText == "低音量识别成功")
     }
@@ -379,7 +387,9 @@ struct RealtimeCoordinatorAndSettingsTests {
         settingsVM.deleteLarkyAPIKey()
         #expect(settingsVM.keyFeedbackMessage?.contains("清除失败") == true)
     }
+}
 
+extension RealtimeCoordinatorAndSettingsTests {
     @Test("records latency metrics and updates settings telemetry and hotwords")
     @MainActor
     func telemetryAndMetrics() {

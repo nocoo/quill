@@ -40,6 +40,8 @@ extension AppDelegate {
             islandController.scheduleCollapse(after: 0.04)
         } else if case .pastedHID = outcome {
             islandController.scheduleCollapse(after: 0.04)
+        } else if coordinator.islandVM.phase == .committed || coordinator.islandVM.phase == .hidden {
+            islandController.scheduleCollapse(after: 0.04)
         } else {
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)

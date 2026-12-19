@@ -22,6 +22,11 @@ final class AudioCueAdapter {
         previewTask?.cancel()
     }
 
+    func preload() {
+        guard !isTestMode else { return }
+        loadIfNeeded()
+    }
+
     func play(_ cue: Cue) {
         guard !isTestMode else { return }
         loadIfNeeded()

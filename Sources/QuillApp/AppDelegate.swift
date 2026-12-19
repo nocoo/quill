@@ -81,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startConfigDirectoryWatcher()
         startInputDeviceWatcher()
         prewarmRealtimeIfNeeded()
+        islandController.prewarmIfNeeded()
+        audioCueAdapter.preload()
     }
 
     private func startInputDeviceWatcher() {
@@ -164,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioCueAdapter.stopAll()
+        islandController.shutdown()
         menuBarController?.dismiss()
         audioAdapter.abort()
         if !coordinator.restoreOwnedPasteboardOnTerminate() {

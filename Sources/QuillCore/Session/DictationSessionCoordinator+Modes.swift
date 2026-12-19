@@ -60,12 +60,11 @@ extension DictationSessionCoordinator {
         }
         let token = realtimeSessionToken
         let hasCloudText = !islandVM.preview.combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasEnoughAudio = pcmByteCount >= 6_400
-        if !passesSpeechGate && !hasCloudText && !hasEnoughAudio {
+        if !passesSpeechGate && !hasCloudText {
             await client.abort()
             guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
             resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+            _ = islandVM.beginCollapse()
             return .deniedNoWrite(.cancelled)
         }
         if let tailPCM, !tailPCM.isEmpty {
@@ -137,9 +136,9 @@ extension DictationSessionCoordinator {
         pcmByteCount: Int
     ) async -> InsertionOutcome {
         let token = realtimeSessionToken
-        guard passesSpeechGate || pcmByteCount >= 6_400, let wavData, !wavData.isEmpty else {
+        guard passesSpeechGate, let wavData, !wavData.isEmpty else {
             resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+            _ = islandVM.beginCollapse()
             return .deniedNoWrite(.cancelled)
         }
         let config = configProvider()
@@ -191,11 +190,11 @@ extension DictationSessionCoordinator {
         }
         let token = realtimeSessionToken
         let hasCloudText = !islandVM.preview.combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !passesSpeechGate && !hasCloudText && pcmByteCount < 6_400 {
+        if !passesSpeechGate && !hasCloudText {
             await client.abort()
             guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
             resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+            _ = islandVM.beginCollapse()
             return .deniedNoWrite(.cancelled)
         }
         if let tailPCM, !tailPCM.isEmpty {

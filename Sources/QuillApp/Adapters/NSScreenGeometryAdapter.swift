@@ -73,8 +73,13 @@ enum NSScreenGeometryAdapter {
 
     static func resolveCurrentGeometry(mode: IslandDisplayMode) -> IslandVisualGeometry? {
         let screens = descriptors()
-        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        let bounds = pid > 0 ? focusedWindowQuartzBounds(pid: pid) : nil
+        let bounds: RectValue?
+        if mode == .followFocusedScreen && screens.count > 1,
+           let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 {
+            bounds = focusedWindowQuartzBounds(pid: pid)
+        } else {
+            bounds = nil
+        }
         let mouse = NSEvent.mouseLocation
         guard let target = NotchGeometryResolver.selectTargetScreen(
             screens: screens,

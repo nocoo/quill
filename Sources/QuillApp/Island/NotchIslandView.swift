@@ -24,10 +24,9 @@ struct NotchIslandView: View {
     let onCopyTapped: () -> Void
     var onHitPathChange: (Path?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var mounted = false
     @State private var bounds = CGRect.zero
 
-    private var open: Bool { mounted && vm.phase != .hidden && vm.phase != .committed }
+    private var open: Bool { vm.phase != .hidden && vm.phase != .committed }
     private var notched: Bool { vm.geometry?.isNotched ?? true }
     private var notchWidth: CGFloat { vm.geometry?.notchWidth ?? 186 }
     private var notchHeight: CGFloat { vm.geometry?.notchHeight ?? 36 }
@@ -93,7 +92,9 @@ struct NotchIslandView: View {
         }
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .named("islandCanvas"))
-        } action: { bounds = $0 }
+        } action: { newBounds in
+            if vm.islandAction != nil { bounds = newBounds }
+        }
         .onChange(of: hitPath) { _, path in onHitPathChange(path) }
         .animation(motion, value: open)
         .animation(motion, value: vm.phase)
@@ -104,19 +105,6 @@ struct NotchIslandView: View {
         )
         .coordinateSpace(name: "islandCanvas")
         .environment(\.colorScheme, .dark)
-        .onAppear {
-            // Defer expansion past the initial CoreAnimation commit so frame 0 renders the folded ears cleanly.
-            guard !mounted else { return }
-            DispatchQueue.main.async {
-                guard !mounted, vm.phase != .hidden, vm.phase != .committed else { return }
-                let expandAnimation: Animation? = reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.14)
-                if let expandAnimation {
-                    withAnimation(expandAnimation) { mounted = true }
-                } else {
-                    mounted = true
-                }
-            }
-        }
     }
 
     private var header: some View {

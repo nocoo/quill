@@ -25,18 +25,40 @@ final class NotchIslandController {
         self.onCopyTapped = onCopyTapped
     }
 
+    func prewarmIfNeeded() {
+        guard panel == nil else { return }
+        if vm.geometry == nil {
+            vm.geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider())
+        }
+        let origin = vm.geometry.map { NSPoint(x: $0.panelFrame.x, y: $0.panelFrame.y) } ?? .zero
+        mount(at: origin)
+        panel?.orderOut(nil)
+    }
+
     func presentIfNeeded() {
         if vm.geometry == nil {
             vm.geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider())
         }
         let origin = vm.geometry.map { NSPoint(x: $0.panelFrame.x, y: $0.panelFrame.y) } ?? .zero
         if let panel {
-            panel.setFrameOrigin(origin)
+            if panel.frame.origin != origin {
+                panel.setFrameOrigin(origin)
+            }
         } else {
             mount(at: origin)
         }
         updateMousePassthrough()
-        panel?.orderFrontRegardless()
+        if panel?.isVisible != true {
+            panel?.orderFrontRegardless()
+        }
+    }
+
+    func shutdown() {
+        removeObservers()
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel?.close()
+        panel = nil
     }
 
     private func mount(at origin: NSPoint) {
@@ -85,11 +107,8 @@ final class NotchIslandController {
         let generation = vm.mountGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
             guard let self, self.vm.finalizeTeardownIfCurrent(generation: generation) else { return }
-            self.removeObservers()
+            // Keep the borderless panel warm across sessions so repeated openings avoid cold NSHostingView stalls.
             self.panel?.orderOut(nil)
-            self.panel?.contentView = nil
-            self.panel?.close()
-            self.panel = nil
         }
     }
 
@@ -122,7 +141,8 @@ final class NotchIslandController {
     }
 
     private func repositionForCurrentScreen() {
-        guard let panel, let geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) else {
+        guard let panel, panel.isVisible,
+              let geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) else {
             return
         }
         vm.geometry = geometry

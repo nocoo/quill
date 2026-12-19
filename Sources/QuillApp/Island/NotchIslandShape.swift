@@ -110,7 +110,7 @@ struct IslandSurface: View {
     var body: some View {
         ZStack {
             outline.fill(.black)
-                .shadow(color: .black.opacity(open ? 0.28 : 0), radius: 10, y: 5)
+                .shadow(color: .black.opacity(open ? 0.26 : 0), radius: 6, y: 3)
             lowerLight
                 .mask {
                     VStack(spacing: 0) {
@@ -120,7 +120,6 @@ struct IslandSurface: View {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                     }
                 }
-                .compositingGroup()
                 .opacity(open ? 1 : 0)
         }
         .allowsHitTesting(false)

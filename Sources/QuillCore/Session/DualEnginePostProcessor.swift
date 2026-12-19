@@ -241,7 +241,7 @@ public enum DualEnginePostProcessor {
         postProcessor: (any TranscriptPostProcessor)?
     ) async -> CleanupResult {
         let raw = TextNormalizer.cleanRealtimeOutput(req.batchText ?? req.rtText ?? "")
-        guard let postProcessor, req.config.llmEnabled else {
+        guard !raw.isEmpty, let postProcessor, req.config.llmEnabled else {
             return CleanupResult(text: raw, outcome: .skipped)
         }
         return await postProcessor.cleanup(
