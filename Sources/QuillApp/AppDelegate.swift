@@ -329,7 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var lastResult: String? {
-        coordinator.islandVM.pendingCopyText ?? coordinator.lastInsertedText ?? pasteboardAdapter.heldText
+        coordinator.lastTranscript ?? pasteboardAdapter.heldText
     }
 
     func copyLastResult() {

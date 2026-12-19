@@ -38,6 +38,7 @@ extension MaiRealtimeStreamClient: RealtimeDictationClient {}
 public final class DictationSessionCoordinator {
     public let islandVM: IslandViewModel
     public let networkGuard: any NetworkRequestGuard
+    public private(set) var lastTranscript: String?
     public private(set) var lastInsertedText: String?
     public private(set) var lastOutcome: InsertionOutcome?
     public internal(set) var activeEngineMode: EngineMode?
@@ -368,6 +369,7 @@ public final class DictationSessionCoordinator {
 
 extension DictationSessionCoordinator {
     func presentInsertionFeedback(outcome: InsertionOutcome, text: String, partialWarning: Bool) {
+        lastTranscript = text
         switch outcome {
         case .insertedAX, .pastedHID:
             lastInsertedText = text

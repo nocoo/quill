@@ -59,6 +59,42 @@ struct DictationSessionCoordinatorTests {
         #expect(networkGuard.attemptCount == 1)
     }
 
+    @Test("copy last result keeps the latest transcript after an insertion failure toast expires")
+    @MainActor
+    func copyAfterFailedInsertion() {
+        let snap = TargetIdentitySnapshot(
+            capturedGeneration: 1,
+            pid: 77,
+            windowToken: "win",
+            elementToken: "el",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
+        )
+        let backend = FakeInsertionBackend(snapshot: snap)
+        let store = InMemoryConfigStore()
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { store.config },
+            snapshotProvider: { snap },
+            geometryProvider: { nil }
+        )
+        coordinator.startManualDemo()
+        #expect(coordinator.finishActiveDemo() == .pastedHID)
+        store.config.demoPhrase = "Second transcript"
+        coordinator.startManualDemo()
+        backend.generation = coordinator.currentGeneration
+        backend.snapshot = snap.withGeneration(backend.generation)
+        backend.modifiersCleared = false
+        #expect(coordinator.finishActiveDemo() == .abortedModifiersHeld)
+        let island = coordinator.islandVM
+        #expect(island.finalizeToastIfCurrent(toastGeneration: island.toastGeneration))
+        #expect(island.pendingCopyText == nil)
+        #expect(coordinator.lastInsertedText == QuillConfig.defaultDemoPhrase)
+        #expect(coordinator.lastTranscript == "Second transcript")
+    }
+
     @Test("mountGeneration and toastGeneration guard stale teardown callbacks")
     @MainActor
     func generationGuards() {
