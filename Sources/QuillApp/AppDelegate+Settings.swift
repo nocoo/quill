@@ -20,6 +20,7 @@ extension AppDelegate {
         hotkeyAdapter.setEscapeActive(false)
         pasteboardAdapter.recordOutcomeDiagnostic(outcome)
         activeSettingsVM?.refreshPermissions()
+        refreshMenuBarIcon()
         if case .feedback = coordinator.islandVM.phase {
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
@@ -33,7 +34,6 @@ extension AppDelegate {
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
         }
-        refreshMenuBarIcon()
     }
 
     func setupStatusBarItem() {
@@ -157,12 +157,7 @@ extension AppDelegate {
     }
 
     @objc func toggleDictationAction() {
-        if coordinator.isCloudSessionActive || isAudioRunning {
-            handleShortcut(.uiStopTap)
-        } else {
-            let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1_000.0)
-            handleShortcut(.nonModifierPrimaryDown(nowMs: nowMs))
-        }
+        handleShortcut(coordinator.currentShortcutState == .idle ? .uiStartTap : .uiStopTap)
     }
 
     func startAudioAndElapsed() {

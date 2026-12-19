@@ -3,6 +3,21 @@ import Testing
 
 @Suite("ShortcutSessionController")
 struct ShortcutSessionControllerTests {
+    @Test("menu clicks start hands-free and stop without a physical key release", arguments: ActivationMode.allCases)
+    func menuControls(mode: ActivationMode) {
+        var ctrl = ShortcutSessionController()
+        #expect(ctrl.handle(.uiStartTap, activationMode: mode) == .latchToHandsFree(generation: 1))
+        #expect(ctrl.handle(.uiStartTap, activationMode: mode) == .none)
+        #expect(ctrl.handle(.uiStopTap, activationMode: mode) == .finishAndTranscribe(isCommand: false, generation: 1))
+        #expect(ctrl.handle(.uiStopTap, activationMode: mode) == .commitStreamingNow(generation: 1))
+        #expect(ctrl.state == .idle)
+
+        _ = ctrl.handle(.nonModifierPrimaryDown(nowMs: 400), activationMode: mode)
+        #expect(ctrl.handle(.uiStopTap, activationMode: mode) == .finishAndTranscribe(isCommand: false, generation: 2))
+        #expect(ctrl.handle(.primaryUp(nowMs: 460, doubleTapEnabled: true)) == .none)
+        #expect(ctrl.state == .refining(isCommand: false))
+    }
+
     @Test("modifier primary uses 120ms zero-network grace window and blocks late command upgrade")
     func chordGraceWindowAndNoLateUpgrade() {
         var ctrl = ShortcutSessionController()

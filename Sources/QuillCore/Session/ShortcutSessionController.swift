@@ -18,6 +18,7 @@ public enum ShortcutEvent: Sendable, Equatable {
     case otherKeyOrMouse(nowMs: Int64)
     case primaryUp(nowMs: Int64, doubleTapEnabled: Bool)
     case doubleTapTimeout(usableSpeechMs: Double)
+    case uiStartTap
     case uiStopTap
     case escapeDown(isAutoRepeat: Bool)
     case sessionFinished
@@ -100,6 +101,8 @@ public struct ShortcutSessionController: Sendable {
 
     private mutating func handleIdle(_ event: ShortcutEvent, activationMode: ActivationMode) -> ShortcutAction {
         switch event {
+        case .uiStartTap:
+            return latchHandsFree()
         case .modifierPrimaryDown(let nowMs):
             pressedAtMs = nowMs
             networkStartedForCurrentHold = false
@@ -148,6 +151,9 @@ public struct ShortcutSessionController: Sendable {
 
     private mutating func handleHoldListening(_ event: ShortcutEvent, isCommand: Bool) -> ShortcutAction {
         switch event {
+        case .uiStopTap:
+            state = .refining(isCommand: isCommand)
+            return .finishAndTranscribe(isCommand: isCommand, generation: sessionGeneration)
         case .commandChordCompleted:
             return .ignoreLateCommandUpgrade
         case .primaryUp(let nowMs, let doubleTapEnabled):
