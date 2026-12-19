@@ -134,7 +134,8 @@ private final class EchoMockBackend: TextInsertionBackend, @unchecked Sendable {
     func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
     func readPasteboard() -> PasteboardSnapshot { PasteboardSnapshot(byteCount: 0, text: nil, changeCount: 1) }
     func writeTransientPasteboard(text: String, sessionUUID: String) -> Int { 2 }
-    func restorePasteboard(_ snapshot: PasteboardSnapshot) {}
+    @discardableResult
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool { true }
     func beforePasteKeyDown() {}
     func postCommandDown() -> Bool { true }
     func postVKeyPress() -> Bool { true }

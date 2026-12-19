@@ -27,7 +27,12 @@ extension MaiRealtimeStreamClient {
     }
 
     func handleTransportFailure(_ error: Error) {
-        if phase != .closed {
+        if phase == .connecting {
+            handshakeFailedError = error
+            phase = .closed
+            outboundQueue.removeAll()
+        }
+        if phase != .closed || lastError == nil {
             lastError = "\(error)"
         }
         sendFailed = true
@@ -71,7 +76,11 @@ extension MaiRealtimeStreamClient {
         if let itemID = json["item_id"] as? String {
             ledger.recordItemFailed(itemID: itemID, code: code)
         } else if phase == .connecting {
-            resumeReadyWaiters(error: TransportError.connectionClosed(lastError ?? code))
+            let err = TransportError.connectionClosed(lastError ?? code)
+            handshakeFailedError = err
+            phase = .closed
+            outboundQueue.removeAll()
+            resumeReadyWaiters(error: err)
         } else {
             ledger.recordError(serverEventID: serverEventID, clientEventID: clientEventID, code: code)
         }
@@ -109,6 +118,7 @@ extension MaiRealtimeStreamClient {
     }
 
     func waitForSessionReady() async throws {
+        if let err = handshakeFailedError { throw err }
         if phase != .connecting {
             if phase == .closed { throw TransportError.connectionClosed("cancelled") }
             return

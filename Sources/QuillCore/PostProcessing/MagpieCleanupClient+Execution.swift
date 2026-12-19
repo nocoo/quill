@@ -72,29 +72,18 @@ extension MagpieCleanupClient {
         let start = Date()
         let totalBudget = max(TimeInterval(batch.config.llmTimeoutMs) / 1_000.0 * 1.8, 2.0)
         let deadline = start.addingTimeInterval(totalBudget)
+        let clock = ContinuousClock()
+        let monoDeadline = clock.now.advanced(by: .milliseconds(Int(totalBudget * 1_000)))
         var ordered = Array(repeating: "", count: chunks.count)
         var terms: [String] = []
-        var nextIndex = 0
-        var failed = false
-        await withTaskGroup(of: (Int, CleanupResult).self) { group in
-            let addNext: (inout TaskGroup<(Int, CleanupResult)>) -> Void = { grp in
-                guard nextIndex < chunks.count else { return }
-                let idx = nextIndex
-                nextIndex += 1
-                self.enqueueChunk(chunks[idx], rtText: rtChunks[idx], deadline: deadline, batch: batch, into: &grp)
-            }
-            for _ in 0..<min(Self.maxConcurrentChunks, chunks.count) { addNext(&group) }
-            while let (idx, res) = await group.next() {
-                guard res.outcome == .cleaned, Date() < deadline else {
-                    failed = true
-                    group.cancelAll()
-                    break
-                }
-                ordered[idx] = res.text
-                terms.append(contentsOf: res.candidateTerms)
-                addNext(&group)
-            }
-        }
+        let plan = ChunkCollectionPlan(
+            chunks: chunks,
+            rtChunks: rtChunks,
+            deadline: deadline,
+            monoDeadline: monoDeadline,
+            batch: batch
+        )
+        let failed = await collectChunks(plan: plan, ordered: &ordered, terms: &terms)
         let elapsed = elapsedMs(since: start)
         let merged = TranscriptChunker.merge(
             chunks: chunks,
@@ -111,6 +100,59 @@ extension MagpieCleanupClient {
             model: batch.config.llmModel,
             candidateTerms: Array(terms.prefix(24))
         )
+    }
+
+    private struct ChunkCollectionPlan {
+        let chunks: [TranscriptChunk]
+        let rtChunks: [String?]
+        let deadline: Date
+        let monoDeadline: ContinuousClock.Instant
+        let batch: ChunkBatchConfig
+    }
+
+    private func collectChunks(
+        plan: ChunkCollectionPlan,
+        ordered: inout [String],
+        terms: inout [String]
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        var nextIndex = 0
+        var failed = false
+        await withTaskGroup(of: (Int, CleanupResult).self) { group in
+            group.addTask {
+                try? await clock.sleep(until: plan.monoDeadline)
+                return (-1, CleanupResult(text: "", outcome: .skipped))
+            }
+            let addNext: (inout TaskGroup<(Int, CleanupResult)>) -> Void = { grp in
+                guard nextIndex < plan.chunks.count else { return }
+                let idx = nextIndex
+                nextIndex += 1
+                self.enqueueChunk(
+                    plan.chunks[idx],
+                    rtText: plan.rtChunks[idx],
+                    deadline: plan.deadline,
+                    batch: plan.batch,
+                    into: &grp
+                )
+            }
+            for _ in 0..<min(Self.maxConcurrentChunks, plan.chunks.count) { addNext(&group) }
+            while let (idx, res) = await group.next() {
+                guard idx >= 0, res.outcome == .cleaned, clock.now < plan.monoDeadline else {
+                    failed = true
+                    group.cancelAll()
+                    break
+                }
+                ordered[idx] = res.text
+                terms.append(contentsOf: res.candidateTerms)
+                if nextIndex < plan.chunks.count {
+                    addNext(&group)
+                } else if ordered.allSatisfy({ !$0.isEmpty }) {
+                    group.cancelAll()
+                    break
+                }
+            }
+        }
+        return failed
     }
 
     func enqueueChunk(
@@ -139,24 +181,52 @@ extension MagpieCleanupClient {
         batchText: String?,
         chunks: [TranscriptChunk]
     ) -> [String?] {
-        guard let rtClean = rtText.map(TextNormalizer.cleanRealtimeOutput), !rtClean.isEmpty,
+        let hasHardSlice = chunks.contains { $0.leadingSeam == .hardSlice || $0.trailingSeam == .hardSlice }
+        guard !hasHardSlice,
+              let rtClean = rtText.map(TextNormalizer.cleanRealtimeOutput), !rtClean.isEmpty,
               let batchClean = batchText.map(TextNormalizer.cleanRealtimeOutput), !batchClean.isEmpty,
               rtClean != batchClean else {
             return Array(repeating: nil, count: chunks.count)
         }
-        let rtSentences = splitSentences(rtClean)
-        let batchSentences = splitSentences(batchClean)
+        let rtSentences = splitAlignmentSentences(rtClean)
+        let batchSentences = splitAlignmentSentences(batchClean)
         guard !rtSentences.isEmpty, rtSentences.count == batchSentences.count else {
             return Array(repeating: nil, count: chunks.count)
         }
         var offset = 0
-        return chunks.map { chunk in
-            let chunkCount = max(1, splitSentences(chunk.text).count)
-            let end = min(rtSentences.count, offset + chunkCount)
-            defer { offset = end }
-            guard offset < end else { return nil }
-            return rtSentences[offset..<end].joined()
+        var aligned: [String?] = []
+        for chunk in chunks {
+            let chunkCount = splitAlignmentSentences(chunk.text).count
+            guard chunkCount > 0, offset + chunkCount <= rtSentences.count else {
+                return Array(repeating: nil, count: chunks.count)
+            }
+            aligned.append(rtSentences[offset..<(offset + chunkCount)].joined())
+            offset += chunkCount
         }
+        return offset == rtSentences.count ? aligned : Array(repeating: nil, count: chunks.count)
+    }
+
+    static func splitAlignmentSentences(_ text: String) -> [String] {
+        let chars = Array(text)
+        var result: [String] = []
+        var start = 0
+        var idx = 0
+        while idx < chars.count {
+            let ch = chars[idx]
+            let next = idx + 1 < chars.count ? chars[idx + 1] : nil
+            let isASCIIEnd = ".!?".contains(ch) && (next == nil || next?.isWhitespace == true)
+            idx += 1
+            if "。！？；;\n".contains(ch) || isASCIIEnd {
+                let piece = String(chars[start..<idx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !piece.isEmpty { result.append(piece) }
+                start = idx
+            }
+        }
+        if start < chars.count {
+            let tail = String(chars[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { result.append(tail) }
+        }
+        return result
     }
 
     func preferredFallback(rtText: String?, batchText: String?) -> String {

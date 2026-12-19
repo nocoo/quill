@@ -219,4 +219,86 @@ struct AuditRegressionsTests {
         ledger.markCommitSendFailed(ticketID: ticket.id, code: "sendFailed")
         #expect(ledger.isDrainSettled && !ledger.isCompleteSuccess)
     }
+
+    private final class MainActorGenBackend: TextInsertionBackend, @unchecked Sendable {
+        var pb = PasteboardSnapshot(
+            byteCount: 4,
+            text: nil,
+            changeCount: 1,
+            items: [[PasteboardEntry(typeIdentifier: "public.png", data: Data([1, 2, 3, 4]))]]
+        )
+        var restoredCount = 0
+        func currentGeneration() -> UInt64 { MainActor.assumeIsolated { 1 } }
+        func liveSnapshot() -> TargetIdentitySnapshot {
+            TargetIdentitySnapshot(
+                capturedGeneration: currentGeneration(),
+                pid: 55,
+                windowToken: "w",
+                elementToken: "e",
+                securityBlocked: false,
+                accessibilityTrusted: true,
+                postEventAccess: true,
+                axObservation: .opaqueUnsupported
+            )
+        }
+        func performAXReplace(text: String, originalUnits: [UInt16], range: CheckedRange) -> AXWriteOutcome {
+            .notInserted
+        }
+        func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
+        func readPasteboard() -> PasteboardSnapshot { pb }
+        func writeTransientPasteboard(text: String, sessionUUID: String) -> Int {
+            pb = PasteboardSnapshot(byteCount: 0, text: nil, changeCount: 2, sessionUUID: nil, items: [])
+            return -1
+        }
+        @discardableResult
+        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool {
+            restoredCount += 1
+            pb = snapshot
+            return true
+        }
+        func beforePasteKeyDown() {}
+        func postCommandDown() -> Bool { true }
+        func postVKeyPress() -> Bool { true }
+        func postCommandUp() {}
+        func holdFallbackText(_ text: String, reason: String) {}
+    }
+
+    @Test("round 2 blockers: MainActor insertAsync, clear+fail clipboard restore, probe error code, and alignment")
+    @MainActor
+    func roundTwoBlockers() async {
+        let backend = MainActorGenBackend()
+        let savedItems = backend.pb.items
+        let engine = TextInsertionEngine()
+        let out = await engine.insertAsync(
+            text: "Hi",
+            captured: backend.liveSnapshot(),
+            mode: .dictation,
+            backend: backend
+        )
+        #expect(out == .heldHistoryOversizedClipboard)
+        #expect(backend.restoredCount == 1 && backend.pb.items == savedItems)
+
+        let hardChunk = TranscriptChunk(
+            index: 0,
+            text: "First. Second.",
+            precedingContext: nil,
+            leadingSeam: nil,
+            trailingSeam: .hardSlice
+        )
+        let alignedHard = MagpieCleanupClient.alignChunkRTCandidates(
+            rtText: "First. Second.",
+            batchText: "First! Second.",
+            chunks: [hardChunk]
+        )
+        #expect(alignedHard == [nil])
+        let engSplit = MagpieCleanupClient.splitAlignmentSentences("Hello world. Next one! End?")
+        #expect(engSplit == ["Hello world.", "Next one!", "End?"])
+
+        let probeTransport = ScriptedRealtimeTransport()
+        probeTransport.connectError = TransportError.connectionClosed("rejected")
+        probeTransport.diagResponse = (403, Data(#"{"error":{"code":"bad code with spaces!"}}"#.utf8))
+        let creds = ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai", apiKey: "lky_1234", source: .envFile)
+        let report = await LarkyProbeService.probeRealtime(credentials: creds, transport: probeTransport)
+        #expect(report.maiRealtime.errorCode == "http_403")
+    }
 }

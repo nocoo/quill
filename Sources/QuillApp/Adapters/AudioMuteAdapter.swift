@@ -11,8 +11,10 @@ final class AudioMuteAdapter {
 
     private let isTestMode: Bool
     private var savedState: SavedMuteState?
+    private var muteGeneration: UInt64 = 0
     private var retryTask: Task<Void, Never>?
-    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
+    private var devicesListListener: AudioObjectPropertyListenerBlock?
     var onRestoreFailed: (@MainActor () -> Void)?
 
     init(isTestMode: Bool) {
@@ -24,7 +26,11 @@ final class AudioMuteAdapter {
     }
 
     func muteForRecordingIfNeeded(enabled: Bool) {
-        guard !isTestMode, enabled, savedState == nil else { return }
+        guard !isTestMode, enabled else { return }
+        retryTask?.cancel()
+        retryTask = nil
+        muteGeneration &+= 1
+        guard savedState == nil else { return }
         guard let deviceID = Self.defaultOutputDeviceID() else { return }
         let candidates = Self.mutableOutputElements(for: deviceID)
         guard !candidates.isEmpty else { return }
@@ -50,68 +56,92 @@ final class AudioMuteAdapter {
         retryTask = nil
         let ok = attemptRestoreOnce()
         if ok {
-            removeDeviceListener()
+            removeDeviceListeners()
             return true
         }
-        installDeviceListenerIfNeeded()
-        scheduleDelayedRetries()
+        installDeviceListenersIfNeeded()
+        scheduleDelayedRetries(for: muteGeneration)
         return false
     }
 
     private func attemptRestoreOnce() -> Bool {
         guard !isTestMode, let state = savedState else { return true }
-        let targetID = state.deviceUID.flatMap(Self.deviceID(forUID:)) ?? state.deviceID
+        let targetID: AudioDeviceID
+        if let uid = state.deviceUID {
+            guard let resolved = Self.deviceID(forUID: uid) else { return false }
+            targetID = resolved
+        } else {
+            targetID = state.deviceID
+        }
         var pending = state.mutedElements
         pending.removeAll { Self.setMute(false, deviceID: targetID, element: $0) }
         if pending.isEmpty {
             savedState = nil
-            removeDeviceListener()
+            removeDeviceListeners()
             return true
         }
         savedState = SavedMuteState(deviceID: targetID, deviceUID: state.deviceUID, mutedElements: pending)
         return false
     }
 
-    private func scheduleDelayedRetries() {
+    private func scheduleDelayedRetries(for gen: UInt64) {
         let delaysMs: [UInt64] = [250, 600, 1_200]
         retryTask = Task { @MainActor [weak self] in
             for delay in delaysMs {
                 try? await Task.sleep(nanoseconds: delay * 1_000_000)
-                guard !Task.isCancelled, let self, self.savedState != nil else { return }
+                guard !Task.isCancelled, let self,
+                      self.muteGeneration == gen, self.savedState != nil else { return }
                 if self.attemptRestoreOnce() { return }
             }
-            guard !Task.isCancelled, let self, self.savedState != nil else { return }
+            guard !Task.isCancelled, let self,
+                  self.muteGeneration == gen, self.savedState != nil else { return }
             self.onRestoreFailed?()
         }
     }
 
-    private func installDeviceListenerIfNeeded() {
-        guard listenerBlock == nil else { return }
+    private func installDeviceListenersIfNeeded() {
+        if defaultDeviceListener == nil {
+            defaultDeviceListener = addSystemListener(selector: kAudioHardwarePropertyDefaultOutputDevice)
+        }
+        if devicesListListener == nil {
+            devicesListListener = addSystemListener(selector: kAudioHardwarePropertyDevices)
+        }
+    }
+
+    private func addSystemListener(selector: AudioObjectPropertySelector) -> AudioObjectPropertyListenerBlock? {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            Task { @MainActor in
-                _ = self?.attemptRestoreOnce()
-            }
+            Task { @MainActor in _ = self?.attemptRestoreOnce() }
         }
-        if AudioObjectAddPropertyListenerBlock(
+        return AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject),
             &address,
             DispatchQueue.main,
             block
-        ) == noErr {
-            listenerBlock = block
+        ) == noErr ? block : nil
+    }
+
+    private func removeDeviceListeners() {
+        if let block = defaultDeviceListener {
+            defaultDeviceListener = nil
+            removeSystemListener(selector: kAudioHardwarePropertyDefaultOutputDevice, block: block)
+        }
+        if let block = devicesListListener {
+            devicesListListener = nil
+            removeSystemListener(selector: kAudioHardwarePropertyDevices, block: block)
         }
     }
 
-    private func removeDeviceListener() {
-        guard let block = listenerBlock else { return }
-        listenerBlock = nil
+    private func removeSystemListener(
+        selector: AudioObjectPropertySelector,
+        block: @escaping AudioObjectPropertyListenerBlock
+    ) {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )

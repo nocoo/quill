@@ -71,6 +71,7 @@ extension AppDelegate {
         let action = coordinator.handleShortcutEvent(event)
         switch action {
         case .startLocalBufferOnly(let graceWindowMs):
+            finishGeneration &+= 1
             pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(true)
             islandController.presentIfNeeded()

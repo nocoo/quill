@@ -1,7 +1,7 @@
 import Foundation
 
 public struct TextInsertionEngine: Sendable {
-    let pasteboardCoordinator: PasteboardTransactionCoordinator
+    public let pasteboardCoordinator: PasteboardTransactionCoordinator
     let makeUUID: @Sendable () -> String
 
     public init(
@@ -91,12 +91,13 @@ public struct TextInsertionEngine: Sendable {
         }
     }
 
+    @MainActor
     public func insertAsync(
         text: String,
         captured: TargetIdentitySnapshot,
         mode: InsertionMode,
         backend: any TextInsertionBackend,
-        settleDelay: () async -> Void = {},
+        settleDelay: @MainActor () async -> Void = {},
         scheduleRestore: (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) async -> InsertionOutcome {
         let auth = authorizeWrite(
@@ -182,14 +183,15 @@ private extension TextInsertionEngine {
         }
     }
 
+    @MainActor
     func executeChannelBAsync(
         text: String,
         context: ChannelBContext,
-        settleDelay: () async -> Void,
+        settleDelay: @MainActor () async -> Void,
         scheduleRestore: (@escaping @Sendable () -> Void) -> Void
     ) async -> InsertionOutcome {
         let backend = context.backend
-        guard backend.liveSnapshot().postEventAccess else {
+        guard backend.hasPostEventAccess() else {
             backend.holdFallbackText(text, reason: "permissionMissing")
             return .deniedNoWrite(.permissionMissing)
         }
@@ -209,8 +211,10 @@ private extension TextInsertionEngine {
             return aborted
         }
         let posted = await performGuardedCommandVAsync(
-            backend: backend,
-            capturedGeneration: context.captured.capturedGeneration
+            text: text,
+            context: context,
+            tx: tx,
+            sessionUUID: sessionUUID
         )
         let coordinator = pasteboardCoordinator
         scheduleRestore {
@@ -223,13 +227,20 @@ private extension TextInsertionEngine {
         return posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
 
+    @MainActor
     func performGuardedCommandVAsync(
-        backend: any TextInsertionBackend,
-        capturedGeneration: UInt64
+        text: String,
+        context: ChannelBContext,
+        tx: (changeCount: Int, accepted: Bool),
+        sessionUUID: String
     ) async -> Bool {
+        let backend = context.backend
         guard await backend.postCommandDownAsync() else { return false }
         defer { backend.postCommandUp() }
-        guard backend.currentGeneration() == capturedGeneration else { return false }
+        guard !Task.isCancelled,
+              verifyBeforePaste(text: text, context: context, tx: tx, sessionUUID: sessionUUID) == nil else {
+            return false
+        }
         return await backend.postVKeyPressAsync()
     }
 
@@ -240,7 +251,7 @@ private extension TextInsertionEngine {
         scheduleRestore: (@escaping @Sendable () -> Void) -> Void
     ) -> InsertionOutcome {
         let backend = context.backend
-        guard backend.liveSnapshot().postEventAccess else {
+        guard backend.hasPostEventAccess() else {
             backend.holdFallbackText(text, reason: "permissionMissing")
             return .deniedNoWrite(.permissionMissing)
         }

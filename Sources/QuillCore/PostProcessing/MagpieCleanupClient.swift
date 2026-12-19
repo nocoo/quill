@@ -128,8 +128,7 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
             return CleanupResult(text: fallback, outcome: .rawFallback)
         }
         var effectiveConfig = config
-        if effectiveConfig.outputLanguage == .auto,
-           let directive = Self.detectExplicitLanguageDirective(fallback)
+        if let directive = Self.detectExplicitLanguageDirective(fallback)
             ?? rtText.flatMap(Self.detectExplicitLanguageDirective) {
             effectiveConfig.outputLanguage = directive
         }

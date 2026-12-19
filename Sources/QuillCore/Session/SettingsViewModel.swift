@@ -25,6 +25,8 @@ public final class SettingsViewModel {
     private let store: any QuillConfigStoreProviding
     private let hotwordStore: (any HotwordStoreProviding)?
     private let onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)?
+    private let onConfigUpdated: ((QuillConfig) -> Void)?
+    private let onVocabularyUpdated: ((HotwordVocabulary) -> Void)?
     private let permissionsReader: @Sendable () -> PermissionsSnapshot
     private let micRequester: @Sendable () -> Void
     private let axPrompter: @Sendable () -> Void
@@ -44,11 +46,15 @@ public final class SettingsViewModel {
         diagnosticProvider: (@Sendable () -> String)? = nil,
         credentialProvider: (any LarkyCredentialProviding)? = nil,
         onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)? = nil,
-        hotwordStore: (any HotwordStoreProviding)? = nil
+        hotwordStore: (any HotwordStoreProviding)? = nil,
+        onConfigUpdated: ((QuillConfig) -> Void)? = nil,
+        onVocabularyUpdated: ((HotwordVocabulary) -> Void)? = nil
     ) {
         self.store = store
         self.hotwordStore = hotwordStore
         self.onShortcutChanged = onShortcutChanged
+        self.onConfigUpdated = onConfigUpdated
+        self.onVocabularyUpdated = onVocabularyUpdated
         self.permissionsReader = permissionsReader
         self.micRequester = micRequester
         self.axPrompter = axPrompter
@@ -113,6 +119,7 @@ public final class SettingsViewModel {
             let updated = try hotwordStore.updateVocabulary(transform)
             hotwords = updated.terms
             vocabularyMappings = updated.mappings
+            onVocabularyUpdated?(updated)
             statusMessage = nil
         } catch {
             statusMessage = "保存热词失败 · \(error)"
@@ -188,6 +195,7 @@ public final class SettingsViewModel {
     private func applyStoredConfig(_ updated: QuillConfig, reloading: Bool = false) {
         let previous = config
         config = updated
+        onConfigUpdated?(updated)
         let gatewayChanged = previous.larkyBaseURL != updated.larkyBaseURL
         if gatewayChanged || previous.engineMode != updated.engineMode { invalidateProbe() }
         if gatewayChanged { keyFeedbackMessage = nil }

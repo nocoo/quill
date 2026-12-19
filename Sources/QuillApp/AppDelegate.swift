@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
+    private var configDirWatcher: DispatchSourceFileSystemObject?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -74,7 +75,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusBarItem()
         startHotkeyMonitor()
         syncPermissionPollTimer()
+        startConfigDirectoryWatcher()
         prewarmRealtimeIfNeeded()
+    }
+
+    private func startConfigDirectoryWatcher() {
+        stopConfigDirectoryWatcher()
+        try? paths.ensureDirectoryExists()
+        let fd = open(paths.configDirectory.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .attrib],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.refreshSnapshotCache() }
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        configDirWatcher = source
+        source.resume()
+    }
+
+    private func stopConfigDirectoryWatcher() {
+        configDirWatcher?.cancel()
+        configDirWatcher = nil
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -85,13 +112,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isAudioRunning || coordinator.currentShortcutState != .idle {
-            _ = coordinator.islandVM.showFeedback(
-                message: "正在听写，请先结束后再退出",
-                tone: .warning,
-                geometry: NSScreenGeometryAdapter.resolveCurrentGeometry(mode: snapshotCache.config().islandDisplayMode)
-            )
+            let noticeGen = coordinator.islandVM.showTransientNotice("正在听写，请先结束后再退出")
             islandController.presentIfNeeded()
-            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+                self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
+            }
             return .terminateCancel
         }
         return .terminateNow
@@ -100,8 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopTimers()
         stopPermissionPollTimer()
+        stopConfigDirectoryWatcher()
         menuBarController?.dismiss()
         audioAdapter.abort()
+        coordinator.restoreOwnedPasteboardOnTerminate()
         audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
         hotkeyAdapter.stop()

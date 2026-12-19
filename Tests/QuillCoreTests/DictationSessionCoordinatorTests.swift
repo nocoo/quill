@@ -131,6 +131,13 @@ struct DictationSessionCoordinatorTests {
         #expect(!vm.finalizeToastIfCurrent(toastGeneration: toast1))
         #expect(vm.finalizeToastIfCurrent(toastGeneration: toast2))
         #expect(vm.phase == .hidden)
+
+        let n1 = vm.showTransientNotice("正在听写")
+        let n2 = vm.showTransientNotice("请先结束")
+        vm.clearTransientNoticeIfCurrent(n1)
+        #expect(vm.transientNotice == "请先结束")
+        vm.clearTransientNoticeIfCurrent(n2)
+        #expect(vm.transientNotice == nil)
     }
 
     @Test("handles command rejection, ui start/stop, and cancel")
@@ -176,6 +183,7 @@ struct DictationSessionCoordinatorTests {
         coordinator.handleShortcutEvent(.uiStartTap)
         #expect(coordinator.currentShortcutState == .latchedListening)
         coordinator.cancelActiveSession()
+        coordinator.restoreOwnedPasteboardOnTerminate()
         #expect(coordinator.islandVM.phase == .committed)
         #expect(await coordinator.finishActiveSession(wavData: Data([1]), pcmByteCount: 8_000)
             == .deniedNoWrite(.cancelled))

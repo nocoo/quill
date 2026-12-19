@@ -112,6 +112,7 @@ public actor MaiRealtimeStreamClient {
     var connectMs = 0
     var firstTextMs: Int?
     var lastError: String?
+    var handshakeFailedError: Error?
 
     public init(
         config: MaiRealtimeConfig,
@@ -193,7 +194,9 @@ public actor MaiRealtimeStreamClient {
     public func abort() async {
         phase = .closed
         outboundQueue.removeAll()
-        resumeReadyWaiters(error: TransportError.connectionClosed("cancelled"))
+        let err = TransportError.connectionClosed("cancelled")
+        handshakeFailedError = handshakeFailedError ?? err
+        resumeReadyWaiters(error: err)
         resumeDrainWaiters()
         resumeOutboundIdleWaiters()
         await cleanup(normal: false, reusable: false)

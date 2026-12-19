@@ -45,9 +45,11 @@ final class FakeInsertionBackend: TextInsertionBackend, @unchecked Sendable {
         return nextChangeCount
     }
 
-    func restorePasteboard(_ snapshot: PasteboardSnapshot) {
+    @discardableResult
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool {
         pasteboard = snapshot
         events.append("pbRestore:\(snapshot.text ?? "")")
+        return true
     }
 
     func beforePasteKeyDown() {
@@ -332,7 +334,28 @@ struct TextInsertionEngineTests {
         #expect(richPB.pasteboard.items == multiItem)
     }
 
+    private final class NegWriteBackend: TextInsertionBackend, @unchecked Sendable {
+        let base: FakeInsertionBackend
+        init(_ base: FakeInsertionBackend) { self.base = base }
+        func currentGeneration() -> UInt64 { base.currentGeneration() }
+        func liveSnapshot() -> TargetIdentitySnapshot { base.liveSnapshot() }
+        func performAXReplace(text: String, originalUnits: [UInt16], range: CheckedRange) -> AXWriteOutcome {
+            .notInserted
+        }
+        func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
+        func readPasteboard() -> PasteboardSnapshot { base.readPasteboard() }
+        func writeTransientPasteboard(text: String, sessionUUID: String) -> Int { -1 }
+        @discardableResult
+        func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool { base.restorePasteboard(snapshot) }
+        func beforePasteKeyDown() {}
+        func postCommandDown() -> Bool { true }
+        func postVKeyPress() -> Bool { true }
+        func postCommandUp() {}
+        func holdFallbackText(_ text: String, reason: String) { base.holdFallbackText(text, reason: reason) }
+    }
+
     @Test("async insertion exercises async defaults, write failure, and selection drift after settle")
+    @MainActor
     func asyncInsertionAndWriteFailure() async {
         let opaque = Self.makeSnapshot()
         let engine = TextInsertionEngine()
@@ -343,24 +366,6 @@ struct TextInsertionEngineTests {
 
         let failingWrite = FakeInsertionBackend(snapshot: opaque)
         failingWrite.nextChangeCount = -2
-        final class NegWriteBackend: TextInsertionBackend, @unchecked Sendable {
-            let base: FakeInsertionBackend
-            init(_ base: FakeInsertionBackend) { self.base = base }
-            func currentGeneration() -> UInt64 { base.currentGeneration() }
-            func liveSnapshot() -> TargetIdentitySnapshot { base.liveSnapshot() }
-            func performAXReplace(text: String, originalUnits: [UInt16], range: CheckedRange) -> AXWriteOutcome {
-                .notInserted
-            }
-            func waitForModifiersClear(timeoutMs: Int) -> Bool { true }
-            func readPasteboard() -> PasteboardSnapshot { base.readPasteboard() }
-            func writeTransientPasteboard(text: String, sessionUUID: String) -> Int { -1 }
-            func restorePasteboard(_ snapshot: PasteboardSnapshot) {}
-            func beforePasteKeyDown() {}
-            func postCommandDown() -> Bool { true }
-            func postVKeyPress() -> Bool { true }
-            func postCommandUp() {}
-            func holdFallbackText(_ text: String, reason: String) { base.holdFallbackText(text, reason: reason) }
-        }
         let neg = NegWriteBackend(failingWrite)
         let failed = await engine.insertAsync(text: "NoPB", captured: opaque, mode: .dictation, backend: neg)
         #expect(failed == .heldHistoryOversizedClipboard)
@@ -386,5 +391,6 @@ struct TextInsertionEngineTests {
         }
         let held = await engine.insertAsync(text: "Keep", captured: cap, mode: .dictation, backend: driftBackend)
         #expect(held == .heldOnClipboardUnverified)
+        engine.pasteboardCoordinator.restoreAllOwned(backend: driftBackend)
     }
 }

@@ -31,10 +31,24 @@ public final class IslandViewModel {
     public var spectrum: AudioSpectrumFrame = .silence
     public var preview = RealtimeTranscriptPreview()
     public var geometry: IslandVisualGeometry?
+    public var transientNotice: String?
     public private(set) var mountGeneration: UInt64 = 0
     public private(set) var toastGeneration: UInt64 = 0
+    private var noticeGeneration: UInt64 = 0
 
     public init() {}
+
+    @discardableResult
+    public func showTransientNotice(_ message: String) -> UInt64 {
+        noticeGeneration &+= 1
+        transientNotice = message
+        return noticeGeneration
+    }
+
+    public func clearTransientNoticeIfCurrent(_ generation: UInt64) {
+        guard generation == noticeGeneration else { return }
+        transientNotice = nil
+    }
 
     @discardableResult
     public func beginPresentation(phase: IslandPhase, geometry: IslandVisualGeometry?) -> UInt64 {

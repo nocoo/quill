@@ -47,6 +47,19 @@ public struct PCMBufferAccumulator: Sendable {
         }
     }
 
+    public mutating func appendEncoded(bytes: [UInt8], rms: Float, sampleCount: Int) {
+        guard sampleCount > 0, !bytes.isEmpty else { return }
+        let remainingBytes = max(0, Self.maxPCMByteCount - pcmByteCount)
+        let allowedBytes = min(bytes.count, remainingBytes)
+        guard allowedBytes > 0 else { return }
+        buffer.append(contentsOf: bytes[0..<allowedBytes])
+        pcmByteCount += allowedBytes
+        if rms > peakRMS { peakRMS = rms }
+        if rms >= speechRMSFloor {
+            usableSpeechSamples += min(sampleCount, allowedBytes / MemoryLayout<Int16>.size)
+        }
+    }
+
     public var usableSpeechDurationMs: Double {
         Double(usableSpeechSamples) / Double(Self.sampleRate) * 1_000.0
     }
@@ -63,6 +76,17 @@ public struct PCMBufferAccumulator: Sendable {
     public mutating func finalizedWAVData() -> Data {
         Self.writeHeader(into: &buffer, pcmByteCount: UInt32(pcmByteCount))
         return Data(buffer)
+    }
+
+    public mutating func consumeFinalizedWAVData() -> Data {
+        Self.writeHeader(into: &buffer, pcmByteCount: UInt32(pcmByteCount))
+        var bytes: [UInt8] = []
+        swap(&buffer, &bytes)
+        pcmByteCount = 0
+        usableSpeechSamples = 0
+        peakRMS = 0
+        buffer = Array(repeating: 0, count: Self.wavHeaderSize)
+        return Data(bytes)
     }
 
     private static func writeHeader(into bytes: inout [UInt8], pcmByteCount: UInt32) {

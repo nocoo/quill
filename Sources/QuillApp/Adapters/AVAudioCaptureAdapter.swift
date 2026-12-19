@@ -68,6 +68,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var engineEpoch: UInt64 = 1
     private var captureGeneration: UInt64 = 0
     private var activeGeneration: UInt64 = 0
+    private let pcmOutboxLock = NSLock()
+    private var pcmOutbox: [(gen: UInt64, data: Data)] = []
     private var engine: AVAudioEngine?
     private var consumeTimer: DispatchSourceTimer?
     private var callbacks: AudioCaptureCallbacks?
@@ -92,6 +94,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.recordWAV = recordWAV
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.callbacks = callbacks
+            self.pcmOutboxLock.withLock { self.pcmOutbox.removeAll(keepingCapacity: true) }
             return nextGen
         }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
@@ -136,12 +139,20 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
                 ? self.accumulator.passesSpeechGate
                 : self.lightweightSpeechMs >= 180.0
             let wav = includeWAV && self.recordWAV && self.accumulator.pcmByteCount > 0
-                ? self.accumulator.finalizedWAVData()
+                ? self.accumulator.consumeFinalizedWAVData()
                 : nil
+            let queued = self.pcmOutboxLock.withLock { () -> [Data] in
+                let items = self.pcmOutbox.filter { $0.gen == self.activeGeneration }.map(\.data)
+                self.pcmOutbox.removeAll(keepingCapacity: true)
+                return items
+            }
+            var combinedTail = Data()
+            for chunk in queued { combinedTail.append(chunk) }
+            if let remainingTail { combinedTail.append(remainingTail) }
             summary = AudioCaptureFinishSummary(
                 passesSpeechGate: speechGate,
                 pcmByteCount: byteCount,
-                tailChunk: remainingTail,
+                tailChunk: combinedTail.isEmpty ? nil : combinedTail,
                 wavData: wav
             )
             self.captureGeneration &+= 1
@@ -152,9 +163,18 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         return summary
     }
 
+    func takeQueuedChunks(for generation: UInt64) -> [Data] {
+        pcmOutboxLock.withLock {
+            let matching = pcmOutbox.filter { $0.gen == generation }.map(\.data)
+            pcmOutbox.removeAll { $0.gen == generation }
+            return matching
+        }
+    }
+
     func abort() {
         _ = ring.advanceSessionEpoch()
         stopConsumerTimer()
+        pcmOutboxLock.withLock { pcmOutbox.removeAll(keepingCapacity: true) }
         consumerQueue.sync {
             self.captureGeneration &+= 1
             self.activeGeneration = 0
@@ -311,35 +331,41 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             return
         }
         let slice = allowedCount == samples.count ? samples : Array(samples.prefix(allowedCount))
-        if recordWAV {
-            accumulator.append(samples: slice)
-        }
+        var encoded: [UInt8] = []
+        encoded.reserveCapacity(slice.count * 2)
         var sumSquares: Double = 0
         for sample in slice {
-            pendingPCMBytes.append(UInt8(truncatingIfNeeded: sample))
-            pendingPCMBytes.append(UInt8(truncatingIfNeeded: sample >> 8))
+            encoded.append(UInt8(truncatingIfNeeded: sample))
+            encoded.append(UInt8(truncatingIfNeeded: sample >> 8))
             let normalized = Double(sample) / 32_768.0
             sumSquares += normalized * normalized
         }
+        let rms = Float(sqrt(sumSquares / Double(slice.count)))
+        if recordWAV {
+            accumulator.appendEncoded(bytes: encoded, rms: rms, sampleCount: slice.count)
+        }
+        pendingPCMBytes.append(contentsOf: encoded)
         totalPCMBytes += slice.count * MemoryLayout<Int16>.size
         if emitLiveChunks {
             emitAvailableChunksLocked()
         }
         if allowSegmentCommit {
-            let rms = Float(sqrt(sumSquares / Double(slice.count)))
             updateSegmentTrackerLocked(sampleCount: slice.count, rms: rms)
         }
         if totalPCMBytes >= PCMBufferAccumulator.maxPCMByteCount {
             notifyMaxDurationIfNeeded()
         }
     }
+}
 
-    private func emitAvailableChunksLocked() {
+private extension AVAudioCaptureAdapter {
+    func emitAvailableChunksLocked() {
         guard let cb = callbacks else { return }
         while pendingPCMBytes.count - pendingPCMReadOffset >= Self.chunkByteCount {
             let end = pendingPCMReadOffset + Self.chunkByteCount
             let chunk = Data(pendingPCMBytes[pendingPCMReadOffset..<end])
             pendingPCMReadOffset = end
+            pcmOutboxLock.withLock { pcmOutbox.append((activeGeneration, chunk)) }
             cb.onPCMChunk(activeGeneration, chunk)
         }
         if pendingPCMReadOffset == pendingPCMBytes.count {
@@ -351,14 +377,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         }
     }
 
-    private func notifyMaxDurationIfNeeded() {
+    func notifyMaxDurationIfNeeded() {
         guard !didHitMaxDuration, let cb = callbacks else { return }
         didHitMaxDuration = true
         cb.onMaxDurationReached(activeGeneration)
     }
-}
 
-private extension AVAudioCaptureAdapter {
     func updateSegmentTrackerLocked(sampleCount: Int, rms: Float) {
         let durationMs = Double(sampleCount) / 16.0
         let elapsedSeconds = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)

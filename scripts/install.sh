@@ -152,13 +152,17 @@ guard exists ? ((info.st_mode & S_IFMT) == S_IFDIR && lstat(executable, &info) =
     fputs("安装已中止：目标路径已变更或不是 Quill 应用。\n", stderr)
     exit(1)
 }
+if exists {
+    guard FileManager.default.createFile(atPath: swappedMarker, contents: Data()) else {
+        fputs("安装已中止：无法创建回滚保护标记。\n", stderr)
+        exit(1)
+    }
+}
 let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
 guard renamex_np(staged, target, flags) == 0 else {
+    try? FileManager.default.removeItem(atPath: swappedMarker)
     perror("安装失败，未替换原应用")
     exit(1)
-}
-if exists {
-    FileManager.default.createFile(atPath: swappedMarker, contents: Data())
 }
 if shouldLaunch {
     print("==> Launching \(target)...")
@@ -174,11 +178,15 @@ if shouldLaunch {
         launchOK = false
     }
     if !launchOK {
-        if exists && renamex_np(staged, target, UInt32(RENAME_SWAP)) == 0 {
-            try? FileManager.default.removeItem(atPath: swappedMarker)
-            fputs("启动新版本失败，已回滚原应用。\n", stderr)
+        if exists {
+            if renamex_np(staged, target, UInt32(RENAME_SWAP)) == 0 {
+                try? FileManager.default.removeItem(atPath: swappedMarker)
+                fputs("启动新版本失败，已回滚原应用。\n", stderr)
+            } else {
+                fputs("启动新版本失败，原应用已保留于：\(staged)\n", stderr)
+            }
         } else {
-            fputs("启动新版本失败，原应用已保留于：\(staged)\n", stderr)
+            fputs("首次安装已写入 \(target)，但启动失败。\n", stderr)
         }
         exit(1)
     }

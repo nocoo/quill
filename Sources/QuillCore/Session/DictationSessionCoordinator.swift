@@ -54,12 +54,22 @@ public final class DictationSessionCoordinator {
 
     var capturedSnapshot: TargetIdentitySnapshot?
     var activeRealtimeClient: (any RealtimeDictationClient)?
+    var rtOutboundContinuation: AsyncStream<RTOutboundEvent>.Continuation?
+    var rtOutboundTask: Task<Void, Never>?
     var realtimeStartError: String?
     var realtimeSessionToken: UInt64 = 0
     var activeSessionAPIKey: String = ""
     var endedReasons: [UInt64: SessionEndReason] = [:]
     var fastStartedTokens: Set<UInt64> = []
+    var hybridProcessingTokens: Set<UInt64> = []
     var shadowOwnerTokens: Set<UInt64> = []
+    var claimedInsertTokens: Set<UInt64> = []
+    var activeInsertID: UInt64 = 0
+
+    enum RTOutboundEvent: Sendable {
+        case append(Data)
+        case commitSegment
+    }
 
     public init(
         islandVM: IslandViewModel = IslandViewModel(),
@@ -113,15 +123,49 @@ public final class DictationSessionCoordinator {
         }
     }
 
+    public func restoreOwnedPasteboardOnTerminate() {
+        insertionEngine.pasteboardCoordinator.restoreAllOwned(backend: insertionBackend)
+    }
+
     public func appendRealtimePCM(_ data: Data) {
-        guard let client = activeRealtimeClient else { return }
-        Task { await client.appendPCM(data) }
+        guard let continuation = rtOutboundContinuation, !data.isEmpty else { return }
+        continuation.yield(.append(data))
     }
 
     public func commitRealtimeSegment() {
-        guard let client = activeRealtimeClient else { return }
-        Task { await client.commitSegment() }
+        guard let continuation = rtOutboundContinuation else { return }
+        continuation.yield(.commitSegment)
     }
+}
+
+extension DictationSessionCoordinator {
+    func flushOutboundQueueAndStop() async {
+        let cont = rtOutboundContinuation
+        let task = rtOutboundTask
+        rtOutboundContinuation = nil
+        rtOutboundTask = nil
+        cont?.finish()
+        await task?.value
+    }
+
+    func startOutboundQueue(for client: any RealtimeDictationClient) {
+        rtOutboundContinuation?.finish()
+        rtOutboundTask?.cancel()
+        let (stream, continuation) = AsyncStream<RTOutboundEvent>.makeStream()
+        rtOutboundContinuation = continuation
+        rtOutboundTask = Task {
+            for await event in stream {
+                if Task.isCancelled { break }
+                switch event {
+                case .append(let data): await client.appendPCM(data)
+                case .commitSegment: await client.commitSegment()
+                }
+            }
+        }
+    }
+}
+
+extension DictationSessionCoordinator {
 
     public func finishActiveSession(
         tailPCM: Data? = nil,
@@ -176,6 +220,7 @@ public final class DictationSessionCoordinator {
         )
         switch action {
         case .startLocalBufferOnly:
+            activeInsertID &+= 1
             capturedSnapshot = snapshotProvider()
             let mode = cfg.engineMode
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
@@ -252,6 +297,7 @@ public final class DictationSessionCoordinator {
             }
         }
         activeRealtimeClient = client
+        startOutboundQueue(for: client)
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
         islandVM.outputLanguageBadge = config.outputLanguage.badge
@@ -303,8 +349,17 @@ public final class DictationSessionCoordinator {
             capturedSnapshot = nil
             activeSessionAPIKey = ""
         }
-        if let client, reason != .completed {
-            Task { await client.abort() }
+        let outboundCont = rtOutboundContinuation
+        let outboundTask = rtOutboundTask
+        rtOutboundContinuation = nil
+        rtOutboundTask = nil
+        outboundCont?.finish()
+        if reason != .completed {
+            activeInsertID &+= 1
+            outboundTask?.cancel()
+            if let client {
+                Task { await client.abort() }
+            }
         }
         switch shortcutDisposition {
         case .none: break

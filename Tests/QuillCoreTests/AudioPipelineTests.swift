@@ -143,6 +143,11 @@ struct AudioPipelineTests {
         #expect(String(bytes: wav[0..<4], encoding: .utf8) == "RIFF")
         #expect(String(bytes: wav[8..<12], encoding: .utf8) == "WAVE")
         #expect(String(bytes: wav[36..<40], encoding: .utf8) == "data")
+
+        var enc = PCMBufferAccumulator(speechRMSFloor: 0.01, reservedBytes: 128)
+        enc.appendEncoded(bytes: [0x00, 0x20, 0x00, 0x20], rms: 0.25, sampleCount: 2)
+        let owned = enc.consumeFinalizedWAVData()
+        #expect(owned.count == 48 && enc.pcmByteCount == 0)
     }
 
     @Test("spectrum analyzer tracks active sine wave and triggers 400ms dead-mic alert")

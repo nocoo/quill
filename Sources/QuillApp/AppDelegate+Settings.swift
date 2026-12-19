@@ -107,10 +107,12 @@ extension AppDelegate {
                     self.coordinator.updateSpectrum(frame)
                 }
             },
-            onPCMChunk: { [weak self] gen, chunk in
+            onPCMChunk: { [weak self] gen, _ in
                 Task { @MainActor in
                     guard let self, gen == self.activeCaptureGeneration else { return }
-                    self.forwardPCMChunk(chunk)
+                    for chunk in self.audioAdapter.takeQueuedChunks(for: gen) {
+                        self.forwardPCMChunk(chunk)
+                    }
                 }
             },
             onCommitSegment: { [weak self] gen in
@@ -350,7 +352,13 @@ extension AppDelegate {
             onShortcutChanged: { [weak self] primary, command in
                 self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
             },
-            hotwordStore: store
+            hotwordStore: store,
+            onConfigUpdated: { [weak self] cfg in
+                self?.snapshotCache.setConfig(cfg)
+            },
+            onVocabularyUpdated: { [weak self] vocab in
+                self?.snapshotCache.setVocabulary(vocab)
+            }
         )
     }
 }

@@ -68,9 +68,10 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         if let tailPCM, !tailPCM.isEmpty {
-            await client.appendPCM(tailPCM)
-            guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
+            appendRealtimePCM(tailPCM)
         }
+        await flushOutboundQueueAndStop()
+        guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
         let result = await client.finish()
         guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
@@ -171,9 +172,10 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         if let tailPCM, !tailPCM.isEmpty {
-            await client.appendPCM(tailPCM)
-            guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
+            appendRealtimePCM(tailPCM)
         }
+        await flushOutboundQueueAndStop()
+        guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
         let config = configProvider()
         let batchClient = makeBatchClient(config: config)
@@ -186,6 +188,7 @@ extension DictationSessionCoordinator {
         guard token == realtimeSessionToken || endedReasons[token] == .committedPreview, !Task.isCancelled else {
             return .deniedNoWrite(.cancelled)
         }
+        hybridProcessingTokens.insert(token)
         let outcome = await DualEnginePostProcessor.runHybrid(
             rtResult: rtResult,
             batchResult: batchResult,
@@ -205,28 +208,32 @@ extension DictationSessionCoordinator {
     ) async -> (RealtimeTranscriptResult, (RealtimeTranscriptResult, Int?)) {
         let rtTask = Task { await client.finish() }
         let batchTask = Task { await self.runOptionalBatch(wavData: wavData, client: batchClient) }
-        let rtResult = await withTaskCancellationHandler {
-            await rtTask.value
+        return await withTaskCancellationHandler {
+            let rtResult = await rtTask.value
+            if Task.isCancelled {
+                batchTask.cancel()
+                return (rtResult, (.empty, nil))
+            }
+            guard case .usable(_, .complete) = rtResult else {
+                return (rtResult, await batchTask.value)
+            }
+            let boundedBatch = await withTaskGroup(of: (RealtimeTranscriptResult, Int?)?.self) { group in
+                group.addTask { await batchTask.value }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    return nil
+                }
+                let first = (await group.next()).flatMap { $0 }
+                group.cancelAll()
+                if let first { return first }
+                batchTask.cancel()
+                return (.empty, nil)
+            }
+            return (rtResult, boundedBatch)
         } onCancel: {
             rtTask.cancel()
             batchTask.cancel()
         }
-        guard case .usable(_, .complete) = rtResult else {
-            return (rtResult, await batchTask.value)
-        }
-        let boundedBatch = await withTaskGroup(of: (RealtimeTranscriptResult, Int?)?.self) { group in
-            group.addTask { await batchTask.value }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                return nil
-            }
-            let first = (await group.next()).flatMap { $0 }
-            group.cancelAll()
-            if let first { return first }
-            batchTask.cancel()
-            return (.empty, nil)
-        }
-        return (rtResult, boundedBatch)
     }
 
     private func finalizeDualOutcome(
@@ -280,11 +287,18 @@ extension DictationSessionCoordinator {
             _ = islandVM.showFeedback(message: "已跳过等待 · 暂无实时文本", tone: .info, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         }
+        guard claimedInsertTokens.insert(token).inserted else {
+            return .deniedNoWrite(.cancelled)
+        }
+        if claimedInsertTokens.count > 32, let oldest = claimedInsertTokens.min() {
+            claimedInsertTokens.remove(oldest)
+        }
         let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
         let rtMetrics = pendingRealtimeMetrics
-        let fastAlreadyStarted = fastStartedTokens.contains(token)
-        let hadHybridShadow = mode == .hybrid
+        let shadowActive = fastStartedTokens.contains(token)
+            || (mode == .hybrid && hybridProcessingTokens.contains(token))
         teardownSession(reason: .committedPreview, clearSnapshot: true, shortcutDisposition: .finish)
+        let myInsertID = activeInsertID
         let outcome = await performInsertion(text: text, capturedOverride: captured)
         recordLatencyMetrics(RealtimeLatencyMetrics(
             connectMs: rtMetrics?.connectMs ?? 0,
@@ -293,8 +307,10 @@ extension DictationSessionCoordinator {
             reusedConnection: rtMetrics?.reusedConnection ?? false,
             strategyLabel: "RT即刻上屏"
         ))
-        presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
-        if !hadHybridShadow && !fastAlreadyStarted && configProvider().llmEnabled {
+        if myInsertID == activeInsertID {
+            presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
+        }
+        if !shadowActive && configProvider().llmEnabled {
             scheduleHotwordExtraction(from: text, proposedTerms: [], needsFastPass: true, token: token)
         }
         return outcome
@@ -347,9 +363,16 @@ extension DictationSessionCoordinator {
                 _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
                 return .deniedNoWrite(.cancelled)
             }
+            guard claimedInsertTokens.insert(resolvedToken).inserted else {
+                return .deniedNoWrite(.cancelled)
+            }
+            if claimedInsertTokens.count > 32, let oldest = claimedInsertTokens.min() {
+                claimedInsertTokens.remove(oldest)
+            }
+            let myInsertID = activeInsertID
             let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
             let outcome = await performInsertion(text: text, capturedOverride: captured)
-            guard resolvedToken == realtimeSessionToken, !Task.isCancelled else {
+            guard resolvedToken == realtimeSessionToken, myInsertID == activeInsertID, !Task.isCancelled else {
                 return .deniedNoWrite(.cancelled)
             }
             resetActiveSessionState()

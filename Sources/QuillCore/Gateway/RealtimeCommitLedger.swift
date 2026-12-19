@@ -58,6 +58,8 @@ public struct RealtimeCommitLedger: Sendable {
     private var settledClientEventIDs: Set<String> = []
     private var itemOrder: [String] = []
     private var items: [String: RealtimeItemState] = [:]
+    private var completedPrefix = ""
+    private var completedPrefixCount = 0
 
     public init() {}
 
@@ -164,6 +166,18 @@ public struct RealtimeCommitLedger: Sendable {
         state.confirmedText = ""
         state.intermediate = ""
         items[itemID] = state
+        advanceCompletedPrefixIfPossible()
+    }
+
+    private mutating func advanceCompletedPrefixIfPossible() {
+        while completedPrefixCount < itemOrder.count {
+            let id = itemOrder[completedPrefixCount]
+            guard let state = items[id], state.phase.isTerminal else { break }
+            if case .completedText(let text) = state.phase {
+                completedPrefix.append(text)
+            }
+            completedPrefixCount += 1
+        }
     }
 
     public mutating func recordItemFailed(itemID: String, code: String) {
@@ -189,9 +203,10 @@ public struct RealtimeCommitLedger: Sendable {
     }
 
     public func livePreview() -> RealtimeTranscriptPreview {
-        var confirmed = ""
+        var confirmed = completedPrefix
         var activeHypothesis = ""
-        for id in itemOrder {
+        for idx in completedPrefixCount..<itemOrder.count {
+            let id = itemOrder[idx]
             guard let state = items[id] else { continue }
             switch state.phase {
             case .completedText(let text):

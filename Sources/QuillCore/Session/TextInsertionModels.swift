@@ -146,10 +146,12 @@ public protocol TextInsertionBackend: Sendable {
     ) -> AXWriteOutcome
     func waitForModifiersClear(timeoutMs: Int) -> Bool
     func waitForModifiersClearAsync(timeoutMs: Int) async -> Bool
+    func hasPostEventAccess() -> Bool
     func readPasteboardOwnership() -> PasteboardOwnership
     func readPasteboard() -> PasteboardSnapshot
     func writeTransientPasteboard(text: String, sessionUUID: String) -> Int
-    func restorePasteboard(_ snapshot: PasteboardSnapshot)
+    @discardableResult
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) -> Bool
     func beforePasteKeyDown()
     func postCommandDown() -> Bool
     func postCommandDownAsync() async -> Bool
@@ -160,6 +162,10 @@ public protocol TextInsertionBackend: Sendable {
 }
 
 public extension TextInsertionBackend {
+    func hasPostEventAccess() -> Bool {
+        liveSnapshot().postEventAccess
+    }
+
     func readPasteboardOwnership() -> PasteboardOwnership {
         let snap = readPasteboard()
         return PasteboardOwnership(changeCount: snap.changeCount, sessionUUID: snap.sessionUUID)
@@ -187,6 +193,7 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         let originalSnapshot: PasteboardSnapshot
     }
 
+    private let lock = NSLock()
     private var active: ActiveTransaction?
 
     public init() {}
@@ -197,13 +204,14 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         backend: any TextInsertionBackend
     ) -> (changeCount: Int, accepted: Bool) {
         let ownership = backend.readPasteboardOwnership()
+        let prev = lock.withLock { active }
         let original: PasteboardSnapshot
-        if let prev = active,
+        if let prev,
            ownership.changeCount == prev.expectedChangeCount,
            ownership.sessionUUID == prev.sessionUUID {
             original = prev.originalSnapshot
         } else {
-            active = nil
+            lock.withLock { active = nil }
             let current = backend.readPasteboard()
             guard current.isComplete, current.byteCount <= Self.maxBackupBytes else {
                 return (current.changeCount, false)
@@ -212,13 +220,27 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         }
         let nextChangeCount = backend.writeTransientPasteboard(text: text, sessionUUID: sessionUUID)
         guard nextChangeCount >= 0 else {
+            let afterFail = backend.readPasteboardOwnership()
+            if afterFail.sessionUUID == nil || afterFail.sessionUUID == sessionUUID {
+                if !backend.restorePasteboard(original) {
+                    lock.withLock {
+                        active = ActiveTransaction(
+                            sessionUUID: sessionUUID,
+                            expectedChangeCount: afterFail.changeCount,
+                            originalSnapshot: original
+                        )
+                    }
+                }
+            }
             return (ownership.changeCount, false)
         }
-        active = ActiveTransaction(
-            sessionUUID: sessionUUID,
-            expectedChangeCount: nextChangeCount,
-            originalSnapshot: original
-        )
+        lock.withLock {
+            active = ActiveTransaction(
+                sessionUUID: sessionUUID,
+                expectedChangeCount: nextChangeCount,
+                originalSnapshot: original
+            )
+        }
         return (nextChangeCount, true)
     }
 
@@ -228,26 +250,41 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
     }
 
     public func retireIfLost(expectedChangeCount: Int, sessionUUID: String) {
-        if active?.expectedChangeCount == expectedChangeCount && active?.sessionUUID == sessionUUID {
-            active = nil
+        lock.withLock {
+            if active?.expectedChangeCount == expectedChangeCount && active?.sessionUUID == sessionUUID {
+                active = nil
+            }
         }
     }
 
+    @discardableResult
     public func restoreIfStillOwned(
         expectedChangeCount: Int,
         sessionUUID: String,
         backend: any TextInsertionBackend
-    ) {
-        guard let tx = active,
+    ) -> Bool {
+        guard let tx = lock.withLock({ active }),
               tx.expectedChangeCount == expectedChangeCount,
               tx.sessionUUID == sessionUUID else {
-            return
+            return true
         }
         guard stillOwns(expectedChangeCount: expectedChangeCount, sessionUUID: sessionUUID, backend: backend) else {
-            active = nil
-            return
+            lock.withLock { active = nil }
+            return true
         }
-        backend.restorePasteboard(tx.originalSnapshot)
-        active = nil
+        let restored = backend.restorePasteboard(tx.originalSnapshot)
+        if restored {
+            lock.withLock { active = nil }
+        }
+        return restored
+    }
+
+    public func restoreAllOwned(backend: any TextInsertionBackend) {
+        guard let tx = lock.withLock({ active }) else { return }
+        _ = restoreIfStillOwned(
+            expectedChangeCount: tx.expectedChangeCount,
+            sessionUUID: tx.sessionUUID,
+            backend: backend
+        )
     }
 }
