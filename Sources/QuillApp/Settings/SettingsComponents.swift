@@ -40,11 +40,13 @@ struct StatusPill: View {
                 .frame(width: 6.5, height: 6.5)
             Text(text)
                 .font(SettingsType.badge)
+                .lineLimit(1)
         }
         .foregroundStyle(filled ? .white : color)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .background(Capsule().fill(filled ? color : color.opacity(0.14)))
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -56,10 +58,12 @@ struct TagChip: View {
     var body: some View {
         Text(text)
             .font(SettingsType.badge)
+            .lineLimit(1)
             .foregroundStyle(tint)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(Capsule().fill(background))
+            .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -88,139 +92,6 @@ struct WarmToggle: View {
         .accessibilityLabel(label)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(isOn ? "已开启" : "已关闭")
-    }
-}
-
-struct ScallopedSealShape: Shape {
-    var lobes: Int = 12
-    var amplitude: CGFloat = 0.06
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let baseRadius = min(rect.width, rect.height) * (0.5 - amplitude)
-        let steps = 120
-        var path = Path()
-        for step in 0...steps {
-            let angle = (Double(step) / Double(steps)) * 2.0 * .pi
-            let wave = cos(Double(lobes) * angle)
-            let radius = baseRadius + min(rect.width, rect.height) * amplitude * CGFloat(wave)
-            let point = CGPoint(
-                x: center.x + cos(angle) * radius,
-                y: center.y + sin(angle) * radius
-            )
-            if step == 0 {
-                path.move(to: point)
-            } else {
-                path.addLine(to: point)
-            }
-        }
-        path.closeSubpath()
-        return path
-    }
-}
-
-private struct SealButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
-            .animation(SettingsTheme.spring, value: configuration.isPressed)
-    }
-}
-
-struct ScallopedSealButton: View {
-    let symbolName: String
-    let tooltip: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                ScallopedSealShape(lobes: 12, amplitude: 0.058)
-                    .fill(
-                        LinearGradient(
-                            colors: [SettingsTheme.accent.opacity(0.96), SettingsTheme.accent],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .shadow(color: SettingsTheme.accent.opacity(0.24), radius: 12, x: 0, y: 6)
-                Circle()
-                    .fill(.white)
-                    .frame(width: 46, height: 46)
-                Image(systemName: symbolName)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(SettingsTheme.accent)
-            }
-            .frame(width: 90, height: 90)
-        }
-        .buttonStyle(SealButtonStyle())
-        .help(tooltip)
-    }
-}
-
-struct SparklineChart: View {
-    let samples: [Int]
-    var tint: Color = SettingsTheme.accent
-    var height: CGFloat = 56
-
-    var body: some View {
-        GeometryReader { geo in
-            let pts = normalizedPoints(in: geo.size)
-            ZStack {
-                fillPath(from: pts, in: geo.size)
-                    .fill(
-                        LinearGradient(
-                            colors: [tint.opacity(0.22), tint.opacity(0.02)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                linePath(from: pts)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
-            }
-        }
-        .frame(height: height)
-    }
-
-    private func normalizedPoints(in size: CGSize) -> [CGPoint] {
-        let baseY = size.height - 4
-        guard samples.count >= 2 else {
-            return [CGPoint(x: 0, y: baseY), CGPoint(x: size.width, y: baseY)]
-        }
-        let maxVal = max(samples.max() ?? 1, 1)
-        let minVal = min(samples.min() ?? 0, 0)
-        let span = max(Double(maxVal - minVal), 1.0)
-        let stepX = size.width / CGFloat(samples.count - 1)
-        let usableH = max(size.height - 10, 8)
-        return samples.enumerated().map { index, value in
-            let ratio = CGFloat(Double(value - minVal) / span)
-            return CGPoint(x: CGFloat(index) * stepX, y: baseY - ratio * usableH)
-        }
-    }
-
-    private func linePath(from points: [CGPoint]) -> Path {
-        var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        for index in 1..<points.count {
-            let prev = points[index - 1]
-            let current = points[index]
-            let mid = CGPoint(x: (prev.x + current.x) * 0.5, y: (prev.y + current.y) * 0.5)
-            path.addQuadCurve(to: mid, control: prev)
-        }
-        if let last = points.last {
-            path.addLine(to: last)
-        }
-        return path
-    }
-
-    private func fillPath(from points: [CGPoint], in size: CGSize) -> Path {
-        var path = linePath(from: points)
-        guard let first = points.first, let last = points.last else { return path }
-        path.addLine(to: CGPoint(x: last.x, y: size.height))
-        path.addLine(to: CGPoint(x: first.x, y: size.height))
-        path.closeSubpath()
-        return path
     }
 }
 
@@ -308,12 +179,14 @@ struct MetricTile: View {
                         Label(title, systemImage: symbolName)
                             .font(SettingsType.sectionTitle)
                             .foregroundStyle(SettingsTheme.inkMuted)
-                        Spacer()
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
                         Text(peakText)
                             .font(SettingsType.metaDigits)
                             .foregroundStyle(SettingsTheme.inkSubtle)
+                            .lineLimit(1)
                     }
-                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                    .frame(height: SettingsTheme.cardHeaderHeight)
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(valueText)
                             .font(SettingsType.displayNumber)
@@ -331,7 +204,8 @@ struct MetricTile: View {
                 }
                 .padding([.horizontal, .top], SettingsTheme.cardPadding)
                 Spacer(minLength: 8)
-                SparklineChart(samples: samples)
+                SparklineChart(samples: samples, height: 52, horizontalInset: SettingsTheme.cardPadding)
+                    .padding(.bottom, 10)
             }
             .clipShape(RoundedRectangle(cornerRadius: SettingsTheme.cardRadius, style: .continuous))
         }
@@ -360,9 +234,11 @@ struct QuickToggleTile: View {
                     Text(title)
                         .font(SettingsType.rowTitle)
                         .foregroundStyle(SettingsTheme.ink)
+                        .lineLimit(1)
                     Text(subtitle)
                         .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.inkSubtle)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 WarmToggle(label: title, isOn: isOn, action: action)
@@ -394,6 +270,7 @@ struct MiniStatusTile: View {
                 Text(label)
                     .font(SettingsType.badge)
                     .foregroundStyle(SettingsTheme.inkSubtle)
+                    .lineLimit(1)
                 Text(valueText)
                     .font(SettingsType.metaDigits)
                     .foregroundStyle(SettingsTheme.ink)

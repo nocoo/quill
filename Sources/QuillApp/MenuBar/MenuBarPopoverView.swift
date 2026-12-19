@@ -26,7 +26,7 @@ struct MenuBarPopoverView: View {
             footerBar
         }
         .padding(14)
-        .frame(width: 352)
+        .frame(width: 384)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(SettingsTheme.canvasBg)
@@ -64,6 +64,7 @@ struct MenuBarPopoverView: View {
                 TagChip(text: modeLabel, tint: SettingsTheme.ink, background: SettingsTheme.wellBg)
                 TagChip(text: vm.config.llmModel, tint: SettingsTheme.inkMuted, background: SettingsTheme.wellBg)
                 TagChip(text: vm.config.primaryShortcut.displayName, tint: SettingsTheme.inkMuted)
+                Spacer(minLength: 0)
                 TagChip(text: "v\(QuillVersion.current)", tint: SettingsTheme.inkSubtle)
             }
         }
@@ -76,8 +77,8 @@ struct MenuBarPopoverView: View {
             popoverMetricCard(
                 PopoverMetricSpec(
                     symbol: "arrow.up",
-                    title: "收尾耗时",
-                    pill: vm.telemetry.peakPrimaryMs.map { "峰值 \($0)" } ?? "待测",
+                    title: "收尾",
+                    pill: vm.telemetry.peakPrimaryMs.map { "峰值 \($0) ms" } ?? "待测",
                     value: vm.telemetry.latestPrimaryMs.map { "\($0)" } ?? "—",
                     unit: vm.telemetry.latestPrimaryMs == nil ? "" : "ms",
                     caption: primaryCaption,
@@ -87,7 +88,7 @@ struct MenuBarPopoverView: View {
             popoverMetricCard(
                 PopoverMetricSpec(
                     symbol: "arrow.down",
-                    title: "Batch / 精校",
+                    title: "精校",
                     pill: strategyShort,
                     value: vm.telemetry.latestSecondaryMs.map { "\($0)" } ?? "—",
                     unit: vm.telemetry.latestSecondaryMs == nil ? "" : "ms",
@@ -236,36 +237,46 @@ private extension MenuBarPopoverView {
     func popoverMetricCard(_ spec: PopoverMetricSpec) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Label(spec.title, systemImage: spec.symbol)
+                HStack(spacing: 4) {
+                    Image(systemName: spec.symbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(SettingsTheme.inkMuted)
+                    Text(spec.title)
                         .font(SettingsType.badge)
                         .foregroundStyle(SettingsTheme.inkMuted)
-                    Spacer()
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
                     Text(spec.pill)
                         .font(SettingsType.badgeDigits)
                         .foregroundStyle(SettingsTheme.inkSubtle)
+                        .lineLimit(1)
+                        .layoutPriority(1)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                .frame(height: 20)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(spec.value)
-                        .font(.system(size: 26, weight: .bold).monospacedDigit())
+                        .font(.system(size: 27, weight: .bold).monospacedDigit())
                         .foregroundStyle(SettingsTheme.ink)
+                        .lineLimit(1)
                     if !spec.unit.isEmpty {
                         Text(spec.unit)
                             .font(SettingsType.badge)
                             .foregroundStyle(SettingsTheme.inkMuted)
+                            .lineLimit(1)
                     }
                 }
+                .frame(height: 32, alignment: .leading)
             }
-            .padding([.horizontal, .top], 12)
-            Spacer(minLength: 4)
-            SparklineChart(samples: spec.samples, height: 30)
+            .padding([.horizontal, .top], 14)
+            SparklineChart(samples: spec.samples, height: 28, horizontalInset: 14)
+                .padding(.top, 6)
             Text(spec.caption)
-                .font(SettingsType.badge)
+                .font(SettingsType.badgeDigits)
                 .foregroundStyle(SettingsTheme.inkSubtle)
                 .lineLimit(1)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .padding(.top, 4)
-                .padding(.bottom, 10)
+                .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
@@ -385,7 +396,7 @@ private extension MenuBarPopoverView {
 
     var primaryCaption: String {
         if let first = vm.telemetry.latestFirstTextMs {
-            return "\(vm.telemetry.latestReused ? "复用" : "新建") · 首字 \(first)ms"
+            return "\(vm.telemetry.latestReused ? "复用" : "新建") · 首字 \(first) ms"
         }
         return "听写后记录"
     }

@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class MenuBarPanelController {
-    private static let popoverWidth: CGFloat = 352
+    private static let popoverWidth: CGFloat = 384
     private var panel: NSPanel?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?

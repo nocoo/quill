@@ -26,9 +26,11 @@ struct OverviewShortcutCard: View {
                         Text("辅助功能与注入")
                             .font(SettingsType.control)
                             .foregroundStyle(SettingsTheme.ink)
+                            .lineLimit(1)
                         Text(canInsert ? "已授权 · 光标直写" : "待授权 · 点击配置")
                             .font(SettingsType.meta)
                             .foregroundStyle(SettingsTheme.inkSubtle)
+                            .lineLimit(1)
                     }
                     Spacer()
                     Button(canInsert ? "调整" : "授权") {
@@ -260,6 +262,7 @@ private func cardHeader(title: String, symbol: String, action: @escaping () -> V
         Label(title, systemImage: symbol)
             .font(SettingsType.sectionTitle)
             .foregroundStyle(SettingsTheme.inkMuted)
+            .lineLimit(1)
         Spacer()
         chevronButton(action: action)
     }
