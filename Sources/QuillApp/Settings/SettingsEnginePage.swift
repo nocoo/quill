@@ -117,6 +117,7 @@ struct SettingsEnginePage: View {
                                 RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                                     .fill(selected ? SettingsTheme.accent : SettingsTheme.wellBg)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -284,6 +285,7 @@ struct SettingsEnginePage: View {
                 RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                     .fill(selected ? SettingsTheme.accent : SettingsTheme.wellBg)
             )
+            .contentShape(RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -295,6 +297,7 @@ struct SettingsEnginePage: View {
             .padding(.horizontal, 15)
             .padding(.vertical, 8.5)
             .background(Capsule().fill(SettingsTheme.accent))
+            .contentShape(Capsule())
             .buttonStyle(.plain)
     }
 
@@ -305,6 +308,7 @@ struct SettingsEnginePage: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8.5)
             .background(Capsule().fill(SettingsTheme.wellBg))
+            .contentShape(Capsule())
             .buttonStyle(.plain)
     }
 

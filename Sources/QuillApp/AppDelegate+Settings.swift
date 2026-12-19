@@ -38,45 +38,64 @@ extension AppDelegate {
 
     func setupStatusBarItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = Self.makeTemplateIcon()
-        item.button?.toolTip = "Quill"
-
-        let menu = NSMenu()
-        let titleItem = NSMenuItem(title: statusMenuTitle(), action: nil, keyEquivalent: "")
-        menu.addItem(titleItem)
-        statusTitleItem = titleItem
-        let toggleItem = NSMenuItem(title: "开始语音听写", action: #selector(toggleDictationAction), keyEquivalent: "")
-        toggleItem.target = self
-        menu.addItem(toggleItem)
-        toggleDictationItem = toggleItem
-        menu.addItem(.separator())
-        let demoItem = NSMenuItem(title: "运行灵动岛演示自检", action: #selector(runDemoAction), keyEquivalent: "")
-        demoItem.target = self
-        menu.addItem(demoItem)
-        let pasteItem = NSMenuItem(title: "粘贴上一次识别结果", action: #selector(copyLastResult), keyEquivalent: "v")
-        pasteItem.keyEquivalentModifierMask = [.option, .command]
-        pasteItem.target = self
-        menu.addItem(pasteItem)
-        menu.addItem(.separator())
-        let settingsItem = NSMenuItem(title: "偏好设置…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-        menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "退出 Quill", action: #selector(quitApp), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
-        item.menu = menu
+        if let button = item.button {
+            button.image = Self.makeTemplateIcon()
+            button.toolTip = "Quill"
+            button.target = self
+            button.action = #selector(toggleMenuBarPopover)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        menuBarController = MenuBarPanelController { [weak self] in
+            self?.activeMenuBarVM = nil
+        }
         statusItem = item
     }
 
-    func statusMenuTitle() -> String {
-        let mode = (try? store.loadConfig().engineMode) ?? .demo
-        switch mode {
-        case .demo: return "Quill 就绪（本地演示 M1）"
-        case .rtOnly: return "MAI-2-RT · \(warmStatusLabel())"
-        case .batchOnly: return "MAI-2.5 Batch 就绪"
-        case .hybrid: return "双擎 Hybrid · \(warmStatusLabel())"
+    @objc func toggleMenuBarPopover() {
+        guard let button = statusItem?.button, let controller = menuBarController else { return }
+        if controller.isShown {
+            controller.dismiss()
+            return
         }
+        let vm = makePopulatedSettingsVM()
+        activeMenuBarVM = vm
+        let active = coordinator.isCloudSessionActive || isAudioRunning
+        let hasLast = (coordinator.lastInsertedText ?? pasteboardAdapter.heldText) != nil
+        let actions = MenuBarPopoverActions(
+            onToggleDictation: { [weak self] in
+                self?.menuBarController?.dismiss()
+                self?.toggleDictationAction()
+            },
+            onCopyLastResult: { [weak self] in
+                self?.menuBarController?.dismiss()
+                self?.copyLastResult()
+            },
+            onRunDemo: { [weak self] in
+                self?.menuBarController?.dismiss()
+                self?.runDemoAction()
+            },
+            onOpenSettings: { [weak self] tab in
+                self?.menuBarController?.dismiss()
+                self?.openSettingsWindow(tab: tab)
+            },
+            onConfigChanged: { [weak self] in
+                self?.activeSettingsVM?.reload()
+                self?.updateStatusMenuTitle()
+            },
+            onQuit: { [weak self] in
+                self?.menuBarController?.dismiss()
+                self?.quitApp()
+            }
+        )
+        controller.show(
+            anchor: button,
+            content: MenuBarPopoverView(
+                vm: vm,
+                isSessionActive: active,
+                hasLastResult: hasLast,
+                actions: actions
+            )
+        )
     }
 
     func warmStatusLabel() -> String {
@@ -89,10 +108,16 @@ extension AppDelegate {
     }
 
     func refreshTelemetryUI() {
-        statusTitleItem?.title = statusMenuTitle()
         let latency = coordinator.lastLatencyMetrics?.summaryText ?? "暂无记录"
+        let warmText = warmStatusLabel()
         activeSettingsVM?.updateTelemetry(
-            warmStatus: warmStatusLabel(),
+            warmStatus: warmText,
+            warmState: warmStatus,
+            latencySummary: latency,
+            recentLatencies: coordinator.recentLatencyMetrics
+        )
+        activeMenuBarVM?.updateTelemetry(
+            warmStatus: warmText,
             warmState: warmStatus,
             latencySummary: latency,
             recentLatencies: coordinator.recentLatencyMetrics
@@ -101,7 +126,6 @@ extension AppDelegate {
 
     func refreshMenuBarIcon() {
         let active = coordinator.isCloudSessionActive || isAudioRunning
-        toggleDictationItem?.title = active ? "停止听写并插入光标" : "开始语音听写"
         if active {
             startMenuBarAnimationTimer()
         } else {
@@ -277,20 +301,15 @@ extension AppDelegate {
         stopMenuBarAnimationTimer()
     }
 
-    func openSettingsWindow() {
+    func openSettingsWindow(tab: SettingsTab = .overview) {
         if let settingsWindow {
+            activeSettingsVM?.selectedTab = tab
             settingsWindow.show()
             syncPermissionPollTimer()
             return
         }
-        let vm = makeSettingsViewModel()
-        vm.updateTelemetry(
-            warmStatus: warmStatusLabel(),
-            warmState: warmStatus,
-            latencySummary: coordinator.lastLatencyMetrics?.summaryText ?? "暂无记录",
-            recentLatencies: coordinator.recentLatencyMetrics
-        )
-        vm.updateHotwordStatus(lastHotwordStatusText)
+        let vm = makePopulatedSettingsVM()
+        vm.selectedTab = tab
         activeSettingsVM = vm
         let controller = SettingsWindowController(
             vm: vm,
@@ -313,6 +332,18 @@ extension AppDelegate {
         settingsWindow = controller
         controller.show()
         syncPermissionPollTimer()
+    }
+
+    func makePopulatedSettingsVM() -> SettingsViewModel {
+        let vm = makeSettingsViewModel()
+        vm.updateTelemetry(
+            warmStatus: warmStatusLabel(),
+            warmState: warmStatus,
+            latencySummary: coordinator.lastLatencyMetrics?.summaryText ?? "暂无记录",
+            recentLatencies: coordinator.recentLatencyMetrics
+        )
+        vm.updateHotwordStatus(lastHotwordStatusText)
+        return vm
     }
 
     func makeSettingsViewModel() -> SettingsViewModel {

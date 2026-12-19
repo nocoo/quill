@@ -278,6 +278,7 @@ struct SettingsShortcutsPage: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 9)
                             .background(Capsule().fill(SettingsTheme.accent))
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -328,6 +329,7 @@ private extension SettingsShortcutsPage {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .background(Capsule().fill(SettingsTheme.accent))
+                    .contentShape(Capsule())
                     .buttonStyle(.plain)
             }
         }
@@ -350,6 +352,7 @@ private extension SettingsShortcutsPage {
                 .background(
                     Capsule().fill(isSelected ? SettingsTheme.accent : SettingsTheme.wellBg)
                 )
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -361,6 +364,7 @@ private extension SettingsShortcutsPage {
             .padding(.horizontal, 12)
             .padding(.vertical, 6.5)
             .background(Capsule().fill(SettingsTheme.wellBg))
+            .contentShape(Capsule())
             .buttonStyle(.plain)
     }
 

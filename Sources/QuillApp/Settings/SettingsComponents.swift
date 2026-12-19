@@ -82,6 +82,7 @@ struct WarmToggle: View {
                     .shadow(color: .black.opacity(0.14), radius: 2, x: 0, y: 1)
                     .padding(3)
             }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -160,6 +161,7 @@ struct ScallopedSealButton: View {
 struct SparklineChart: View {
     let samples: [Int]
     var tint: Color = SettingsTheme.accent
+    var height: CGFloat = 56
 
     var body: some View {
         GeometryReader { geo in
@@ -177,7 +179,7 @@ struct SparklineChart: View {
                     .stroke(tint, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
             }
         }
-        .frame(height: 56)
+        .frame(height: height)
     }
 
     private func normalizedPoints(in size: CGSize) -> [CGPoint] {
@@ -275,6 +277,7 @@ struct EngineSegmentedBar: View {
                             Capsule().fill(SettingsTheme.wellBg)
                         }
                     }
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -426,6 +429,7 @@ struct CircleActionButton: View {
                         .fill(background)
                         .shadow(color: SettingsTheme.cardShadow, radius: 8, x: 0, y: 2)
                 )
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(tooltip)
@@ -453,10 +457,12 @@ struct SidebarNavItem: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(isSelected ? SettingsTheme.activeRow : .clear)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
     }

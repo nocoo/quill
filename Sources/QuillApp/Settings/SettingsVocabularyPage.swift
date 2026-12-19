@@ -37,6 +37,7 @@ struct SettingsVocabularyPage: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
                     .background(Capsule().fill(SettingsTheme.dangerSoft))
+                    .contentShape(Capsule())
                     .buttonStyle(.plain)
             }
         }
@@ -75,6 +76,7 @@ struct SettingsVocabularyPage: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
                     .background(Capsule().fill(SettingsTheme.accent))
+                    .contentShape(Capsule())
                     .buttonStyle(.plain)
                 if !vm.hotwords.isEmpty {
                     TextField("筛选…", text: $searchQuery)
@@ -133,6 +135,8 @@ struct SettingsVocabularyPage: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 13.5))
                                     .foregroundStyle(SettingsTheme.inkSubtle)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -219,6 +223,7 @@ struct SettingsHistoryPage: View {
                 .foregroundStyle(SettingsTheme.ink)
                 .frame(width: 32, height: 32)
                 .background(Circle().fill(SettingsTheme.wellBg))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
     }

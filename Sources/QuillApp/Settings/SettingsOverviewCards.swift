@@ -39,6 +39,7 @@ struct OverviewShortcutCard: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(Capsule().fill(SettingsTheme.accentSoft))
+                    .contentShape(Capsule())
                     .buttonStyle(.plain)
                 }
                 .padding(12)
@@ -70,6 +71,8 @@ struct OverviewServicesCard: View {
                         Image(systemName: vm.isProbing ? "hourglass" : "bolt")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(SettingsTheme.inkMuted)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isProbing)
@@ -271,6 +274,8 @@ private func chevronButton(action: @escaping () -> Void) -> some View {
         Image(systemName: "chevron.right")
             .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(SettingsTheme.inkSubtle)
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
 }

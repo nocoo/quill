@@ -51,6 +51,7 @@ struct ShortcutRecorderButton: View {
                     Capsule().strokeBorder(SettingsTheme.accent, lineWidth: 1.5)
                 }
             }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onChange(of: activeRecorderID) { _, next in

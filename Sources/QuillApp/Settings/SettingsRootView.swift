@@ -76,7 +76,7 @@ struct SettingsRootView: View {
         ScrollView {
             pageContent
                 .padding(.horizontal, SettingsTheme.canvasPaddingH)
-                .padding(.top, SettingsTheme.canvasPaddingV + 8)
+                .padding(.top, SettingsTheme.canvasPaddingV + 10)
                 .padding(.bottom, SettingsTheme.canvasPaddingV)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }

@@ -16,8 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let audioAdapter = AVAudioCaptureAdapter()
     let hotkeyAdapter = CGEventTapAdapter()
     var statusItem: NSStatusItem?
-    var statusTitleItem: NSMenuItem?
-    var toggleDictationItem: NSMenuItem?
+    var menuBarController: MenuBarPanelController?
+    weak var activeMenuBarVM: SettingsViewModel?
     var warmStatus: WarmConnectionStatus = .cold
     var settingsWindow: SettingsWindowController?
     weak var activeSettingsVM: SettingsViewModel?
@@ -72,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopTimers()
         stopPermissionPollTimer()
+        menuBarController?.dismiss()
         audioAdapter.abort()
         isAudioRunning = false
         hotkeyAdapter.stop()
