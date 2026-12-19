@@ -1,0 +1,153 @@
+@testable import QuillCore
+import Testing
+
+@Suite("SettingsTelemetry")
+struct SettingsTelemetryTests {
+    private static func makeSnap() -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: 1,
+            pid: 10,
+            windowToken: "win",
+            elementToken: "el",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
+        )
+    }
+
+    @Test("SettingsTelemetrySummary aggregates series without leaking older round values")
+    func summaryAggregationAndFilter() {
+        #expect(SettingsTab.allCases.count == 5)
+        #expect(SettingsTab.allCases.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && !$0.symbolName.isEmpty })
+        let empty = SettingsTelemetrySummary.empty
+        #expect(empty.latestPrimaryMs == nil && empty.peakPrimaryMs == nil && empty.secondarySamples.isEmpty)
+
+        let samples = [
+            RealtimeLatencyMetrics(
+                connectMs: 120, firstTextMs: 180, finishMs: 0, reusedConnection: false, batchMs: 900
+            ),
+            RealtimeLatencyMetrics(
+                connectMs: 0, firstTextMs: 150, finishMs: 340, reusedConnection: true, batchMs: 1_200, llmMs: 280
+            ),
+            RealtimeLatencyMetrics(connectMs: 0, firstTextMs: 200, finishMs: 260, reusedConnection: true, llmMs: 410)
+        ]
+        let summary = SettingsTelemetrySummary(metrics: samples)
+        #expect(summary.primarySamples == [0, 340, 260])
+        #expect(summary.latestPrimaryMs == 260 && summary.peakPrimaryMs == 340)
+        #expect(summary.secondarySamples == [900, 280, 410])
+        #expect(summary.latestSecondaryMs == 410 && summary.peakSecondaryMs == 900)
+        #expect(summary.latestLLMMs == 410 && summary.latestFirstTextMs == 200 && summary.latestReused)
+
+        let tail = RealtimeLatencyMetrics(connectMs: 0, firstTextMs: 120, finishMs: 0, reusedConnection: true)
+        let rtOnlySummary = SettingsTelemetrySummary(metrics: samples + [tail])
+        #expect(rtOnlySummary.latestPrimaryMs == 0)
+        #expect(rtOnlySummary.latestSecondaryMs == nil)
+
+        #expect(SettingsTelemetrySummary.gatewayHost(from: "https://larky.hexly.ai/mai") == "larky.hexly.ai")
+        #expect(SettingsTelemetrySummary.gatewayHost(from: "not-a-url") == "not-a-url")
+        let terms = ["Larky", "SwiftPM", "灵动岛"]
+        #expect(SettingsTelemetrySummary.filterHotwords(terms, query: "  ") == terms)
+        #expect(SettingsTelemetrySummary.filterHotwords(terms, query: "swi") == ["SwiftPM"])
+        #expect(SettingsTelemetrySummary.filterHotwords(terms, query: "灵动") == ["灵动岛"])
+    }
+
+    @Test("coordinator respects doubleTapLatchEnabled=false and caps latency FIFO at 20")
+    @MainActor
+    func doubleTapConfigAndFIFOCap() {
+        let snap = Self.makeSnap()
+        let coord = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(activationMode: .hold, doubleTapLatchEnabled: false) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil }
+        )
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 100))
+        if case .discardAccidentalTap = coord.handleShortcutEvent(.primaryUp(nowMs: 180, doubleTapEnabled: true)) {
+            #expect(coord.currentShortcutState == .idle)
+        } else {
+            Issue.record("Expected quick release with doubleTapLatchEnabled=false to discard cleanly")
+        }
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 300))
+        _ = coord.handleShortcutEvent(.chordGraceTimeout(nowMs: 430))
+        if case .finishAndTranscribe = coord.handleShortcutEvent(.primaryUp(nowMs: 520, doubleTapEnabled: true)) {
+            #expect(Bool(true))
+        } else {
+            Issue.record("Expected release after grace window with doubleTapLatchEnabled=false to finish")
+        }
+        for index in 0..<(DictationSessionCoordinator.maxRecentLatencySamples + 5) {
+            coord.recordLatencyMetrics(
+                RealtimeLatencyMetrics(connectMs: 0, firstTextMs: index, finishMs: index + 10, reusedConnection: true)
+            )
+        }
+        #expect(coord.recentLatencyMetrics.count == DictationSessionCoordinator.maxRecentLatencySamples)
+        #expect(coord.recentLatencyMetrics.first?.firstTextMs == 5)
+    }
+
+    @Test("hybrid stashes RT metrics for one sample and ignores stale token callbacks")
+    @MainActor
+    func hybridSingleSampleAndProbeInvalidation() async {
+        let snap = Self.makeSnap()
+        let rtSample = RealtimeLatencyMetrics(connectMs: 0, firstTextMs: 180, finishMs: 240, reusedConnection: true)
+        let hybrid = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .hybrid) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil }
+        )
+        hybrid.activeMetricsSession = (token: 7, mode: .hybrid)
+        hybrid.recordRealtimeMetrics(rtSample, forToken: 7)
+        #expect(hybrid.recentLatencyMetrics.isEmpty && hybrid.pendingRealtimeMetrics == rtSample)
+        hybrid.recordRealtimeMetrics(rtSample, forToken: 99)
+        #expect(hybrid.pendingRealtimeMetrics == rtSample)
+
+        let rtOnly = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil }
+        )
+        rtOnly.activeMetricsSession = (token: 3, mode: .rtOnly)
+        rtOnly.recordRealtimeMetrics(rtSample, forToken: 3)
+        rtOnly.recordRealtimeMetrics(rtSample, forToken: 3)
+        #expect(rtOnly.recentLatencyMetrics.count == 1)
+    }
+
+    @Test("SettingsViewModel invalidates probe report on config change and reload")
+    @MainActor
+    func probeInvalidationOnChangeAndReload() async {
+        let store = InMemoryConfigStore()
+        let vm = SettingsViewModel(
+            store: store,
+            permissionsReader: {
+                PermissionsSnapshot(
+                    microphone: .authorized,
+                    accessibilityTrusted: true,
+                    postEventAccess: true,
+                    hotkeyBackend: .hidTap
+                )
+            },
+            micRequester: {},
+            axPrompter: {},
+            openSettings: { _ in },
+            probeRunner: { _ in
+                LarkyProbeReport(
+                    gatewayOrigin: "https://larky.hexly.ai",
+                    keySource: "keychain",
+                    maskedKey: "lky_***",
+                    maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 123),
+                    exitCodeValue: 0
+                )
+            }
+        )
+        await vm.runRealtimeProbe()
+        #expect(vm.probeReport?.isRealtimeOK == true)
+        vm.applyConfig(key: "engineMode", value: "hybrid")
+        #expect(vm.probeReport == nil)
+        await vm.runRealtimeProbe()
+        #expect(vm.probeReport?.isRealtimeOK == true)
+        _ = try? store.updateConfig { $0.larkyBaseURL = "https://other.hexly.ai/mai" }
+        vm.reload()
+        #expect(vm.probeReport == nil)
+    }
+}

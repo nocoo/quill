@@ -91,7 +91,12 @@ extension AppDelegate {
     func refreshTelemetryUI() {
         statusTitleItem?.title = statusMenuTitle()
         let latency = coordinator.lastLatencyMetrics?.summaryText ?? "暂无记录"
-        activeSettingsVM?.updateTelemetry(warmStatus: warmStatusLabel(), latencySummary: latency)
+        activeSettingsVM?.updateTelemetry(
+            warmStatus: warmStatusLabel(),
+            warmState: warmStatus,
+            latencySummary: latency,
+            recentLatencies: coordinator.recentLatencyMetrics
+        )
     }
 
     func refreshMenuBarIcon() {
@@ -205,13 +210,66 @@ extension AppDelegate {
         timer.resume()
     }
 
+    func refreshPermissionsAndReattach() {
+        var snap = permissionsAdapter.snapshot()
+        if snap.accessibilityTrusted && snap.hotkeyBackend == .unavailable {
+            startHotkeyMonitor(refreshUI: false)
+            snap = permissionsAdapter.snapshot()
+        }
+        activeSettingsVM?.applyPermissionsSnapshot(snap)
+        syncPermissionPollTimer(snapshot: snap)
+    }
+
+    func syncPermissionPollTimer(snapshot: PermissionsSnapshot? = nil) {
+        let snap = snapshot ?? permissionsAdapter.snapshot()
+        let needsPoll = (activeSettingsVM != nil && !snap.isFullyReady) || !snap.canInterceptGlobalHotkey
+        if !needsPoll {
+            stopPermissionPollTimer()
+            return
+        }
+        guard permissionPollTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
+        }
+        permissionPollTimer = timer
+        timer.resume()
+    }
+
+    func stopPermissionPollTimer() {
+        permissionPollTimer?.cancel()
+        permissionPollTimer = nil
+    }
+
     func cancelChordTimer() {
         chordTimer?.cancel()
         chordTimer = nil
     }
 
+    func startDoubleTapTimer(afterMs: Int64) {
+        cancelDoubleTapTimer()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(Int(afterMs)))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let usableMs = self.audioAdapter.currentUsableSpeechMs()
+                self.handleShortcut(.doubleTapTimeout(usableSpeechMs: usableMs))
+            }
+        }
+        doubleTapTimer = timer
+        timer.resume()
+    }
+
+    func cancelDoubleTapTimer() {
+        doubleTapTimer?.cancel()
+        doubleTapTimer = nil
+    }
+
     func stopTimers() {
         cancelChordTimer()
+        cancelDoubleTapTimer()
         demoTimer?.cancel()
         demoTimer = nil
         elapsedTimer?.cancel()
@@ -226,6 +284,13 @@ extension AppDelegate {
             return
         }
         let vm = makeSettingsViewModel()
+        vm.updateTelemetry(
+            warmStatus: warmStatusLabel(),
+            warmState: warmStatus,
+            latencySummary: coordinator.lastLatencyMetrics?.summaryText ?? "暂无记录",
+            recentLatencies: coordinator.recentLatencyMetrics
+        )
+        vm.updateHotwordStatus(lastHotwordStatusText)
         activeSettingsVM = vm
         let controller = SettingsWindowController(
             vm: vm,

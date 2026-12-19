@@ -58,6 +58,10 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         startConsumerTimer()
     }
 
+    func currentUsableSpeechMs() -> Double {
+        consumerQueue.sync { segmentSpeechMs }
+    }
+
     func finish(includeWAV: Bool = false) -> AudioCaptureFinishSummary {
         stopConsumerTimer()
         var drained: [AudioRingFrame] = []

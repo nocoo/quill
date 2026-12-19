@@ -1,6 +1,24 @@
 import Foundation
 
 extension DictationSessionCoordinator {
+    public func recordLatencyMetrics(_ metrics: RealtimeLatencyMetrics) {
+        lastLatencyMetrics = metrics
+        recentLatencyMetrics.append(metrics)
+        if recentLatencyMetrics.count > Self.maxRecentLatencySamples {
+            recentLatencyMetrics.removeFirst(recentLatencyMetrics.count - Self.maxRecentLatencySamples)
+        }
+    }
+
+    public func recordRealtimeMetrics(_ metrics: RealtimeLatencyMetrics, forToken token: UInt64) {
+        guard let info = activeMetricsSession, info.token == token else { return }
+        if info.mode == .hybrid {
+            pendingRealtimeMetrics = metrics
+            return
+        }
+        activeMetricsSession = nil
+        recordLatencyMetrics(metrics)
+    }
+
     func beginBatchOnlySession(config: QuillConfig, isLatched: Bool) {
         cancelRunningClientOnly()
         let base = capturedSnapshot ?? snapshotProvider()
@@ -153,11 +171,14 @@ extension DictationSessionCoordinator {
             }
             return .deniedNoWrite(.cancelled)
         }
+        let rtMetrics = isHybrid ? pendingRealtimeMetrics : nil
+        pendingRealtimeMetrics = nil
+        activeMetricsSession = nil
         recordLatencyMetrics(RealtimeLatencyMetrics(
-            connectMs: isHybrid ? (lastLatencyMetrics?.connectMs ?? 0) : 0,
-            firstTextMs: isHybrid ? lastLatencyMetrics?.firstTextMs : nil,
+            connectMs: rtMetrics?.connectMs ?? 0,
+            firstTextMs: rtMetrics?.firstTextMs,
             finishMs: max(0, Int(Date().timeIntervalSince(startedAt) * 1_000.0)),
-            reusedConnection: isHybrid ? (lastLatencyMetrics?.reusedConnection ?? false) : false,
+            reusedConnection: rtMetrics?.reusedConnection ?? false,
             batchMs: outcome.batchMs,
             llmMs: outcome.llmMs,
             strategyLabel: outcome.strategyLabel
@@ -175,17 +196,20 @@ extension DictationSessionCoordinator {
             _ = islandVM.showFeedback(message: "已跳过等待 · 暂无实时文本", tone: .info, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         }
+        let rtMetrics = pendingRealtimeMetrics
+        pendingRealtimeMetrics = nil
+        activeMetricsSession = nil
+        let hadCloudSession = activeEngineMode == .batchOnly || activeEngineMode == .hybrid
         let outcome = performInsertion(text: text)
         resetActiveSessionState()
         if let client { Task { await client.abort() } }
         recordLatencyMetrics(RealtimeLatencyMetrics(
-            connectMs: lastLatencyMetrics?.connectMs ?? 0,
-            firstTextMs: lastLatencyMetrics?.firstTextMs,
+            connectMs: rtMetrics?.connectMs ?? 0,
+            firstTextMs: rtMetrics?.firstTextMs,
             finishMs: 0,
-            reusedConnection: lastLatencyMetrics?.reusedConnection ?? false,
+            reusedConnection: rtMetrics?.reusedConnection ?? false,
             strategyLabel: "RT即刻上屏"
         ))
-        let hadCloudSession = activeEngineMode == .batchOnly || activeEngineMode == .hybrid
         presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
         // For rtOnly there is no detached batch+fast task; run background fast+decision directly.
         if !hadCloudSession {

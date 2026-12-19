@@ -52,6 +52,12 @@ public struct ShortcutSessionController: Sendable {
 
     public init() {}
 
+    public mutating func enterLatchedDemo() {
+        sessionGeneration &+= 1
+        networkStartedForCurrentHold = true
+        state = .latchedListening
+    }
+
     public mutating func handle(
         _ event: ShortcutEvent,
         activationMode: ActivationMode = .hold
@@ -129,7 +135,12 @@ public struct ShortcutSessionController: Sendable {
             if activationMode == .toggle {
                 return latchHandsFree()
             }
-            return handlePrimaryUp(nowMs: nowMs, doubleTapEnabled: doubleTapEnabled, isCommand: false)
+            if !doubleTapEnabled {
+                state = .idle
+                networkStartedForCurrentHold = false
+                return .discardAccidentalTap
+            }
+            return handlePrimaryUp(nowMs: nowMs, doubleTapEnabled: true, isCommand: false)
         default:
             return .none
         }
@@ -219,14 +230,11 @@ public struct ShortcutSessionController: Sendable {
     }
 
     private mutating func handleDoubleTapTimeout(usableSpeechMs: Double) -> ShortcutAction {
-        if usableSpeechMs < Self.minUsableSpeechMs {
+        // Never emit finishAndTranscribe when the 120ms grace window never started an engine.
+        guard networkStartedForCurrentHold, usableSpeechMs >= Self.minUsableSpeechMs else {
             state = .idle
             networkStartedForCurrentHold = false
             return .discardAccidentalTap
-        }
-        if !networkStartedForCurrentHold {
-            sessionGeneration &+= 1
-            networkStartedForCurrentHold = true
         }
         state = .refining(isCommand: false)
         return .finishAndTranscribe(isCommand: false, generation: sessionGeneration)

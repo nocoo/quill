@@ -112,6 +112,14 @@ struct DictationSessionCoordinatorTests {
 
         coordinator.startManualDemo()
         #expect(coordinator.islandVM.isLatched)
+        #expect(coordinator.currentShortcutState == .latchedListening)
+        if case .finishAndTranscribe = coordinator.handleShortcutEvent(.uiStopTap) {
+            #expect(Bool(true))
+        } else {
+            Issue.record("Expected uiStopTap to finish latched manual demo")
+        }
+        coordinator.startManualDemo()
+        #expect(coordinator.currentShortcutState == .latchedListening)
         coordinator.cancelActiveSession()
         #expect(coordinator.islandVM.phase == .committed)
         #expect(coordinator.finishActiveDemo() == .deniedNoWrite(.cancelled))

@@ -4,12 +4,18 @@ import QuillCore
 import SwiftUI
 
 struct ShortcutRecorderButton: View {
+    let recorderID: String
+    @Binding var activeRecorderID: String?
     let spec: ShortcutSpec
     let onRecorded: (ShortcutSpec) -> Void
-    @State private var isRecording = false
     @State private var monitor: Any?
+    @State private var resignObserver: NSObjectProtocol?
     @State private var pendingModifierKeyCode: Int?
     @State private var sawOtherKey = false
+
+    private var isRecording: Bool {
+        activeRecorderID == recorderID
+    }
 
     var body: some View {
         Button {
@@ -22,47 +28,71 @@ struct ShortcutRecorderButton: View {
             HStack(spacing: 6) {
                 if isRecording {
                     Circle()
-                        .fill(Color.accentColor)
+                        .fill(SettingsTheme.accent)
                         .frame(width: 6, height: 6)
                     Text("请按下快捷键 (Esc 取消)")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(SettingsTheme.accent)
                 } else {
                     Text(spec.displayName)
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(SettingsTheme.ink)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6.5)
             .frame(minWidth: 164)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isRecording ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12))
+                Capsule()
+                    .fill(isRecording ? SettingsTheme.accentSoft : SettingsTheme.wellBg)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(isRecording ? Color.accentColor : Color.secondary.opacity(0.28), lineWidth: 1)
+                Capsule()
+                    .strokeBorder(isRecording ? SettingsTheme.accent : SettingsTheme.borderSubtle, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
+        .onChange(of: activeRecorderID) { _, next in
+            if next != recorderID {
+                tearDownMonitors()
+            }
+        }
         .onDisappear { stopRecording() }
     }
 
     private func startRecording() {
         stopRecording()
-        isRecording = true
+        activeRecorderID = recorderID
         pendingModifierKeyCode = nil
         sawOtherKey = false
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             handle(event: event)
         }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in stopRecording() }
+        }
     }
 
     private func stopRecording() {
+        tearDownMonitors()
+        if activeRecorderID == recorderID {
+            activeRecorderID = nil
+        }
+    }
+
+    private func tearDownMonitors() {
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
-        isRecording = false
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
         pendingModifierKeyCode = nil
         sawOtherKey = false
     }

@@ -41,7 +41,12 @@ public final class DictationSessionCoordinator {
     public private(set) var lastInsertedText: String?
     public private(set) var lastOutcome: InsertionOutcome?
     public internal(set) var activeEngineMode: EngineMode?
-    public private(set) var lastLatencyMetrics: RealtimeLatencyMetrics?
+    public static let maxRecentLatencySamples = 20
+    public internal(set) var lastLatencyMetrics: RealtimeLatencyMetrics?
+    public internal(set) var recentLatencyMetrics: [RealtimeLatencyMetrics] = []
+    public var currentRealtimeSessionToken: UInt64 { realtimeSessionToken }
+    var pendingRealtimeMetrics: RealtimeLatencyMetrics?
+    var activeMetricsSession: (token: UInt64, mode: EngineMode)?
     public var onPhaseChanged: (@MainActor () -> Void)?
 
     private var shortcutController = ShortcutSessionController()
@@ -115,6 +120,7 @@ public final class DictationSessionCoordinator {
     }
 
     public func startManualDemo() {
+        shortcutController.enterLatchedDemo()
         beginDemoSession(isLatched: true)
     }
 
@@ -137,10 +143,6 @@ public final class DictationSessionCoordinator {
         } else if case .listeningExpanded = islandVM.phase {
             islandVM.spectrum = frame
         }
-    }
-
-    public func recordLatencyMetrics(_ metrics: RealtimeLatencyMetrics) {
-        lastLatencyMetrics = metrics
     }
 
     public func appendRealtimePCM(_ data: Data) {
@@ -206,8 +208,14 @@ public final class DictationSessionCoordinator {
 
     @discardableResult
     public func handleShortcutEvent(_ event: ShortcutEvent) -> ShortcutAction {
-        let mode = configProvider().activationMode
-        let action = shortcutController.handle(event, activationMode: mode)
+        let cfg = configProvider()
+        let effectiveEvent: ShortcutEvent
+        if case .primaryUp(let nowMs, let enabled) = event {
+            effectiveEvent = .primaryUp(nowMs: nowMs, doubleTapEnabled: enabled && cfg.doubleTapLatchEnabled)
+        } else {
+            effectiveEvent = event
+        }
+        let action = shortcutController.handle(effectiveEvent, activationMode: cfg.activationMode)
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()
@@ -286,6 +294,8 @@ public final class DictationSessionCoordinator {
         }
         realtimeSessionToken &+= 1
         let token = realtimeSessionToken
+        pendingRealtimeMetrics = nil
+        activeMetricsSession = (token, mode)
         let rtConfig = MaiRealtimeConfig(baseURL: creds.baseURL, apiKey: apiKey)
         let client = realtimeClientFactory(rtConfig) { [weak self] prev in
             Task { @MainActor in
@@ -344,6 +354,8 @@ public final class DictationSessionCoordinator {
     func cancelRunningClientOnly() {
         let client = activeRealtimeClient
         realtimeSessionToken &+= 1
+        pendingRealtimeMetrics = nil
+        activeMetricsSession = nil
         activeDemoEngine = nil
         activeRealtimeClient = nil
         activeEngineMode = nil

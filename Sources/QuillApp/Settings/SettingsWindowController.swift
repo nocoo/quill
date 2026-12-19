@@ -29,9 +29,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         )
         let host = NSHostingController(rootView: rootView)
         window = NSWindow(contentViewController: host)
-        window.title = "Quill 偏好设置"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.title = "Quill"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = SettingsTheme.canvasNSColor
+        window.isOpaque = true
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 820, height: 580)
+        window.setContentSize(NSSize(width: 920, height: 700))
         window.center()
         super.init()
         window.delegate = self

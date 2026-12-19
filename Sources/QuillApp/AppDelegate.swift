@@ -21,9 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var warmStatus: WarmConnectionStatus = .cold
     var settingsWindow: SettingsWindowController?
     weak var activeSettingsVM: SettingsViewModel?
+    var lastHotwordStatusText: String = "暂无提取记录"
     var demoTimer: DispatchSourceTimer?
     var elapsedTimer: DispatchSourceTimer?
     var chordTimer: DispatchSourceTimer?
+    var doubleTapTimer: DispatchSourceTimer?
     var permissionPollTimer: DispatchSourceTimer?
     var menuBarWaveTimer: DispatchSourceTimer?
     var activeFinishTask: Task<Void, Never>?
@@ -97,14 +99,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return MainActor.assumeIsolated { NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode) }
             },
             realtimeClientFactory: { [weak self] config, onPreview in
-                MaiRealtimeStreamClient(
+                let token = MainActor.assumeIsolated { self?.coordinator.currentRealtimeSessionToken ?? 0 }
+                return MaiRealtimeStreamClient(
                     config: config,
                     transport: capturedNetwork,
                     warmPool: capturedPool,
                     onPreview: onPreview
                 ) { [weak self] metrics in
                     Task { @MainActor in
-                        self?.coordinator.recordLatencyMetrics(metrics)
+                        self?.coordinator.recordRealtimeMetrics(metrics, forToken: token)
                         self?.refreshTelemetryUI()
                     }
                 }
@@ -124,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.activeSettingsVM?.refreshHotwords()
         }
         coordinator.onHotwordStatus = { [weak self] status in
+            self?.lastHotwordStatusText = status
             self?.activeSettingsVM?.updateHotwordStatus(status)
         }
         coordinator.onPhaseChanged = { [weak self] in
@@ -173,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await pool.prewarm(config: rtConfig) }
     }
 
-    private func startHotkeyMonitor() {
+    func startHotkeyMonitor(refreshUI: Bool = true) {
         let cfg = (try? store.loadConfig()) ?? QuillConfig()
         let status = hotkeyAdapter.start(
             primary: cfg.primaryShortcut,
@@ -182,37 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in self?.handleShortcut(event) }
         }
         permissionsAdapter.updateHotkeyBackend(status)
-        activeSettingsVM?.refreshPermissions()
-    }
-
-    private func refreshPermissionsAndReattach() {
-        let snap = permissionsAdapter.snapshot()
-        if snap.accessibilityTrusted && snap.hotkeyBackend == .unavailable {
-            startHotkeyMonitor()
+        if refreshUI {
+            activeSettingsVM?.refreshPermissions()
         }
-        activeSettingsVM?.refreshPermissions()
-        syncPermissionPollTimer()
-    }
-
-    func syncPermissionPollTimer() {
-        let needsPoll = activeSettingsVM != nil || !permissionsAdapter.snapshot().canInterceptGlobalHotkey
-        if !needsPoll {
-            stopPermissionPollTimer()
-            return
-        }
-        guard permissionPollTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
-        }
-        permissionPollTimer = timer
-        timer.resume()
-    }
-
-    private func stopPermissionPollTimer() {
-        permissionPollTimer?.cancel()
-        permissionPollTimer = nil
     }
 
     func handleShortcut(_ event: ShortcutEvent) {
@@ -228,7 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshMenuBarIcon()
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
             activateConnectedSession(initialDelayMs: 420)
+        case .armDoubleTapTimer(let windowMs):
+            startDoubleTapTimer(afterMs: windowMs)
         case .latchToHandsFree:
+            cancelDoubleTapTimer()
             activateConnectedSession(initialDelayMs: 360, updatePassthrough: true)
         case .finishAndTranscribe:
             finishSession()
@@ -314,9 +293,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.presentFinishOutcome(outcome)
                 self.prewarmRealtimeIfNeeded()
             }
-        } else {
+        } else if coordinator.activeEngineMode == .demo {
             let outcome = coordinator.finishActiveDemo()
             presentFinishOutcome(outcome)
+        } else if let outcome = coordinator.lastOutcome {
+            presentFinishOutcome(outcome)
+        } else {
+            islandController.scheduleCollapse()
         }
     }
 

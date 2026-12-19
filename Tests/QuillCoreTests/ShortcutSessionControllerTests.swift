@@ -55,6 +55,12 @@ struct ShortcutSessionControllerTests {
 
         _ = ctrl.handle(.modifierPrimaryDown(nowMs: 1_000))
         #expect(ctrl.handle(.primaryUp(nowMs: 1_050, doubleTapEnabled: true)) == .armDoubleTapTimer(windowMs: 280))
+        #expect(ctrl.handle(.doubleTapTimeout(usableSpeechMs: 240)) == .discardAccidentalTap)
+        #expect(ctrl.state == .idle)
+
+        _ = ctrl.handle(.modifierPrimaryDown(nowMs: 1_400))
+        #expect(ctrl.handle(.chordGraceTimeout(nowMs: 1_530)) == .promoteToLockedDictationAndConnect(generation: 3))
+        #expect(ctrl.handle(.primaryUp(nowMs: 1_650, doubleTapEnabled: true)) == .armDoubleTapTimer(windowMs: 280))
         #expect(ctrl.handle(.doubleTapTimeout(usableSpeechMs: 240)) ==
             .finishAndTranscribe(isCommand: false, generation: 3))
     }

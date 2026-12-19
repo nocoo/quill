@@ -9,11 +9,15 @@ public final class SettingsViewModel {
     public private(set) var larkyKeyStatus: String = "未配置"
     public private(set) var lastInsertionDiagnostic: String = "暂无插入记录"
     public private(set) var warmStatusText: String = "待机"
+    public private(set) var warmStatusState: WarmConnectionStatus = .cold
     public private(set) var lastLatencySummary: String = "暂无记录"
+    public private(set) var recentLatencies: [RealtimeLatencyMetrics] = []
+    public private(set) var telemetry = SettingsTelemetrySummary.empty
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
     public private(set) var hotwords: [String] = []
     public private(set) var hotwordStatusText: String = "暂无提取记录"
+    public var selectedTab: SettingsTab = .overview
     public var statusMessage: String?
     public var keyFeedbackMessage: String?
 
@@ -26,6 +30,7 @@ public final class SettingsViewModel {
     private let credentialProvider: (any LarkyCredentialProviding)?
     private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
     private let diagnosticProvider: (@Sendable () -> String)?
+    private var probeGeneration: UInt64 = 0
 
     public init(
         store: any QuillConfigStoreProviding,
@@ -57,7 +62,12 @@ public final class SettingsViewModel {
     }
 
     public func reload() {
+        let oldBaseURL = config.larkyBaseURL
+        let oldMode = config.engineMode
         config = (try? store.loadConfig()) ?? config
+        if config.larkyBaseURL != oldBaseURL || config.engineMode != oldMode {
+            invalidateProbe()
+        }
         permissions = permissionsReader()
         refreshCredentialStatus()
         refreshHotwords()
@@ -93,15 +103,35 @@ public final class SettingsViewModel {
     }
 
     public func refreshPermissions() {
-        permissions = permissionsReader()
+        applyPermissionsSnapshot(permissionsReader())
+    }
+
+    public func applyPermissionsSnapshot(_ snapshot: PermissionsSnapshot) {
+        permissions = snapshot
         if let diagnosticProvider {
             lastInsertionDiagnostic = diagnosticProvider()
         }
     }
 
-    public func updateTelemetry(warmStatus: String, latencySummary: String) {
+    public var isCredentialConfigured: Bool {
+        larkyKeyStatus != "未配置"
+    }
+
+    public var gatewayHost: String {
+        SettingsTelemetrySummary.gatewayHost(from: config.larkyBaseURL)
+    }
+
+    public func updateTelemetry(
+        warmStatus: String,
+        warmState: WarmConnectionStatus = .cold,
+        latencySummary: String,
+        recentLatencies: [RealtimeLatencyMetrics] = []
+    ) {
         warmStatusText = warmStatus
+        warmStatusState = warmState
         lastLatencySummary = latencySummary
+        self.recentLatencies = recentLatencies
+        telemetry = SettingsTelemetrySummary(metrics: recentLatencies)
     }
 
     public func refreshCredentialStatus() {
@@ -123,6 +153,9 @@ public final class SettingsViewModel {
                 try cfg.apply(key: key, value: value)
             }
             statusMessage = nil
+            if key == "larkyBaseURL" || key == "engineMode" {
+                invalidateProbe()
+            }
             if key == "larkyBaseURL" {
                 refreshCredentialStatus()
             }
@@ -166,6 +199,7 @@ public final class SettingsViewModel {
         do {
             let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
             try credentialProvider.saveKey(trimmed, forOrigin: origin)
+            invalidateProbe()
             keyFeedbackMessage = "已安全写入钥匙串（绑定 \(origin)）"
             refreshCredentialStatus()
         } catch {
@@ -178,6 +212,7 @@ public final class SettingsViewModel {
         do {
             let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
             try credentialProvider.deleteKey(forOrigin: origin)
+            invalidateProbe()
             keyFeedbackMessage = "已清除钥匙串中的 Key"
             refreshCredentialStatus()
         } catch {
@@ -187,11 +222,19 @@ public final class SettingsViewModel {
 
     public func runRealtimeProbe() async {
         guard let probeRunner, !isProbing else { return }
+        probeGeneration &+= 1
+        let expectedGeneration = probeGeneration
         isProbing = true
         let currentConfig = config
         let report = await probeRunner(currentConfig)
-        probeReport = report
         isProbing = false
+        guard expectedGeneration == probeGeneration else { return }
+        probeReport = report
+    }
+
+    private func invalidateProbe() {
+        probeGeneration &+= 1
+        probeReport = nil
     }
 
     public func handleMicrophoneButton() {
