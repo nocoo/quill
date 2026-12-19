@@ -84,6 +84,8 @@ final class NotchIslandController {
     }
 
     func scheduleCollapse(after delaySeconds: Double = 0.20) {
+        panel?.ignoresMouseEvents = true
+        hostingView?.activeHitRect = .zero
         let generation = vm.mountGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
             MainActor.assumeIsolated {
