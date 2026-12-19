@@ -227,6 +227,36 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(rescued == .pastedHID && coordinator.lastInsertedText == "低音量识别成功")
     }
 
+    @Test("rtOnly preserves a late handshake rejection over the finish timeout")
+    @MainActor
+    func rtOnlyHandshakeRejectedAfterStop() async {
+        let snap = Self.makeSnapshot()
+        let client = FakeRealtimeClient()
+        client.startError = TransportError.handshakeRejected(statusCode: 403, errorCode: "ip_not_allowed", message: nil)
+        client.finishResult = .failed("handshakeTimeout")
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in client },
+            credentialProvider: StubCredentialProvider(
+                resolved: ResolvedLarkyCredentials(baseURL: "https://example.test", apiKey: "stub", source: .envFile)
+            )
+        )
+
+        coordinator.handleShortcutEvent(.uiStartTap)
+        coordinator.handleShortcutEvent(.uiStopTap)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while coordinator.islandVM.isConnecting && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(!coordinator.islandVM.isConnecting)
+        #expect(coordinator.currentShortcutState == .refining(isCommand: false))
+        #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
+        let message = DictationSessionCoordinator.formatRealtimeError("ip_not_allowed")
+        #expect(coordinator.islandVM.phase == .feedback(message: message, tone: .error))
+        #expect(coordinator.currentShortcutState == .idle)
+    }
+
     @Test("rtOnly mode handles empty transcript, 403, timeout, and cancel")
     @MainActor
     func rtOnlyGatewayErrorsAndCancel() async {

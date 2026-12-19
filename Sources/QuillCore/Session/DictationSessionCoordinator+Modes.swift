@@ -230,13 +230,17 @@ extension DictationSessionCoordinator {
                 await MainActor.run {
                     guard let self, token == self.realtimeSessionToken else { return }
                     self.islandVM.isConnecting = false
-                    if case .refining = self.currentShortcutState { return }
                     if self.activeEngineMode == .hybrid && self.batchClientFactory != nil {
                         self.islandVM.isBatchFallback = true
                         Task { await client.abort() }
                         return
                     }
                     let msg = Self.formatRealtimeError("\(error)")
+                    if case .refining = self.currentShortcutState {
+                        self.realtimeStartError = msg
+                        Task { await client.abort() }
+                        return
+                    }
                     self.abortToIdle()
                     self.realtimeStartError = msg
                     _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
@@ -269,7 +273,7 @@ extension DictationSessionCoordinator {
             _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         case .failed(let reason):
-            let msg = Self.formatRealtimeError(realtimeStartError ?? reason)
+            let msg = realtimeStartError ?? Self.formatRealtimeError(reason)
             resetActiveSessionState()
             _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
