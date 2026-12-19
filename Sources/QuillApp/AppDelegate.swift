@@ -122,6 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             _ = try? self.store.updateVocabulary { $0.merge(terms) }
             self.activeSettingsVM?.refreshHotwords()
         }
+        coordinator.onHotwordStatus = { [weak self] status in
+            self?.activeSettingsVM?.updateHotwordStatus(status)
+        }
         coordinator.onPhaseChanged = { [weak self] in
             self?.islandController.updateMousePassthrough()
             self?.refreshMenuBarIcon()

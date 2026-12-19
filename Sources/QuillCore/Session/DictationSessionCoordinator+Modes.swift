@@ -175,6 +175,7 @@ extension DictationSessionCoordinator {
             strategyLabel: "RT即刻上屏"
         ))
         presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
+        scheduleHotwordExtraction(from: text)
         return outcome
     }
 
@@ -229,15 +230,24 @@ extension DictationSessionCoordinator {
         guard let postProcessor, let onHotwordsExtracted else { return }
         let config = configProvider()
         let existing = vocabularyProvider?() ?? []
+        let candidates = MagpieCleanupClient.harvestHotwordCandidates(from: text, existing: existing)
+        guard !candidates.isEmpty else {
+            onHotwordStatus?("上次提取：无新候选词（当前仅扫英文/技术标识）")
+            return
+        }
+        let statusCB = onHotwordStatus
         Task.detached(priority: .utility) {
             let extracted = await postProcessor.extractHotwords(
                 from: text,
                 existing: existing,
                 config: config
             )
-            guard !extracted.isEmpty else { return }
             await MainActor.run {
-                onHotwordsExtracted(extracted)
+                if !extracted.isEmpty {
+                    onHotwordsExtracted(extracted)
+                }
+                let detail = extracted.isEmpty ? "无高置信度热词" : extracted.joined(separator: ", ")
+                statusCB?("上次提取：候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）")
             }
         }
     }

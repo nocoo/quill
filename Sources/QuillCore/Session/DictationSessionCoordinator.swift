@@ -55,6 +55,7 @@ public final class DictationSessionCoordinator {
     let postProcessor: (any TranscriptPostProcessor)?
     let vocabularyProvider: (@Sendable () -> [String])?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
+    public var onHotwordStatus: (@MainActor (String) -> Void)?
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient

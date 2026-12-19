@@ -13,6 +13,7 @@ public final class SettingsViewModel {
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
     public private(set) var hotwords: [String] = []
+    public private(set) var hotwordStatusText: String = "暂无提取记录"
     public var statusMessage: String?
     public var keyFeedbackMessage: String?
 
@@ -64,6 +65,10 @@ public final class SettingsViewModel {
 
     public func refreshHotwords() {
         hotwords = (try? hotwordStore?.loadVocabulary().terms) ?? []
+    }
+
+    public func updateHotwordStatus(_ status: String) {
+        hotwordStatusText = status
     }
 
     public func addHotword(_ raw: String) {

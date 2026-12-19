@@ -367,6 +367,8 @@ struct RealtimeCoordinatorAndSettingsTests {
         settingsVM.addHotword("Quill")
         settingsVM.clearHotwords()
         #expect(settingsVM.hotwords.isEmpty)
+        settingsVM.updateHotwordStatus("上次提取：候选 2 → 保留 1（Larky）")
+        #expect(settingsVM.hotwordStatusText.contains("Larky"))
         settingsVM.updateTelemetry(warmStatus: "已预热", latencySummary: "复用 · 建连 0ms")
         #expect(settingsVM.warmStatusText == "已预热" && settingsVM.lastLatencySummary.contains("0ms"))
         let snap = Self.makeSnapshot()

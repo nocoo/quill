@@ -180,7 +180,7 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
               response.statusCode == 200 else {
             return []
         }
-        return Self.parseHotwordAnswers(from: response.body, candidates: candidates, minConfidence: 0.75)
+        return Self.parseHotwordAnswers(from: response.body, candidates: candidates, minConfidence: 0.62)
     }
 }
 

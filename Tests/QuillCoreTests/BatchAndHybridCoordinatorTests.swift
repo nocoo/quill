@@ -228,6 +228,7 @@ struct BatchAndHybridCoordinatorTests {
         final class Box: @unchecked Sendable {
             var phrases: [String] = []
             var saved: [String] = []
+            var status: String = ""
         }
         let box = Box()
         let coord = DictationSessionCoordinator(
@@ -248,6 +249,7 @@ struct BatchAndHybridCoordinatorTests {
             credentialProvider: Self.okCreds
         )
         coord.onHotwordsExtracted = { terms in box.saved = terms }
+        coord.onHotwordStatus = { msg in box.status = msg }
         _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = coord.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
         backend.generation = coord.currentGeneration
@@ -259,5 +261,6 @@ struct BatchAndHybridCoordinatorTests {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         #expect(box.saved == ["Larky"])
+        #expect(box.status.contains("Larky"))
     }
 }

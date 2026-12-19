@@ -301,6 +301,9 @@ private extension SettingsRootView {
                 Text("每次听写结束后由 Magpie gemini-decision-2 后台提取专有名词并自动注入后续 Batch 2.5 与纠错请求。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Text(vm.hotwordStatusText)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
                 HStack {
                     TextField("手动添加热词（如 Larky、SwiftPM）", text: $hotwordDraft)
                         .onSubmit { submitHotword() }
