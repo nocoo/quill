@@ -39,10 +39,12 @@ extension AppDelegate {
 
     func statusMenuTitle() -> String {
         let mode = (try? store.loadConfig().engineMode) ?? .demo
-        if mode == .demo {
-            return "Quill 就绪（本地演示 M1）"
+        switch mode {
+        case .demo: return "Quill 就绪（本地演示 M1）"
+        case .rtOnly: return "MAI-2-RT · \(warmStatusLabel())"
+        case .batchOnly: return "MAI-2.5 Batch 就绪"
+        case .hybrid: return "双擎 Hybrid · \(warmStatusLabel())"
         }
-        return "MAI-2-RT · \(warmStatusLabel())"
     }
 
     func warmStatusLabel() -> String {
@@ -61,13 +63,13 @@ extension AppDelegate {
     }
 
     func refreshMenuBarIcon() {
-        let active = coordinator.isRealtimeSessionActive || isAudioRunning
+        let active = coordinator.isCloudSessionActive || isAudioRunning
         statusItem?.button?.image = Self.makeTemplateIcon(active: active)
         toggleDictationItem?.title = active ? "停止听写并插入光标" : "开始语音听写"
     }
 
     @objc func toggleDictationAction() {
-        if coordinator.isRealtimeSessionActive || isAudioRunning {
+        if coordinator.isCloudSessionActive || isAudioRunning {
             handleShortcut(.uiStopTap)
         } else {
             let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1_000.0)

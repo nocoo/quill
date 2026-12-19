@@ -106,6 +106,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             },
+            batchClientFactory: { config in
+                MaiBatchTranscribeClient(config: config, transport: capturedNetwork)
+            },
+            postProcessor: MagpieCleanupClient(transport: capturedNetwork),
             pasteSettleDelay: { usleep(30_000) },
             restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
             credentialProvider: credentialStore
@@ -144,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !paths.isTestMode else { return }
         let cfg = (try? store.loadConfig()) ?? QuillConfig()
         let pool = warmPool
-        guard cfg.engineMode != .demo else {
+        guard cfg.engineMode == .rtOnly || cfg.engineMode == .hybrid else {
             Task { await pool.invalidate() }
             return
         }
@@ -270,16 +274,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finishSession() {
         stopTimers()
         hotkeyAdapter.setEscapeActive(false)
-        let summary = audioAdapter.finish()
+        let mode = coordinator.activeEngineMode
+        let needsWAV = mode == .batchOnly || mode == .hybrid
+        let summary = audioAdapter.finish(includeWAV: needsWAV)
         isAudioRunning = false
         pendingPCMFrames.removeAll(keepingCapacity: true)
-        if coordinator.isRealtimeSessionActive {
+        if coordinator.isCloudSessionActive {
             Task { @MainActor in
                 let outcome = await self.coordinator.finishActiveSession(
                     tailPCM: summary.tailChunk,
+                    wavData: summary.wavData,
                     passesSpeechGate: summary.passesSpeechGate,
                     pcmByteCount: summary.pcmByteCount
                 )
+                self.refreshTelemetryUI()
                 self.presentFinishOutcome(outcome)
                 self.prewarmRealtimeIfNeeded()
             }

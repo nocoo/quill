@@ -134,6 +134,12 @@ public enum EngineMode: String, Codable, Sendable, Equatable, CaseIterable {
     case hybrid
 }
 
+public enum HybridMergeStrategy: String, Codable, Sendable, Equatable, CaseIterable {
+    case llmMerge
+    case decisionSelect
+    case preferBatch
+}
+
 public enum IslandDisplayMode: String, Codable, Sendable, Equatable, CaseIterable {
     case followFocusedScreen
     case primaryScreen
@@ -144,12 +150,13 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public static let defaultDemoPhrase = "你好，这是 Quill 灵动岛的流畅实时演示。"
     public static let defaultLarkyBaseURL = "https://larky.hexly.ai/mai"
     public static let defaultLLMBaseURL = "http://127.0.0.1:3425/v1"
-    public static let defaultLLMModel = "group/coding"
+    public static let defaultLLMModel = "group/steering"
     public static let defaultLLMTimeoutMs = 5_000
 
     public var schemaVersion: Int
     public var larkyBaseURL: String
     public var engineMode: EngineMode
+    public var hybridMergeStrategy: HybridMergeStrategy
     public var llmEnabled: Bool
     public var llmBaseURL: String
     public var llmModel: String
@@ -168,6 +175,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         schemaVersion: Int = QuillConfig.currentSchemaVersion,
         larkyBaseURL: String = QuillConfig.defaultLarkyBaseURL,
         engineMode: EngineMode = .demo,
+        hybridMergeStrategy: HybridMergeStrategy = .llmMerge,
         llmEnabled: Bool = false,
         llmBaseURL: String = QuillConfig.defaultLLMBaseURL,
         llmModel: String = QuillConfig.defaultLLMModel,
@@ -185,6 +193,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.schemaVersion = schemaVersion
         self.larkyBaseURL = larkyBaseURL
         self.engineMode = engineMode
+        self.hybridMergeStrategy = hybridMergeStrategy
         self.llmEnabled = llmEnabled
         self.llmBaseURL = llmBaseURL
         self.llmModel = llmModel
@@ -222,37 +231,63 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         guard (try? LarkyEndpointResolver.resolve(larkyBaseURL)) != nil else {
             throw ConfigError.invalidValue(key: "larkyBaseURL", value: larkyBaseURL)
         }
+        guard (try? LarkyEndpointResolver.resolve(llmBaseURL)) != nil else {
+            throw ConfigError.invalidValue(key: "llmBaseURL", value: llmBaseURL)
+        }
     }
 
     public mutating func apply(key: String, value: String) throws {
         var candidate = self
-        if try candidate.applyScalar(key: key, value: value) {
+        if try candidate.applyScalar(key: key, value: value)
+            || candidate.applyEnumKey(key: key, value: value)
+            || candidate.applyLLMKey(key: key, value: value) {
             try candidate.validate()
             self = candidate
             return
         }
+        throw ConfigError.unknownKey(key)
+    }
+
+    private mutating func applyEnumKey(key: String, value: String) throws -> Bool {
         switch key {
         case "engineMode":
-            candidate.engineMode = try Self.parseRaw(EngineMode.self, key: key, value: value)
+            engineMode = try Self.parseRaw(EngineMode.self, key: key, value: value)
+        case "hybridMergeStrategy":
+            hybridMergeStrategy = try Self.parseRaw(HybridMergeStrategy.self, key: key, value: value)
         case "activationMode":
-            candidate.activationMode = try Self.parseRaw(ActivationMode.self, key: key, value: value)
+            activationMode = try Self.parseRaw(ActivationMode.self, key: key, value: value)
         case "primaryShortcut":
             guard let spec = ShortcutSpec.parseCLI(value) else {
                 throw ConfigError.invalidValue(key: key, value: value)
             }
-            candidate.primaryShortcut = spec
+            primaryShortcut = spec
         case "commandShortcut":
             guard let spec = ShortcutSpec.parseCLI(value) else {
                 throw ConfigError.invalidValue(key: key, value: value)
             }
-            candidate.commandShortcut = spec
+            commandShortcut = spec
         case "islandDisplayMode":
-            candidate.islandDisplayMode = try Self.parseRaw(IslandDisplayMode.self, key: key, value: value)
+            islandDisplayMode = try Self.parseRaw(IslandDisplayMode.self, key: key, value: value)
         default:
-            throw ConfigError.unknownKey(key)
+            return false
         }
-        try candidate.validate()
-        self = candidate
+        return true
+    }
+
+    private mutating func applyLLMKey(key: String, value: String) throws -> Bool {
+        switch key {
+        case "llmBaseURL":
+            llmBaseURL = value
+        case "llmModel":
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw ConfigError.invalidValue(key: key, value: value)
+            }
+            llmModel = trimmed
+        default:
+            return false
+        }
+        return true
     }
 
     private mutating func applyScalar(key: String, value: String) throws -> Bool {

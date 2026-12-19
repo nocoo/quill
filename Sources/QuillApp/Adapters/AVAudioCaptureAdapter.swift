@@ -7,6 +7,7 @@ struct AudioCaptureFinishSummary: Sendable, Equatable {
     let passesSpeechGate: Bool
     let pcmByteCount: Int
     let tailChunk: Data?
+    let wavData: Data?
 }
 
 // Realtime audio tap writes exclusively into the pre-allocated lock-free SPSC ring.
@@ -57,7 +58,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         startConsumerTimer()
     }
 
-    func finish() -> AudioCaptureFinishSummary {
+    func finish(includeWAV: Bool = false) -> AudioCaptureFinishSummary {
         stopConsumerTimer()
         var drained: [AudioRingFrame] = []
         controlQueue.sync { [weak self] in
@@ -67,7 +68,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             drained = self.ring.drain(through: sealed.sealedWriteSeq, activeSessionEpoch: sealed.sessionEpoch)
             _ = self.ring.advanceSessionEpoch()
         }
-        var summary = AudioCaptureFinishSummary(passesSpeechGate: false, pcmByteCount: 0, tailChunk: nil)
+        var summary = AudioCaptureFinishSummary(passesSpeechGate: false, pcmByteCount: 0, tailChunk: nil, wavData: nil)
         consumerQueue.sync {
             self.processFramesLocked(drained, allowSegmentCommit: false)
             let tail = self.resampler.flushTail()
@@ -76,10 +77,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             }
             let remainingTail = self.pendingPCMBytes.isEmpty ? nil : Data(self.pendingPCMBytes)
             self.pendingPCMBytes.removeAll(keepingCapacity: true)
+            let wav = includeWAV && self.accumulator.pcmByteCount > 0 ? self.accumulator.finalizedWAVData() : nil
             summary = AudioCaptureFinishSummary(
                 passesSpeechGate: self.accumulator.passesSpeechGate,
                 pcmByteCount: self.accumulator.pcmByteCount,
-                tailChunk: remainingTail
+                tailChunk: remainingTail,
+                wavData: wav
             )
             self.resetPipelineStateLocked()
             self.onSpectrum = nil

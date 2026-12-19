@@ -133,8 +133,12 @@ struct LarkyEndpointAndCredsTests {
         }
         let req = EphemeralNetworkAdapter.makeRequest(url: url, headers: ["api-key": "test"], timeoutSeconds: 5)
         #expect(req.value(forHTTPHeaderField: "api-key") == "test")
+        #expect(req.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Quill/") == true)
         await #expect(throws: TransportError.testModeBlocksExternalHost("larky.hexly.ai")) {
             _ = try await adapter.connect(url: url, headers: [:], timeoutSeconds: 1)
+        }
+        await #expect(throws: TransportError.testModeBlocksExternalHost("larky.hexly.ai")) {
+            _ = try await adapter.post(url: url, headers: [:], body: Data(), timeoutSeconds: 1)
         }
         let diag = await adapter.diagnoseHTTP(url: url, headers: [:], timeoutSeconds: 1)
         #expect(diag == nil)
@@ -192,6 +196,18 @@ struct LarkyEndpointAndCredsTests {
         }
         let result = await adapter.diagnoseHTTP(url: httpURL, headers: ["api-key": "test"], timeoutSeconds: 3)
         #expect(result?.statusCode == 403)
+        if let postServer = Self.startOneShotHTTP403Server() {
+            defer { close(postServer.fd) }
+            if let postURL = URL(string: "http://127.0.0.1:\(postServer.port)/v1/chat/completions") {
+                let posted = try await adapter.post(
+                    url: postURL,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data("{}".utf8),
+                    timeoutSeconds: 3
+                )
+                #expect(posted.statusCode == 403)
+            }
+        }
         let ws = try await adapter.connect(url: wsURL, headers: ["api-key": "test"], timeoutSeconds: 2)
         ws.close(normal: true)
     }

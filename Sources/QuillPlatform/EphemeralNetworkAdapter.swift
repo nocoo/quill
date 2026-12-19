@@ -49,7 +49,7 @@ private final class URLSessionWebSocketWrapper: RealtimeWebSocketSession, @unche
     }
 }
 
-public final class EphemeralNetworkAdapter: RealtimeWebSocketTransport, @unchecked Sendable {
+public final class EphemeralNetworkAdapter: RealtimeWebSocketTransport, BatchHTTPTransport, @unchecked Sendable {
     private let isTestMode: Bool
     private let delegate = NoRedirectSessionDelegate()
     private let session: URLSession
@@ -65,6 +65,7 @@ public final class EphemeralNetworkAdapter: RealtimeWebSocketTransport, @uncheck
 
     public static func makeRequest(url: URL, headers: [String: String], timeoutSeconds: TimeInterval) -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
+        request.setValue("Quill/\(QuillVersion.current) (macOS)", forHTTPHeaderField: "User-Agent")
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -110,6 +111,23 @@ public final class EphemeralNetworkAdapter: RealtimeWebSocketTransport, @uncheck
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else {
             return nil
+        }
+        return (http.statusCode, data)
+    }
+
+    public func post(
+        url: URL,
+        headers: [String: String],
+        body: Data,
+        timeoutSeconds: TimeInterval
+    ) async throws -> (statusCode: Int, body: Data) {
+        try ensureAllowedInCurrentMode(url: url)
+        var request = Self.makeRequest(url: url, headers: headers, timeoutSeconds: timeoutSeconds)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw TransportError.invalidResponse
         }
         return (http.statusCode, data)
     }

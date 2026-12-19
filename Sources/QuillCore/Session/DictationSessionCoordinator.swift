@@ -40,17 +40,19 @@ public final class DictationSessionCoordinator {
     public let networkGuard: any NetworkRequestGuard
     public private(set) var lastInsertedText: String?
     public private(set) var lastOutcome: InsertionOutcome?
-    public private(set) var activeEngineMode: EngineMode?
+    public internal(set) var activeEngineMode: EngineMode?
     public private(set) var lastLatencyMetrics: RealtimeLatencyMetrics?
     public var onPhaseChanged: (@MainActor () -> Void)?
 
     private var shortcutController = ShortcutSessionController()
     private let insertionEngine: TextInsertionEngine
-    private let configProvider: @Sendable () -> QuillConfig
-    private let snapshotProvider: @Sendable () -> TargetIdentitySnapshot
+    let configProvider: @Sendable () -> QuillConfig
+    let snapshotProvider: @Sendable () -> TargetIdentitySnapshot
     private let insertionBackend: any TextInsertionBackend
-    private let geometryProvider: @Sendable () -> IslandVisualGeometry?
-    private let credentialProvider: (any LarkyCredentialProviding)?
+    let geometryProvider: @Sendable () -> IslandVisualGeometry?
+    let credentialProvider: (any LarkyCredentialProviding)?
+    let batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)?
+    let postProcessor: (any TranscriptPostProcessor)?
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient
@@ -58,11 +60,11 @@ public final class DictationSessionCoordinator {
     private let pasteSettleDelay: @Sendable () -> Void
     private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
-    private var capturedSnapshot: TargetIdentitySnapshot?
+    var capturedSnapshot: TargetIdentitySnapshot?
     private var activeDemoEngine: DemoMockEngine?
-    private var activeRealtimeClient: (any RealtimeDictationClient)?
-    private var realtimeStartError: String?
-    private var realtimeSessionToken: UInt64 = 0
+    var activeRealtimeClient: (any RealtimeDictationClient)?
+    var realtimeStartError: String?
+    var realtimeSessionToken: UInt64 = 0
     private var demoStepIndex = 0
 
     public init(
@@ -77,6 +79,8 @@ public final class DictationSessionCoordinator {
             @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
             -> any RealtimeDictationClient
         )? = nil,
+        batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)? = nil,
+        postProcessor: (any TranscriptPostProcessor)? = nil,
         pasteSettleDelay: @escaping @Sendable () -> Void = {},
         restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
         credentialProvider: (any LarkyCredentialProviding)? = nil
@@ -90,13 +94,20 @@ public final class DictationSessionCoordinator {
         self.geometryProvider = geometryProvider
         self.credentialProvider = credentialProvider
         self.realtimeClientFactory = realtimeClientFactory
+        self.batchClientFactory = batchClientFactory
+        self.postProcessor = postProcessor
         self.pasteSettleDelay = pasteSettleDelay
         self.restoreScheduler = restoreScheduler
     }
 
     public var currentShortcutState: ShortcutSessionState { shortcutController.state }
     public var currentGeneration: UInt64 { shortcutController.sessionGeneration }
-    public var isRealtimeSessionActive: Bool { activeEngineMode == .rtOnly && activeRealtimeClient != nil }
+    public var isRealtimeSessionActive: Bool {
+        (activeEngineMode == .rtOnly || activeEngineMode == .hybrid) && activeRealtimeClient != nil
+    }
+    public var isCloudSessionActive: Bool {
+        activeEngineMode == .rtOnly || activeEngineMode == .batchOnly || activeEngineMode == .hybrid
+    }
 
     public func startManualDemo() {
         beginDemoSession(isLatched: true)
@@ -149,36 +160,33 @@ public final class DictationSessionCoordinator {
 
     public func finishActiveSession(
         tailPCM: Data? = nil,
+        wavData: Data? = nil,
         passesSpeechGate: Bool = true,
         pcmByteCount: Int = 0
     ) async -> InsertionOutcome {
-        guard activeEngineMode == .rtOnly else {
+        switch activeEngineMode {
+        case .rtOnly:
+            return await finishRealtimeOnlySession(
+                tailPCM: tailPCM,
+                passesSpeechGate: passesSpeechGate,
+                pcmByteCount: pcmByteCount
+            )
+        case .batchOnly:
+            return await finishBatchOnlySession(
+                wavData: wavData,
+                passesSpeechGate: passesSpeechGate,
+                pcmByteCount: pcmByteCount
+            )
+        case .hybrid:
+            return await finishHybridSession(
+                tailPCM: tailPCM,
+                wavData: wavData,
+                passesSpeechGate: passesSpeechGate,
+                pcmByteCount: pcmByteCount
+            )
+        default:
             return finishActiveDemo()
         }
-        guard let client = activeRealtimeClient else {
-            let msg = realtimeStartError ?? "实时连接尚未就绪"
-            resetActiveSessionState()
-            _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        }
-        let token = realtimeSessionToken
-        let hasCloudText = !islandVM.preview.combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasEnoughAudio = pcmByteCount >= 6_400 // >= 200ms @ 16kHz Int16 mono
-        // Never discard a live session when cloud ASR already produced text or substantial audio arrived.
-        if !passesSpeechGate && !hasCloudText && !hasEnoughAudio {
-            await client.abort()
-            guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
-            resetActiveSessionState()
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        }
-        if let tailPCM, !tailPCM.isEmpty {
-            await client.appendPCM(tailPCM)
-        }
-        islandVM.phase = .refining
-        let result = await client.finish()
-        guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
-        return handleRealtimeResult(result)
     }
 
     public func cancelActiveSession() {
@@ -202,7 +210,7 @@ public final class DictationSessionCoordinator {
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
             beginConfiguredSession(isLatched: false)
         case .latchToHandsFree:
-            if activeDemoEngine == nil && activeRealtimeClient == nil {
+            if activeDemoEngine == nil && activeRealtimeClient == nil && activeEngineMode != .batchOnly {
                 beginConfiguredSession(isLatched: true)
             } else {
                 islandVM.isLatched = true
@@ -229,9 +237,10 @@ public final class DictationSessionCoordinator {
         switch config.engineMode {
         case .demo:
             beginDemoSession(isLatched: isLatched)
-        case .rtOnly, .batchOnly, .hybrid:
-            // M2 strictly runs MAI-Transcribe-2-RT only; batch 2.5 and LLM land in M3.
-            beginRealtimeSession(config: config, isLatched: isLatched)
+        case .rtOnly, .hybrid:
+            beginRealtimeSession(config: config, mode: config.engineMode, isLatched: isLatched)
+        case .batchOnly:
+            beginBatchOnlySession(config: config, isLatched: isLatched)
         }
     }
 
@@ -247,9 +256,9 @@ public final class DictationSessionCoordinator {
         islandVM.isLatched = isLatched
     }
 
-    private func beginRealtimeSession(config: QuillConfig, isLatched: Bool) {
+    private func beginRealtimeSession(config: QuillConfig, mode: EngineMode, isLatched: Bool) {
         cancelRunningClientOnly()
-        activeEngineMode = .rtOnly
+        activeEngineMode = mode
         let base = capturedSnapshot ?? snapshotProvider()
         capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
         guard let credentialProvider, let realtimeClientFactory else {
@@ -293,53 +302,7 @@ public final class DictationSessionCoordinator {
         launchRealtimeClient(client, token: token)
     }
 
-    private func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
-        Task { [weak self] in
-            do {
-                try await client.start()
-                await MainActor.run {
-                    guard let self, token == self.realtimeSessionToken else { return }
-                    self.islandVM.isConnecting = false
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self, token == self.realtimeSessionToken else { return }
-                    self.islandVM.isConnecting = false
-                    let msg = Self.formatRealtimeError("\(error)")
-                    self.realtimeStartError = msg
-                    _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
-                    self.onPhaseChanged?()
-                }
-            }
-        }
-    }
-
-    private func handleRealtimeResult(_ result: RealtimeTranscriptResult) -> InsertionOutcome {
-        switch result {
-        case .usable(let rawText, let completeness):
-            let text = TextNormalizer.cleanRealtimeOutput(rawText)
-            guard !text.isEmpty else {
-                resetActiveSessionState()
-                _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
-                return .deniedNoWrite(.cancelled)
-            }
-            let outcome = performInsertion(text: text)
-            resetActiveSessionState()
-            presentInsertionFeedback(outcome: outcome, text: text, partialWarning: completeness == .partial)
-            return outcome
-        case .empty:
-            resetActiveSessionState()
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        case .failed(let reason):
-            let msg = Self.formatRealtimeError(realtimeStartError ?? reason)
-            resetActiveSessionState()
-            _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        }
-    }
-
-    private func performInsertion(text: String) -> InsertionOutcome {
+    func performInsertion(text: String) -> InsertionOutcome {
         let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(shortcutController.sessionGeneration)
         let outcome = insertionEngine.insert(
             text: text,
@@ -353,7 +316,7 @@ public final class DictationSessionCoordinator {
         return outcome
     }
 
-    private func resetActiveSessionState() {
+    func resetActiveSessionState() {
         realtimeSessionToken &+= 1
         activeDemoEngine = nil
         activeRealtimeClient = nil
@@ -363,12 +326,12 @@ public final class DictationSessionCoordinator {
         _ = shortcutController.handle(.sessionFinished)
     }
 
-    private func abortToIdle() {
+    func abortToIdle() {
         cancelRunningClientOnly()
         _ = shortcutController.handle(.escapeDown(isAutoRepeat: false))
     }
 
-    private func cancelRunningClientOnly() {
+    func cancelRunningClientOnly() {
         let client = activeRealtimeClient
         realtimeSessionToken &+= 1
         activeDemoEngine = nil

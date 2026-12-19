@@ -12,15 +12,36 @@ public struct RealtimeLatencyMetrics: Sendable, Equatable {
     public let firstTextMs: Int?
     public let finishMs: Int
     public let reusedConnection: Bool
+    public let batchMs: Int?
+    public let llmMs: Int?
+    public let strategyLabel: String?
 
-    public init(connectMs: Int, firstTextMs: Int?, finishMs: Int, reusedConnection: Bool) {
+    public init(
+        connectMs: Int,
+        firstTextMs: Int?,
+        finishMs: Int,
+        reusedConnection: Bool,
+        batchMs: Int? = nil,
+        llmMs: Int? = nil,
+        strategyLabel: String? = nil
+    ) {
         self.connectMs = connectMs
         self.firstTextMs = firstTextMs
         self.finishMs = finishMs
         self.reusedConnection = reusedConnection
+        self.batchMs = batchMs
+        self.llmMs = llmMs
+        self.strategyLabel = strategyLabel
     }
 
     public var summaryText: String {
+        if let strategyLabel {
+            var parts = [strategyLabel]
+            if let batchMs { parts.append("Batch \(batchMs)ms") }
+            if let llmMs { parts.append("整理 \(llmMs)ms") }
+            if finishMs > 0 { parts.append("总收尾 \(finishMs)ms") }
+            return parts.joined(separator: " · ")
+        }
         let mode = reusedConnection ? "复用" : "新建"
         let first = firstTextMs.map { "\($0)ms" } ?? "-"
         return "\(mode) · 建连 \(connectMs)ms · 首字 \(first) · 收尾 \(finishMs)ms"

@@ -51,6 +51,9 @@ struct QuillModelsTests {
         try cfg.apply(key: "historyLimit", value: "25")
         try cfg.apply(key: "llmTimeoutMs", value: "3000")
         try cfg.apply(key: "engineMode", value: "rtOnly")
+        try cfg.apply(key: "hybridMergeStrategy", value: "decisionSelect")
+        try cfg.apply(key: "llmModel", value: "group/steering")
+        try cfg.apply(key: "llmBaseURL", value: "http://127.0.0.1:3425/v1")
         try cfg.apply(key: "primaryShortcut", value: "optionSpace")
         try cfg.apply(key: "commandShortcut", value: "rightCommand")
         try cfg.apply(key: "islandDisplayMode", value: "primaryScreen")
@@ -61,6 +64,9 @@ struct QuillModelsTests {
         #expect(cfg.historyLimit == 25)
         #expect(cfg.llmTimeoutMs == 3_000)
         #expect(cfg.engineMode == .rtOnly)
+        #expect(cfg.hybridMergeStrategy == .decisionSelect)
+        #expect(cfg.llmModel == "group/steering")
+        #expect(cfg.llmBaseURL == "http://127.0.0.1:3425/v1")
         #expect(cfg.primaryShortcut == .optionSpace)
         #expect(cfg.commandShortcut.keyCode == 54)
         #expect(cfg.islandDisplayMode == .primaryScreen)
@@ -92,6 +98,9 @@ struct QuillModelsTests {
             InvalidConfigCase("llmTimeoutMs", "bad"),
             InvalidConfigCase("llmTimeoutMs", "500"),
             InvalidConfigCase("engineMode", "nope"),
+            InvalidConfigCase("hybridMergeStrategy", "nope"),
+            InvalidConfigCase("llmModel", "   "),
+            InvalidConfigCase("llmBaseURL", "http://evil.example.com"),
             InvalidConfigCase("primaryShortcut", "nope"),
             InvalidConfigCase("doubleTapLatchEnabled", "maybe"),
             InvalidConfigCase("demoPhrase", "   ")

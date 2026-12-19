@@ -1,0 +1,183 @@
+import Foundation
+import QuillCore
+import Testing
+
+private struct CoordBatchStub: BatchTranscriptionClient {
+    let result: RealtimeTranscriptResult
+    func transcribe(wavData: Data) async -> RealtimeTranscriptResult { result }
+}
+
+private struct CoordRTStub: RealtimeDictationClient {
+    let result: RealtimeTranscriptResult
+    func start() async throws {}
+    func appendPCM(_ data: Data) async {}
+    func commitSegment() async {}
+    func finish() async -> RealtimeTranscriptResult { result }
+    func abort() async {}
+}
+
+private struct CoordProcStub: TranscriptPostProcessor {
+    let cleanupResult: CleanupResult
+    let decisionResult: CleanupResult
+    func cleanup(rtText: String?, batchText: String?, config: QuillConfig, vocabulary: [String]) async
+        -> CleanupResult { cleanupResult }
+    func selectWithDecision(rtText: String, batchText: String, config: QuillConfig, vocabulary: [String]) async
+        -> CleanupResult { decisionResult }
+}
+
+private struct CoordCredsStub: LarkyCredentialProviding {
+    let resolved: ResolvedLarkyCredentials
+    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials { resolved }
+    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
+    func deleteKey(forOrigin origin: String) throws {}
+}
+
+@Suite("BatchAndHybridCoordinator")
+struct BatchAndHybridCoordinatorTests {
+    private static let okCreds = CoordCredsStub(
+        resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
+    )
+    private static let proc = CoordProcStub(
+        cleanupResult: CleanupResult(text: "最终润色稿", outcome: .cleaned, latencyMs: 110),
+        decisionResult: CleanupResult(text: "决策稿", outcome: .decisionSelected, latencyMs: 80)
+    )
+
+    private static func makeSnapshot(generation: UInt64 = 0) -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: generation,
+            pid: 77,
+            windowToken: "win",
+            elementToken: "el",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
+        )
+    }
+
+    @Test("coordinator runs batchOnly without live preview and hybrid concurrently")
+    @MainActor
+    func coordinatorBatchAndHybridHappyPaths() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let batchCoord = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: true, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "批处理原稿", completeness: .complete)) },
+            postProcessor: Self.proc,
+            credentialProvider: Self.okCreds
+        )
+        _ = batchCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = batchCoord.handleShortcutEvent(.primaryUp(nowMs: 80, doubleTapEnabled: false))
+        #expect(batchCoord.activeEngineMode == .batchOnly && batchCoord.islandVM.phase == .listeningCompact)
+        backend.generation = batchCoord.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: batchCoord.currentGeneration)
+        _ = batchCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 400))
+        let batchOutcome = await batchCoord.finishActiveSession(wavData: Data([1, 2, 3]), pcmByteCount: 8_000)
+        #expect(batchOutcome == .pastedHID && batchCoord.lastInsertedText == "最终润色稿")
+        #expect(batchCoord.lastLatencyMetrics?.summaryText.contains("Batch+LLM") == true)
+
+        let hybridCoord = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .hybrid, llmEnabled: true, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .usable(text: "RT稿", completeness: .complete)) },
+            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "Batch稿", completeness: .complete)) },
+            postProcessor: Self.proc,
+            credentialProvider: Self.okCreds
+        )
+        _ = hybridCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = hybridCoord.handleShortcutEvent(.primaryUp(nowMs: 80, doubleTapEnabled: false))
+        backend.generation = hybridCoord.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: hybridCoord.currentGeneration)
+        _ = hybridCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 500))
+        let hybridOutcome = await hybridCoord.finishActiveSession(
+            tailPCM: Data([1, 2]),
+            wavData: Data([3, 4]),
+            pcmByteCount: 8_000
+        )
+        #expect(hybridOutcome == .pastedHID && hybridCoord.lastInsertedText == "最终润色稿")
+        #expect(hybridCoord.lastLatencyMetrics?.summaryText.contains("Hybrid+LLM融合") == true)
+    }
+
+    @Test("coordinator guards batchOnly missing config, missing key, and silence")
+    @MainActor
+    func coordinatorBatchGuards() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let noFactory = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil }
+        )
+        _ = noFactory.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = noFactory.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        if case .feedback(_, .error) = noFactory.islandVM.phase {} else {
+            Issue.record("Expected batch unconfigured error")
+        }
+
+        let noKey = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
+            credentialProvider: CoordCredsStub(
+                resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
+            )
+        )
+        _ = noKey.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = noKey.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        if case .feedback(_, .warning) = noKey.islandVM.phase {} else {
+            Issue.record("Expected missing key warning")
+        }
+
+        let silentBatch = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
+            credentialProvider: Self.okCreds
+        )
+        _ = silentBatch.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = silentBatch.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        let res = await silentBatch.finishActiveSession(wavData: nil, passesSpeechGate: false, pcmByteCount: 0)
+        #expect(res == .deniedNoWrite(.cancelled))
+    }
+
+    @Test("coordinator guards hybrid silence and missing batch client")
+    @MainActor
+    func coordinatorHybridGuards() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let silentHybrid = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .empty) },
+            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
+            credentialProvider: Self.okCreds
+        )
+        _ = silentHybrid.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = silentHybrid.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        let s2 = await silentHybrid.finishActiveSession(wavData: nil, passesSpeechGate: false, pcmByteCount: 0)
+        #expect(s2 == .deniedNoWrite(.cancelled))
+
+        let noBatch = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            credentialProvider: Self.okCreds
+        )
+        _ = noBatch.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        let s3 = await noBatch.finishActiveSession(wavData: Data([1, 2]), passesSpeechGate: true, pcmByteCount: 8_000)
+        #expect(s3 == .deniedNoWrite(.cancelled))
+    }
+}

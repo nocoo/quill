@@ -163,7 +163,7 @@ struct SettingsRootView: View {
 
     private var engineTab: some View {
         Form {
-            Section("识别引擎模式 (M2)") {
+            Section("识别引擎模式 (M3)") {
                 Picker("当前模式", selection: Binding(
                     get: { vm.config.engineMode },
                     set: {
@@ -172,11 +172,39 @@ struct SettingsRootView: View {
                     }
                 )) {
                     Text("本地演示 (M1 离线)").tag(EngineMode.demo)
-                    Text("实时流式 MAI-2-RT (M2)").tag(EngineMode.rtOnly)
+                    Text("实时流式 MAI-2-RT").tag(EngineMode.rtOnly)
+                    Text("纯批处理 MAI-2.5（无中间词）").tag(EngineMode.batchOnly)
+                    Text("双擎混合 RT + Batch 2.5").tag(EngineMode.hybrid)
                 }
-                Text("Batch 2.5、Hybrid 双擎与快速 LLM 纠错将在 M3 启用；M2 不会静默回退。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if vm.config.engineMode == .hybrid {
+                    Picker("双路融合策略", selection: Binding(
+                        get: { vm.config.hybridMergeStrategy },
+                        set: {
+                            vm.applyConfig(key: "hybridMergeStrategy", value: $0.rawValue)
+                            onConfigChanged()
+                        }
+                    )) {
+                        Text("LLM 融合纠错 (推荐)").tag(HybridMergeStrategy.llmMerge)
+                        Text("Decision 模型逐句优选 (gemini-decision-2)").tag(HybridMergeStrategy.decisionSelect)
+                        Text("优先 Batch 2.5").tag(HybridMergeStrategy.preferBatch)
+                    }
+                }
+                if vm.config.engineMode == .batchOnly || vm.config.engineMode == .hybrid {
+                    Toggle("启用 Magpie 快速模型去口糊与纠错", isOn: Binding(
+                        get: { vm.config.llmEnabled },
+                        set: { vm.applyConfig(key: "llmEnabled", value: $0 ? "true" : "false") }
+                    ))
+                    Picker("快速模型", selection: Binding(
+                        get: { vm.config.llmModel },
+                        set: { vm.applyConfig(key: "llmModel", value: $0) }
+                    )) {
+                        Text("group/steering（实测 ~0.25–0.35s）").tag("group/steering")
+                        Text("auto/glm-5.3-flash（~1.0s）").tag("auto/glm-5.3-flash")
+                        Text("auto/minimax-m3.1-flash（~1.1s）").tag("auto/minimax-m3.1-flash")
+                        Text("auto/deepseek-v4-pro（~1.2s）").tag("auto/deepseek-v4-pro")
+                        Text("group/coding（较慢）").tag("group/coding")
+                    }
+                }
             }
 
             Section("Larky 网关与 API Key（仅存钥匙串或 ~/.config/larky/keys/quill.env）") {
@@ -228,7 +256,7 @@ struct SettingsRootView: View {
                     }
                     .controlSize(.small)
                     Spacer()
-                    Text("快速 LLM (M3): \(vm.config.llmModel)")
+                    Text("快速 LLM: \(vm.config.llmModel)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -238,26 +266,6 @@ struct SettingsRootView: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    private func probeSummaryView(_ report: LarkyProbeReport) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            let rtLabel = report.isRealtimeOK
-                ? "OK · \(report.maiRealtime.latencyMs ?? 0) ms"
-                : "失败 · \(report.maiRealtime.errorCode ?? "error")"
-            LabeledContent("MAI-Transcribe-2-RT", value: rtLabel)
-                .foregroundStyle(report.isRealtimeOK ? .green : .red)
-            if report.maiRealtime.errorCode == "ip_not_allowed" {
-                Text("网关返回 403 ip_not_allowed：请确认 Larky 白名单包含当前 IPv4 与 IPv6 /64 前缀。")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            LabeledContent("MAI-Transcribe-2.5", value: "M3 待启用 (\(report.maiBatch25.status))")
-                .foregroundStyle(.secondary)
-            LabeledContent("Magpie 快速 LLM", value: "M3 待启用 (\(report.fastLlm.status))")
-                .foregroundStyle(.secondary)
-        }
-        .font(.callout)
     }
 
     private var vocabularyTab: some View {
@@ -289,8 +297,30 @@ struct SettingsRootView: View {
         }
         .formStyle(.grouped)
     }
+}
 
-    private var hotkeyStatusText: String {
+private extension SettingsRootView {
+    func probeSummaryView(_ report: LarkyProbeReport) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let rtLabel = report.isRealtimeOK
+                ? "OK · \(report.maiRealtime.latencyMs ?? 0) ms"
+                : "失败 · \(report.maiRealtime.errorCode ?? "error")"
+            LabeledContent("MAI-Transcribe-2-RT", value: rtLabel)
+                .foregroundStyle(report.isRealtimeOK ? .green : .red)
+            if report.maiRealtime.errorCode == "ip_not_allowed" {
+                Text("网关返回 403 ip_not_allowed：请确认 Larky 白名单包含当前 IPv4 与 IPv6 /64 前缀。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            LabeledContent("MAI-Transcribe-2.5", value: "已接入 (\(report.maiBatch25.status))")
+                .foregroundStyle(.secondary)
+            LabeledContent("Magpie 快速 LLM", value: "已接入 (\(report.fastLlm.status))")
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
+    }
+
+    var hotkeyStatusText: String {
         switch vm.permissions.hotkeyBackend {
         case .hidTap: "HID 拦截已就绪"
         case .sessionTapFallback: "Session 拦截已就绪"
@@ -298,7 +328,7 @@ struct SettingsRootView: View {
         }
     }
 
-    private func permissionRow(
+    func permissionRow(
         title: String,
         isReady: Bool,
         status: String,

@@ -44,3 +44,8 @@ public protocol RealtimeWebSocketTransport: Sendable {
     func diagnoseHTTP(url: URL, headers: [String: String], timeoutSeconds: TimeInterval) async
         -> (statusCode: Int, body: Data)?
 }
+
+public protocol BatchHTTPTransport: Sendable {
+    func post(url: URL, headers: [String: String], body: Data, timeoutSeconds: TimeInterval) async throws
+        -> (statusCode: Int, body: Data)
+}
