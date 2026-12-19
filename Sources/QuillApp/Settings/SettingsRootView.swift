@@ -298,7 +298,7 @@ private extension SettingsRootView {
     var hotwordManagerSection: some View {
         Form {
             Section("自动提取热词（\(vm.hotwords.count) / \(HotwordVocabulary.maxTerms)）") {
-                Text("每次听写结束后由 Magpie gemini-decision-2 后台提取专有名词并自动注入后续 Batch 2.5 与纠错请求。")
+                Text("每次听写结束后由 group/fast 整理并提词（中英均支持），再经 gemini-decision-2 判定入库；即刻上屏亦后台透明完成。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(vm.hotwordStatusText)

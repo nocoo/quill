@@ -5,12 +5,20 @@ public struct DualEngineOutcome: Sendable, Equatable {
     public let batchMs: Int?
     public let llmMs: Int?
     public let strategyLabel: String
+    public let candidateTerms: [String]
 
-    public init(result: RealtimeTranscriptResult, batchMs: Int?, llmMs: Int?, strategyLabel: String) {
+    public init(
+        result: RealtimeTranscriptResult,
+        batchMs: Int?,
+        llmMs: Int?,
+        strategyLabel: String,
+        candidateTerms: [String] = []
+    ) {
         self.result = result
         self.batchMs = batchMs
         self.llmMs = llmMs
         self.strategyLabel = strategyLabel
+        self.candidateTerms = candidateTerms
     }
 }
 
@@ -50,7 +58,8 @@ public enum DualEnginePostProcessor {
             result: .usable(text: cleaned.text, completeness: completeness),
             batchMs: batchMs,
             llmMs: llmMs,
-            strategyLabel: label
+            strategyLabel: label,
+            candidateTerms: cleaned.candidateTerms
         )
     }
 
@@ -97,7 +106,8 @@ public enum DualEnginePostProcessor {
             result: .usable(text: text, completeness: completeness),
             batchMs: batchMs,
             llmMs: llmMs,
-            strategyLabel: label
+            strategyLabel: label,
+            candidateTerms: cleaned.candidateTerms
         )
     }
 
@@ -122,7 +132,7 @@ public enum DualEnginePostProcessor {
                 vocabulary: req.vocabulary
             )
             let label = res.outcome == .cleaned ? "Hybrid+LLM融合" : "Hybrid(回退)"
-            return wrap(req, text: res.text, llmMs: res.latencyMs, label: label)
+            return wrap(req, text: res.text, llmMs: res.latencyMs, label: label, terms: res.candidateTerms)
         case .decisionSelect:
             let res = await postProcessor.selectWithDecision(
                 rtText: req.rt,
@@ -142,16 +152,23 @@ public enum DualEnginePostProcessor {
             )
             let llmMs = res.outcome == .skipped ? nil : res.latencyMs
             let label = res.outcome == .cleaned ? "Hybrid(Batch+LLM)" : "Hybrid(Batch)"
-            return wrap(req, text: res.text, llmMs: llmMs, label: label)
+            return wrap(req, text: res.text, llmMs: llmMs, label: label, terms: res.candidateTerms)
         }
     }
 
-    private static func wrap(_ req: MergeRequest, text: String, llmMs: Int?, label: String) -> DualEngineOutcome {
+    private static func wrap(
+        _ req: MergeRequest,
+        text: String,
+        llmMs: Int?,
+        label: String,
+        terms: [String] = []
+    ) -> DualEngineOutcome {
         DualEngineOutcome(
             result: .usable(text: text, completeness: req.completeness),
             batchMs: req.batchMs,
             llmMs: llmMs,
-            strategyLabel: label
+            strategyLabel: label,
+            candidateTerms: terms
         )
     }
 

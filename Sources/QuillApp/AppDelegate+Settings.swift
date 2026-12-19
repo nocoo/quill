@@ -5,8 +5,9 @@ import QuillPlatform
 
 extension AppDelegate {
     func commitStreamingNow() {
-        activeFinishTask?.cancel()
+        // Detach rather than cancel so group/fast + gemini-decision-2 still finish transparently in the background.
         activeFinishTask = nil
+        finishGeneration &+= 1
         stopTimers()
         hotkeyAdapter.setEscapeActive(false)
         let outcome = coordinator.commitStreamingPreviewNow()

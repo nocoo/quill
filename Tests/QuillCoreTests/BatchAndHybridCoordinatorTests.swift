@@ -24,9 +24,12 @@ private struct CoordProcStub: TranscriptPostProcessor {
         -> CleanupResult { cleanupResult }
     func selectWithDecision(rtText: String, batchText: String, config: QuillConfig, vocabulary: [String]) async
         -> CleanupResult { decisionResult }
-    func extractHotwords(from text: String, existing: [String], config: QuillConfig) async -> [String] {
-        extractedHotwords
-    }
+    func extractHotwords(
+        from text: String,
+        proposedTerms: [String],
+        existing: [String],
+        config: QuillConfig
+    ) async -> [String] { extractedHotwords }
 }
 
 private struct CoordCredsStub: LarkyCredentialProviding {
@@ -262,5 +265,56 @@ struct BatchAndHybridCoordinatorTests {
         }
         #expect(box.saved == ["Larky"])
         #expect(box.status.contains("Larky"))
+    }
+
+    @Test("detached hybrid finish runs shadow fast+decision hotword pipeline without double insertion")
+    @MainActor
+    func shadowHotwordPipelineAfterSkip() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        final class Box: @unchecked Sendable { var saved: [String] = [] }
+        struct SlowBatchStub: BatchTranscriptionClient {
+            func transcribe(wavData: Data) async -> RealtimeTranscriptResult {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                return .usable(text: "灵动岛和飞书通知", completeness: .complete)
+            }
+        }
+        let box = Box()
+        let proc = CoordProcStub(
+            cleanupResult: CleanupResult(
+                text: "灵动岛和飞书通知",
+                outcome: .cleaned,
+                latencyMs: 15,
+                candidateTerms: ["灵动岛", "飞书"]
+            ),
+            decisionResult: CleanupResult(text: "决策稿", outcome: .decisionSelected, latencyMs: 10),
+            extractedHotwords: ["灵动岛", "飞书"]
+        )
+        let coord = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .usable(text: "流式文字", completeness: .complete)) },
+            batchClientFactory: { _ in SlowBatchStub() },
+            postProcessor: proc,
+            credentialProvider: Self.okCreds
+        )
+        coord.onHotwordsExtracted = { box.saved = $0 }
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = coord.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        backend.generation = coord.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coord.currentGeneration)
+        coord.islandVM.preview = RealtimeTranscriptPreview(confirmed: "流式文字", hypothesis: "")
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 250))
+        let finishTask = Task { @MainActor in
+            await coord.finishActiveSession(wavData: Data([1, 2]), passesSpeechGate: true, pcmByteCount: 8_000)
+        }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 320))
+        #expect(coord.commitStreamingPreviewNow() == .pastedHID && coord.lastInsertedText == "流式文字")
+        #expect(await finishTask.value == .deniedNoWrite(.cancelled) && coord.lastInsertedText == "流式文字")
+        for _ in 0..<25 where box.saved.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(box.saved == ["灵动岛", "飞书"])
     }
 }

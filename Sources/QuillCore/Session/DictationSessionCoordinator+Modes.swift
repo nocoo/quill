@@ -84,17 +84,7 @@ extension DictationSessionCoordinator {
             config: config,
             vocabulary: vocabulary
         )
-        guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
-        recordLatencyMetrics(RealtimeLatencyMetrics(
-            connectMs: 0,
-            firstTextMs: nil,
-            finishMs: max(0, Int(Date().timeIntervalSince(start) * 1_000.0)),
-            reusedConnection: false,
-            batchMs: outcome.batchMs,
-            llmMs: outcome.llmMs,
-            strategyLabel: outcome.strategyLabel
-        ))
-        return handleRealtimeResult(outcome.result)
+        return finalizeDualOutcome(outcome, token: token, startedAt: start, isHybrid: false)
     }
 
     func finishHybridSession(
@@ -132,7 +122,6 @@ extension DictationSessionCoordinator {
             client: batchClient
         )
         let (rtResult, (batchResult, batchMs)) = await (rtTask, batchTask)
-        guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
         let outcome = await DualEnginePostProcessor.runHybrid(
             rtResult: rtResult,
             batchResult: batchResult,
@@ -141,17 +130,39 @@ extension DictationSessionCoordinator {
             config: config,
             vocabulary: vocabularyProvider?() ?? []
         )
-        guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
+        return finalizeDualOutcome(outcome, token: token, startedAt: start, isHybrid: true)
+    }
+
+    private func finalizeDualOutcome(
+        _ outcome: DualEngineOutcome,
+        token: UInt64,
+        startedAt: Date,
+        isHybrid: Bool
+    ) -> InsertionOutcome {
+        let ranFast = isHybrid
+            ? outcome.strategyLabel.contains("LLM")
+            : !(outcome.candidateTerms.isEmpty && outcome.llmMs == nil)
+        // Shadow path: if user already committed streaming text, finish fast+decision silently with zero cursor write.
+        guard token == realtimeSessionToken else {
+            if case .usable(let finalText, _) = outcome.result {
+                scheduleHotwordExtraction(
+                    from: finalText,
+                    proposedTerms: outcome.candidateTerms,
+                    needsFastPass: !ranFast
+                )
+            }
+            return .deniedNoWrite(.cancelled)
+        }
         recordLatencyMetrics(RealtimeLatencyMetrics(
-            connectMs: lastLatencyMetrics?.connectMs ?? 0,
-            firstTextMs: lastLatencyMetrics?.firstTextMs,
-            finishMs: max(0, Int(Date().timeIntervalSince(start) * 1_000.0)),
-            reusedConnection: lastLatencyMetrics?.reusedConnection ?? false,
+            connectMs: isHybrid ? (lastLatencyMetrics?.connectMs ?? 0) : 0,
+            firstTextMs: isHybrid ? lastLatencyMetrics?.firstTextMs : nil,
+            finishMs: max(0, Int(Date().timeIntervalSince(startedAt) * 1_000.0)),
+            reusedConnection: isHybrid ? (lastLatencyMetrics?.reusedConnection ?? false) : false,
             batchMs: outcome.batchMs,
             llmMs: outcome.llmMs,
             strategyLabel: outcome.strategyLabel
         ))
-        return handleRealtimeResult(outcome.result)
+        return handleRealtimeResult(outcome.result, proposedTerms: outcome.candidateTerms, needsFastPass: !ranFast)
     }
 
     public func commitStreamingPreviewNow() -> InsertionOutcome {
@@ -174,8 +185,12 @@ extension DictationSessionCoordinator {
             reusedConnection: lastLatencyMetrics?.reusedConnection ?? false,
             strategyLabel: "RT即刻上屏"
         ))
+        let hadCloudSession = activeEngineMode == .batchOnly || activeEngineMode == .hybrid
         presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
-        scheduleHotwordExtraction(from: text)
+        // For rtOnly there is no detached batch+fast task; run background fast+decision directly.
+        if !hadCloudSession {
+            scheduleHotwordExtraction(from: text, proposedTerms: [], needsFastPass: true)
+        }
         return outcome
     }
 
@@ -200,7 +215,11 @@ extension DictationSessionCoordinator {
         }
     }
 
-    func handleRealtimeResult(_ result: RealtimeTranscriptResult) -> InsertionOutcome {
+    func handleRealtimeResult(
+        _ result: RealtimeTranscriptResult,
+        proposedTerms: [String] = [],
+        needsFastPass: Bool = true
+    ) -> InsertionOutcome {
         switch result {
         case .usable(let rawText, let completeness):
             let text = TextNormalizer.cleanRealtimeOutput(rawText)
@@ -212,7 +231,7 @@ extension DictationSessionCoordinator {
             let outcome = performInsertion(text: text)
             resetActiveSessionState()
             presentInsertionFeedback(outcome: outcome, text: text, partialWarning: completeness == .partial)
-            scheduleHotwordExtraction(from: text)
+            scheduleHotwordExtraction(from: text, proposedTerms: proposedTerms, needsFastPass: needsFastPass)
             return outcome
         case .empty:
             resetActiveSessionState()
@@ -226,19 +245,40 @@ extension DictationSessionCoordinator {
         }
     }
 
-    private func scheduleHotwordExtraction(from text: String) {
+    private func scheduleHotwordExtraction(
+        from text: String,
+        proposedTerms: [String],
+        needsFastPass: Bool
+    ) {
         guard let postProcessor, let onHotwordsExtracted else { return }
         let config = configProvider()
         let existing = vocabularyProvider?() ?? []
-        let candidates = MagpieCleanupClient.harvestHotwordCandidates(from: text, existing: existing)
-        guard !candidates.isEmpty else {
-            onHotwordStatus?("上次提取：无新候选词（当前仅扫英文/技术标识）")
-            return
-        }
         let statusCB = onHotwordStatus
         Task.detached(priority: .utility) {
+            var workingText = text
+            var terms = proposedTerms
+            if needsFastPass {
+                let fast = await postProcessor.cleanup(
+                    rtText: nil,
+                    batchText: text,
+                    config: config,
+                    vocabulary: existing
+                )
+                if !fast.text.isEmpty { workingText = fast.text }
+                terms.append(contentsOf: fast.candidateTerms)
+            }
+            let candidates = MagpieCleanupClient.mergeHotwordCandidates(
+                proposed: terms,
+                transcript: workingText,
+                existing: existing
+            )
+            guard !candidates.isEmpty else {
+                await MainActor.run { statusCB?("上次提取：未发现新候选热词") }
+                return
+            }
             let extracted = await postProcessor.extractHotwords(
-                from: text,
+                from: workingText,
+                proposedTerms: terms,
                 existing: existing,
                 config: config
             )
@@ -246,7 +286,7 @@ extension DictationSessionCoordinator {
                 if !extracted.isEmpty {
                     onHotwordsExtracted(extracted)
                 }
-                let detail = extracted.isEmpty ? "无高置信度热词" : extracted.joined(separator: ", ")
+                let detail = extracted.isEmpty ? "Decision 未保留" : extracted.joined(separator: ", ")
                 statusCB?("上次提取：候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）")
             }
         }

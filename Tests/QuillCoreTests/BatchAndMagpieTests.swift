@@ -344,16 +344,33 @@ struct BatchAndMagpieTests {
         }
         let cfg = QuillConfig(llmBaseURL: "http://127.0.0.1:3425/v1")
         let kept = await MagpieCleanupClient(transport: okTransport)
-            .extractHotwords(from: text, existing: ["larky"], config: cfg)
+            .extractHotwords(from: text, proposedTerms: [], existing: ["larky"], config: cfg)
         #expect(kept == ["session.update"])
 
         let failTransport = StubBatchHTTPTransport { _, _, _ in (500, Data()) }
         let empty = await MagpieCleanupClient(transport: failTransport)
-            .extractHotwords(from: text, existing: [], config: cfg)
+            .extractHotwords(from: text, proposedTerms: [], existing: [], config: cfg)
         #expect(empty.isEmpty)
 
         let noCandidates = await MagpieCleanupClient(transport: okTransport)
-            .extractHotwords(from: "今天天气真好", existing: [], config: cfg)
+            .extractHotwords(from: "今天天气真好", proposedTerms: [], existing: [], config: cfg)
         #expect(noCandidates.isEmpty)
+
+        let parsedJSON = MagpieCleanupClient.parseCleanupPayload(
+            from: "{\"text\":\"灵动岛和飞书\",\"terms\":[\"灵动岛\",\"飞书\",\" \"]}"
+        )
+        #expect(parsedJSON.text == "灵动岛和飞书" && parsedJSON.terms == ["灵动岛", "飞书"])
+        let fenced = MagpieCleanupClient.parseCleanupPayload(
+            from: "```json\n{\"text\":\"Quill\",\"terms\":[\"Quill\"]}\n```"
+        )
+        #expect(fenced.text == "Quill" && fenced.terms == ["Quill"])
+        let plain = MagpieCleanupClient.parseCleanupPayload(from: "纯文本回退")
+        #expect(plain.text == "纯文本回退" && plain.terms.isEmpty)
+        let mergedCands = MagpieCleanupClient.mergeHotwordCandidates(
+            proposed: ["灵动岛", "Larky"],
+            transcript: "Larky 和 SwiftPM",
+            existing: ["larky"]
+        )
+        #expect(mergedCands == ["灵动岛", "SwiftPM"])
     }
 }

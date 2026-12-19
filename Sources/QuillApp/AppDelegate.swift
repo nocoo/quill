@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var permissionPollTimer: DispatchSourceTimer?
     var menuBarWaveTimer: DispatchSourceTimer?
     var activeFinishTask: Task<Void, Never>?
+    var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
 
@@ -241,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
             activeFinishTask?.cancel()
             activeFinishTask = nil
+            finishGeneration &+= 1
             stopTimers()
             pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(false)
@@ -288,8 +290,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishSession() {
         stopTimers()
-        activeFinishTask?.cancel()
         activeFinishTask = nil
+        finishGeneration &+= 1
+        let myGen = finishGeneration
         let mode = coordinator.activeEngineMode
         let needsWAV = mode == .batchOnly || mode == .hybrid
         let summary = audioAdapter.finish(includeWAV: needsWAV)
@@ -304,7 +307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     passesSpeechGate: summary.passesSpeechGate,
                     pcmByteCount: summary.pcmByteCount
                 )
-                guard !Task.isCancelled else { return }
+                // If user skipped waiting (commitStreamingNow), let shadow fast+decision finish with zero UI updates.
+                guard myGen == self.finishGeneration else { return }
                 self.activeFinishTask = nil
                 self.refreshTelemetryUI()
                 self.presentFinishOutcome(outcome)
