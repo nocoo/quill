@@ -86,6 +86,7 @@ public actor MaiRealtimeStreamClient {
     private let onPreview: @Sendable (RealtimeTranscriptPreview) -> Void
 
     private var session: (any RealtimeWebSocketSession)?
+    private var prewarmedSession: (any RealtimeWebSocketSession)?
     private var receiveTask: Task<Void, Never>?
     private var ledger = RealtimeCommitLedger()
     private var prebuffer: [Data] = []
@@ -98,14 +99,28 @@ public actor MaiRealtimeStreamClient {
     public init(
         config: MaiRealtimeConfig,
         transport: any RealtimeWebSocketTransport,
+        prewarmedSession: (any RealtimeWebSocketSession)? = nil,
         onPreview: @escaping @Sendable (RealtimeTranscriptPreview) -> Void = { _ in }
     ) {
         self.config = config
         self.transport = transport
+        self.prewarmedSession = prewarmedSession
         self.onPreview = onPreview
     }
 
     public func start() async throws {
+        if let warm = prewarmedSession {
+            prewarmedSession = nil
+            if aborted {
+                warm.close(normal: false)
+                return
+            }
+            session = warm
+            sessionReady = true
+            await flushPrebuffer()
+            receiveTask = Task { await self.receiveLoop(session: warm) }
+            return
+        }
         guard !config.apiKey.isEmpty else {
             throw TransportError.missingAPIKey
         }
@@ -276,7 +291,10 @@ public actor MaiRealtimeStreamClient {
             ledger.recordDelta(itemID: itemID, text: delta)
             onPreview(ledger.livePreview())
         } else if type.hasSuffix(".input_audio_transcription.intermediate") {
-            let text = (json["delta"] as? String) ?? (json["transcript"] as? String) ?? ""
+            let text = (json["intermediate"] as? String)
+                ?? (json["delta"] as? String)
+                ?? (json["transcript"] as? String)
+                ?? ""
             ledger.recordIntermediate(itemID: itemID, text: text)
             onPreview(ledger.livePreview())
         } else if type.hasSuffix(".input_audio_transcription.completed") {
