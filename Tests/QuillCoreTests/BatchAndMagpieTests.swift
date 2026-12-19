@@ -324,4 +324,36 @@ struct BatchAndMagpieTests {
         #expect(prefOut.strategyLabel == "Hybrid(Batch)")
         #expect(prefOut.result == .usable(text: "batch", completeness: .complete))
     }
+
+    @Test("Magpie extracts hotwords via gemini-decision-2 with confidence filter and stopword removal")
+    func magpieHotwordExtraction() async {
+        let text = "请把 Larky 的 session.update 接到 DualEngineCoordinator，and run swift test."
+        let candidates = MagpieCleanupClient.harvestHotwordCandidates(from: text, existing: ["larky"])
+        #expect(candidates == ["session.update", "DualEngineCoordinator", "swift"])
+
+        let okTransport = StubBatchHTTPTransport { url, _, _ in
+            #expect(url.path.hasSuffix("/decisions"))
+            let json = #"""
+            {"answers":[
+                {"choice":"keep","confidence":0.95},
+                {"choice":"keep","confidence":0.60},
+                {"choice":"drop","confidence":0.99}
+            ]}
+            """#
+            return (200, Data(json.utf8))
+        }
+        let cfg = QuillConfig(llmBaseURL: "http://127.0.0.1:3425/v1")
+        let kept = await MagpieCleanupClient(transport: okTransport)
+            .extractHotwords(from: text, existing: ["larky"], config: cfg)
+        #expect(kept == ["session.update"])
+
+        let failTransport = StubBatchHTTPTransport { _, _, _ in (500, Data()) }
+        let empty = await MagpieCleanupClient(transport: failTransport)
+            .extractHotwords(from: text, existing: [], config: cfg)
+        #expect(empty.isEmpty)
+
+        let noCandidates = await MagpieCleanupClient(transport: okTransport)
+            .extractHotwords(from: "今天天气真好", existing: [], config: cfg)
+        #expect(noCandidates.isEmpty)
+    }
 }

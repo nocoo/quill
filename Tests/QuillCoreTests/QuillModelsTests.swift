@@ -9,7 +9,7 @@ struct QuillModelsTests {
         let cfg = QuillConfig()
         #expect(cfg.schemaVersion == 1)
         #expect(cfg.engineMode == .demo)
-        #expect(cfg.llmEnabled == false)
+        #expect(cfg.llmEnabled == true)
         #expect(cfg.llmModel == "group/fast")
         #expect(cfg.llmTimeoutMs == 5_000)
         #expect(cfg.primaryShortcut == .defaultPrimary)
@@ -165,5 +165,21 @@ struct QuillModelsTests {
         #expect(QuillVersion.current == "0.1.0")
         #expect(QuillVersion.bundleIdentifier == "com.nocoo.quill")
         #expect(QuillVersion.cliBundleIdentifier == "com.nocoo.quill.cli")
+    }
+
+    @Test("hotword vocabulary merges, deduplicates case-insensitively, caps at 500, removes, and clears")
+    func hotwordVocabularyLifecycle() {
+        var vocab = HotwordVocabulary(terms: ["Larky", "  ", "larky"])
+        #expect(vocab.terms == ["Larky"])
+        let added = vocab.merge(["SwiftPM", "LARKY", "Quill"])
+        #expect(added == ["SwiftPM", "Quill"])
+        #expect(vocab.terms == ["Quill", "SwiftPM", "LARKY"])
+        vocab.remove("swiftpm")
+        #expect(vocab.terms == ["Quill", "LARKY"])
+        let bulk = (0..<520).map { "Term\($0)" }
+        _ = vocab.merge(bulk)
+        #expect(vocab.terms.count == HotwordVocabulary.maxTerms)
+        vocab.clear()
+        #expect(vocab.terms.isEmpty)
     }
 }

@@ -12,10 +12,12 @@ public final class SettingsViewModel {
     public private(set) var lastLatencySummary: String = "暂无记录"
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
+    public private(set) var hotwords: [String] = []
     public var statusMessage: String?
     public var keyFeedbackMessage: String?
 
     private let store: any QuillConfigStoreProviding
+    private let hotwordStore: (any HotwordStoreProviding)?
     private let permissionsReader: @Sendable () -> PermissionsSnapshot
     private let micRequester: @Sendable () -> Void
     private let axPrompter: @Sendable () -> Void
@@ -32,9 +34,11 @@ public final class SettingsViewModel {
         openSettings: @escaping @Sendable (PermissionAction) -> Void,
         probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)? = nil,
         diagnosticProvider: (@Sendable () -> String)? = nil,
-        credentialProvider: (any LarkyCredentialProviding)? = nil
+        credentialProvider: (any LarkyCredentialProviding)? = nil,
+        hotwordStore: (any HotwordStoreProviding)? = nil
     ) {
         self.store = store
+        self.hotwordStore = hotwordStore
         self.permissionsReader = permissionsReader
         self.micRequester = micRequester
         self.axPrompter = axPrompter
@@ -48,12 +52,39 @@ public final class SettingsViewModel {
             self.lastInsertionDiagnostic = diagnosticProvider()
         }
         refreshCredentialStatus()
+        refreshHotwords()
     }
 
     public func reload() {
         config = (try? store.loadConfig()) ?? config
         permissions = permissionsReader()
         refreshCredentialStatus()
+        refreshHotwords()
+    }
+
+    public func refreshHotwords() {
+        hotwords = (try? hotwordStore?.loadVocabulary().terms) ?? []
+    }
+
+    public func addHotword(_ raw: String) {
+        guard let hotwordStore else { return }
+        if let updated = try? hotwordStore.updateVocabulary({ $0.merge([raw]) }) {
+            hotwords = updated.terms
+        }
+    }
+
+    public func removeHotword(_ term: String) {
+        guard let hotwordStore else { return }
+        if let updated = try? hotwordStore.updateVocabulary({ $0.remove(term) }) {
+            hotwords = updated.terms
+        }
+    }
+
+    public func clearHotwords() {
+        guard let hotwordStore else { return }
+        if let updated = try? hotwordStore.updateVocabulary({ $0.clear() }) {
+            hotwords = updated.terms
+        }
     }
 
     public func refreshPermissions() {

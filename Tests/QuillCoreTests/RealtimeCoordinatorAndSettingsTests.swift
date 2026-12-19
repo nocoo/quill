@@ -332,10 +332,19 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(settingsVM.keyFeedbackMessage?.contains("清除失败") == true)
     }
 
-    @Test("records latency metrics and updates settings telemetry")
+    @Test("records latency metrics and updates settings telemetry and hotwords")
     @MainActor
     func telemetryAndMetrics() {
+        final class InMemoryHotwordStore: HotwordStoreProviding, @unchecked Sendable {
+            var vocab = HotwordVocabulary()
+            func loadVocabulary() throws -> HotwordVocabulary { vocab }
+            func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
+                try transform(&vocab)
+                return vocab
+            }
+        }
         let store = InMemoryConfigStore()
+        let hotwordStore = InMemoryHotwordStore()
         let settingsVM = SettingsViewModel(
             store: store,
             permissionsReader: {
@@ -348,8 +357,16 @@ struct RealtimeCoordinatorAndSettingsTests {
             },
             micRequester: {},
             axPrompter: {},
-            openSettings: { _ in }
+            openSettings: { _ in },
+            hotwordStore: hotwordStore
         )
+        settingsVM.addHotword("Larky")
+        #expect(settingsVM.hotwords == ["Larky"])
+        settingsVM.removeHotword("larky")
+        #expect(settingsVM.hotwords.isEmpty)
+        settingsVM.addHotword("Quill")
+        settingsVM.clearHotwords()
+        #expect(settingsVM.hotwords.isEmpty)
         settingsVM.updateTelemetry(warmStatus: "已预热", latencySummary: "复用 · 建连 0ms")
         #expect(settingsVM.warmStatusText == "已预热" && settingsVM.lastLatencySummary.contains("0ms"))
         let snap = Self.makeSnapshot()

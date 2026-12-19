@@ -59,5 +59,12 @@ struct QuillPlatformStoreTests {
         let cleaned = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         #expect(!cleaned.contains("history.json"))
         #expect(!cleaned.contains { $0.hasPrefix("history.corrupt-") })
+
+        #expect(try store.loadVocabulary().terms.isEmpty)
+        let saved = try store.updateVocabulary { $0.merge(["Larky", "SwiftPM"]) }
+        #expect(saved.terms == ["SwiftPM", "Larky"])
+        #expect(try store.loadVocabulary().terms == ["SwiftPM", "Larky"])
+        let perms = try FileManager.default.attributesOfItem(atPath: paths.vocabularyFile.path)[.posixPermissions]
+        #expect((perms as? Int) == 0o600)
     }
 }

@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import QuillCore
 
-public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStoreProviding {
+public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStoreProviding, HotwordStoreProviding {
     public let paths: QuillPaths
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -31,6 +31,23 @@ public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStore
                 try purgeHistoryFilesUnlocked()
             }
             return config
+        }
+    }
+
+    public func loadVocabulary() throws -> HotwordVocabulary {
+        try withExclusiveLock {
+            try loadVocabularyUnlocked()
+        }
+    }
+
+    @discardableResult
+    public func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
+        try withExclusiveLock {
+            var vocab = try loadVocabularyUnlocked()
+            try transform(&vocab)
+            let data = try encoder.encode(vocab)
+            try writeAtomicUnlocked(data: data, to: paths.vocabularyFile, tempPrefix: ".vocabulary.tmp-")
+            return vocab
         }
     }
 
@@ -96,9 +113,21 @@ public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStore
         }
     }
 
+    private func loadVocabularyUnlocked() throws -> HotwordVocabulary {
+        guard FileManager.default.fileExists(atPath: paths.vocabularyFile.path) else {
+            return HotwordVocabulary()
+        }
+        let data = try Data(contentsOf: paths.vocabularyFile)
+        return (try? decoder.decode(HotwordVocabulary.self, from: data)) ?? HotwordVocabulary()
+    }
+
     private func writeConfigUnlocked(_ config: QuillConfig) throws {
         let data = try encoder.encode(config)
-        let tempURL = paths.configDirectory.appendingPathComponent(".config.tmp-\(UUID().uuidString)")
+        try writeAtomicUnlocked(data: data, to: paths.configFile, tempPrefix: ".config.tmp-")
+    }
+
+    private func writeAtomicUnlocked(data: Data, to destination: URL, tempPrefix: String) throws {
+        let tempURL = paths.configDirectory.appendingPathComponent("\(tempPrefix)\(UUID().uuidString)")
         let fd = open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -123,9 +152,9 @@ public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStore
         }
         fsync(fd)
         fchmod(fd, S_IRUSR | S_IWUSR)
-        _ = try FileManager.default.replaceItemAt(paths.configFile, withItemAt: tempURL)
+        _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempURL)
         succeeded = true
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.configFile.path)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
     }
 
     private func purgeHistoryFilesUnlocked() throws {

@@ -53,6 +53,8 @@ public final class DictationSessionCoordinator {
     let credentialProvider: (any LarkyCredentialProviding)?
     let batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)?
     let postProcessor: (any TranscriptPostProcessor)?
+    let vocabularyProvider: (@Sendable () -> [String])?
+    public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient
@@ -81,6 +83,7 @@ public final class DictationSessionCoordinator {
         )? = nil,
         batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)? = nil,
         postProcessor: (any TranscriptPostProcessor)? = nil,
+        vocabularyProvider: (@Sendable () -> [String])? = nil,
         pasteSettleDelay: @escaping @Sendable () -> Void = {},
         restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
         credentialProvider: (any LarkyCredentialProviding)? = nil
@@ -96,6 +99,7 @@ public final class DictationSessionCoordinator {
         self.realtimeClientFactory = realtimeClientFactory
         self.batchClientFactory = batchClientFactory
         self.postProcessor = postProcessor
+        self.vocabularyProvider = vocabularyProvider
         self.pasteSettleDelay = pasteSettleDelay
         self.restoreScheduler = restoreScheduler
     }

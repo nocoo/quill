@@ -176,7 +176,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         larkyBaseURL: String = QuillConfig.defaultLarkyBaseURL,
         engineMode: EngineMode = .demo,
         hybridMergeStrategy: HybridMergeStrategy = .llmMerge,
-        llmEnabled: Bool = false,
+        llmEnabled: Bool = true,
         llmBaseURL: String = QuillConfig.defaultLLMBaseURL,
         llmModel: String = QuillConfig.defaultLLMModel,
         llmTimeoutMs: Int = QuillConfig.defaultLLMTimeoutMs,

@@ -95,7 +95,9 @@ extension AppDelegate {
 
     func refreshMenuBarIcon() {
         let active = coordinator.isCloudSessionActive || isAudioRunning
-        statusItem?.button?.image = Self.makeTemplateIcon(active: active)
+        let appearance = statusItem?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        statusItem?.button?.image = Self.makeTemplateIcon(active: active, isDarkAppearance: isDark)
         toggleDictationItem?.title = active ? "停止听写并插入光标" : "开始语音听写"
     }
 
@@ -258,14 +260,19 @@ extension AppDelegate {
                 return await LarkyProbeService.probeRealtime(credentials: creds, transport: capturedNetwork)
             },
             diagnosticProvider: { capturedAdapter.lastDiagnostic },
-            credentialProvider: capturedCreds
+            credentialProvider: capturedCreds,
+            hotwordStore: store
         )
     }
 
-    static func makeTemplateIcon(active: Bool = false) -> NSImage {
+    static func makeTemplateIcon(active: Bool = false, isDarkAppearance: Bool = true) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
-            NSColor.black.setFill()
+            // When active, isTemplate is false so the red dot stays colored; tint bars explicitly for Dark/Light.
+            let barColor: NSColor = active
+                ? (isDarkAppearance ? .white : .black)
+                : .black
+            barColor.setFill()
             let heights: [CGFloat] = active ? [8, 14, 16, 12, 7] : [5, 10, 14, 9, 5]
             let width: CGFloat = 2.0
             let gap: CGFloat = 1.6

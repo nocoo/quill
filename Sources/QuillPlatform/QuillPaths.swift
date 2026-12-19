@@ -5,6 +5,7 @@ public struct QuillPaths: Sendable, Equatable {
     public let configFile: URL
     public let lockFile: URL
     public let historyFile: URL
+    public let vocabularyFile: URL
     public let isTestMode: Bool
 
     public init(configDirectory: URL, isTestMode: Bool) {
@@ -12,6 +13,7 @@ public struct QuillPaths: Sendable, Equatable {
         self.configFile = configDirectory.appendingPathComponent("config.json")
         self.lockFile = configDirectory.appendingPathComponent("quill.lock")
         self.historyFile = configDirectory.appendingPathComponent("history.json")
+        self.vocabularyFile = configDirectory.appendingPathComponent("vocabulary.json")
         self.isTestMode = isTestMode
     }
 

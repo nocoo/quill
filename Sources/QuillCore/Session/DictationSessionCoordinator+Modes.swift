@@ -74,12 +74,14 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         islandVM.phase = .refining
+        let vocabulary = vocabularyProvider?() ?? []
         let start = Date()
         let outcome = await DualEnginePostProcessor.runBatchOnly(
             wavData: wavData,
             batchClient: batchClient,
             postProcessor: postProcessor,
-            config: config
+            config: config,
+            vocabulary: vocabulary
         )
         guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
         recordLatencyMetrics(RealtimeLatencyMetrics(
@@ -135,7 +137,8 @@ extension DictationSessionCoordinator {
             batchResult: batchResult,
             batchMs: batchMs,
             postProcessor: postProcessor,
-            config: config
+            config: config,
+            vocabulary: vocabularyProvider?() ?? []
         )
         guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
         recordLatencyMetrics(RealtimeLatencyMetrics(
@@ -207,6 +210,7 @@ extension DictationSessionCoordinator {
             let outcome = performInsertion(text: text)
             resetActiveSessionState()
             presentInsertionFeedback(outcome: outcome, text: text, partialWarning: completeness == .partial)
+            scheduleHotwordExtraction(from: text)
             return outcome
         case .empty:
             resetActiveSessionState()
@@ -220,11 +224,29 @@ extension DictationSessionCoordinator {
         }
     }
 
+    private func scheduleHotwordExtraction(from text: String) {
+        guard let postProcessor, let onHotwordsExtracted else { return }
+        let config = configProvider()
+        let existing = vocabularyProvider?() ?? []
+        Task.detached(priority: .utility) {
+            let extracted = await postProcessor.extractHotwords(
+                from: text,
+                existing: existing,
+                config: config
+            )
+            guard !extracted.isEmpty else { return }
+            await MainActor.run {
+                onHotwordsExtracted(extracted)
+            }
+        }
+    }
+
     private func makeBatchClient(config: QuillConfig) -> (any BatchTranscriptionClient)? {
         guard let credentialProvider, let batchClientFactory else { return nil }
         let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
         guard let apiKey = creds.apiKey, !apiKey.isEmpty else { return nil }
-        return batchClientFactory(MaiBatchConfig(baseURL: creds.baseURL, apiKey: apiKey))
+        let phrases = vocabularyProvider?() ?? []
+        return batchClientFactory(MaiBatchConfig(baseURL: creds.baseURL, apiKey: apiKey, phrases: phrases))
     }
 
     private func runOptionalBatch(

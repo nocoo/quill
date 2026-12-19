@@ -111,10 +111,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MaiBatchTranscribeClient(config: config, transport: capturedNetwork)
             },
             postProcessor: MagpieCleanupClient(transport: capturedNetwork),
+            vocabularyProvider: { (try? capturedStore.loadVocabulary().terms) ?? [] },
             pasteSettleDelay: { usleep(30_000) },
             restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
             credentialProvider: credentialStore
         )
+        coordinator.onHotwordsExtracted = { [weak self] terms in
+            guard let self else { return }
+            _ = try? self.store.updateVocabulary { $0.merge(terms) }
+            self.activeSettingsVM?.refreshHotwords()
+        }
         coordinator.onPhaseChanged = { [weak self] in
             self?.islandController.updateMousePassthrough()
             self?.refreshMenuBarIcon()

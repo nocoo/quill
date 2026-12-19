@@ -19,10 +19,14 @@ private struct CoordRTStub: RealtimeDictationClient {
 private struct CoordProcStub: TranscriptPostProcessor {
     let cleanupResult: CleanupResult
     let decisionResult: CleanupResult
+    var extractedHotwords: [String] = []
     func cleanup(rtText: String?, batchText: String?, config: QuillConfig, vocabulary: [String]) async
         -> CleanupResult { cleanupResult }
     func selectWithDecision(rtText: String, batchText: String, config: QuillConfig, vocabulary: [String]) async
         -> CleanupResult { decisionResult }
+    func extractHotwords(from text: String, existing: [String], config: QuillConfig) async -> [String] {
+        extractedHotwords
+    }
 }
 
 private struct CoordCredsStub: LarkyCredentialProviding {
@@ -214,5 +218,46 @@ struct BatchAndHybridCoordinatorTests {
         coord.islandVM.preview = RealtimeTranscriptPreview()
         let emptySkip = coord.commitStreamingPreviewNow()
         #expect(emptySkip == .deniedNoWrite(.cancelled))
+    }
+
+    @Test("coordinator feeds saved vocabulary to batch and triggers background hotword extraction")
+    @MainActor
+    func hotwordFeedbackLoop() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        final class Box: @unchecked Sendable {
+            var phrases: [String] = []
+            var saved: [String] = []
+        }
+        let box = Box()
+        let coord = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            batchClientFactory: { cfg in
+                box.phrases = cfg.phrases
+                return CoordBatchStub(result: .usable(text: "Larky 接入完成", completeness: .complete))
+            },
+            postProcessor: CoordProcStub(
+                cleanupResult: CleanupResult(text: "Larky 接入完成", outcome: .cleaned, latencyMs: 10),
+                decisionResult: CleanupResult(text: "Larky 接入完成", outcome: .decisionSelected, latencyMs: 10),
+                extractedHotwords: ["Larky"]
+            ),
+            vocabularyProvider: { ["Quill"] },
+            credentialProvider: Self.okCreds
+        )
+        coord.onHotwordsExtracted = { terms in box.saved = terms }
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = coord.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        backend.generation = coord.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coord.currentGeneration)
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 300))
+        _ = await coord.finishActiveSession(wavData: Data([1, 2]), passesSpeechGate: true, pcmByteCount: 8_000)
+        #expect(box.phrases == ["Quill"])
+        for _ in 0..<20 where box.saved.isEmpty {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(box.saved == ["Larky"])
     }
 }

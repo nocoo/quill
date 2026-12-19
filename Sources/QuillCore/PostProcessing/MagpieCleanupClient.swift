@@ -35,6 +35,18 @@ public protocol TranscriptPostProcessor: Sendable {
         config: QuillConfig,
         vocabulary: [String]
     ) async -> CleanupResult
+
+    func extractHotwords(
+        from text: String,
+        existing: [String],
+        config: QuillConfig
+    ) async -> [String]
+}
+
+public extension TranscriptPostProcessor {
+    func extractHotwords(from text: String, existing: [String], config: QuillConfig) async -> [String] {
+        []
+    }
 }
 
 public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
@@ -146,6 +158,30 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
             model: Self.decisionModelID
         )
     }
+
+    public func extractHotwords(
+        from text: String,
+        existing: [String] = [],
+        config: QuillConfig
+    ) async -> [String] {
+        let candidates = Self.harvestHotwordCandidates(from: text, existing: existing)
+        guard !candidates.isEmpty,
+              let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/decisions") else {
+            return []
+        }
+        let payload = Self.buildHotwordDecisionPayload(transcript: text, candidates: candidates)
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let response = try? await transport.post(
+                url: url,
+                headers: ["Content-Type": "application/json"],
+                body: body,
+                timeoutSeconds: TimeInterval(config.llmTimeoutMs) / 1_000.0
+              ),
+              response.statusCode == 200 else {
+            return []
+        }
+        return Self.parseHotwordAnswers(from: response.body, candidates: candidates, minConfidence: 0.75)
+    }
 }
 
 public extension MagpieCleanupClient {
@@ -187,6 +223,36 @@ public extension MagpieCleanupClient {
             return nil
         }
         return candidate
+    }
+
+    static func harvestHotwordCandidates(from text: String, existing: [String] = []) -> [String] {
+        let existingKeys = Set(existing.map { $0.lowercased() })
+        let stopwords: Set<String> = [
+            "the", "and", "for", "with", "this", "that", "from", "are", "was", "you", "your",
+            "can", "not", "but", "have", "has", "will", "would", "could", "should", "just",
+            "also", "then", "into", "onto", "what", "when", "where", "here", "there", "need",
+            "want", "make", "use", "get", "let", "run", "test", "yes", "now", "all", "one", "two"
+        ]
+        var seen = Set<String>()
+        var result: [String] = []
+        var buffer = ""
+        let flush = {
+            let trimmed = buffer.trimmingCharacters(in: CharacterSet(charactersIn: "._-/"))
+            buffer = ""
+            guard trimmed.count >= 2, trimmed.rangeOfCharacter(from: .letters) != nil else { return }
+            let key = trimmed.lowercased()
+            guard !stopwords.contains(key), !existingKeys.contains(key), seen.insert(key).inserted else { return }
+            result.append(trimmed)
+        }
+        for scalar in text.unicodeScalars {
+            if isIdentifierScalar(scalar) {
+                buffer.unicodeScalars.append(scalar)
+            } else if !buffer.isEmpty {
+                flush()
+            }
+        }
+        if !buffer.isEmpty { flush() }
+        return Array(result.prefix(40))
     }
 }
 
@@ -286,5 +352,46 @@ private extension MagpieCleanupClient {
         }
         let choices = answers.compactMap { $0["choice"] as? String }
         return choices.count == expectedCount ? choices : nil
+    }
+
+    static func isIdentifierScalar(_ scalar: UnicodeScalar) -> Bool {
+        let val = scalar.value
+        return (48...57).contains(val) || (65...90).contains(val) || (97...122).contains(val)
+            || val == 46 || val == 45 || val == 47 || val == 95
+    }
+
+    static func buildHotwordDecisionPayload(transcript: String, candidates: [String]) -> [String: Any] {
+        let questions: [[String: Any]] = candidates.map { token in
+            [
+                "type": "choice",
+                "instructions": "Is '\(token)' a proper noun, product name, identifier, or domain hotword?",
+                "choices": [
+                    ["value": "keep", "description": "Save as ASR hotword"],
+                    ["value": "drop", "description": "Skip ordinary word or noise"]
+                ]
+            ]
+        }
+        return [
+            "model": decisionModelID,
+            "input": "Transcript: \(transcript)\nCandidates: \(candidates.joined(separator: ", "))",
+            "questions": questions
+        ]
+    }
+
+    static func parseHotwordAnswers(from data: Data, candidates: [String], minConfidence: Double) -> [String] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let answers = obj["answers"] as? [[String: Any]],
+              answers.count == candidates.count else {
+            return []
+        }
+        var kept: [String] = []
+        for (candidate, answer) in zip(candidates, answers) {
+            let choice = answer["choice"] as? String
+            let confidence = (answer["confidence"] as? Double) ?? 0
+            if choice == "keep" && confidence >= minConfidence {
+                kept.append(candidate)
+            }
+        }
+        return kept
     }
 }

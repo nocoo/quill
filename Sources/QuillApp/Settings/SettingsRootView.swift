@@ -12,6 +12,7 @@ struct SettingsRootView: View {
     @State private var selectedTab = 0
     @State private var baseURLDraft: String
     @State private var apiKeyDraft = ""
+    @State private var hotwordDraft = ""
 
     init(
         vm: SettingsViewModel,
@@ -190,10 +191,6 @@ struct SettingsRootView: View {
                     }
                 }
                 if vm.config.engineMode == .batchOnly || vm.config.engineMode == .hybrid {
-                    Toggle("启用 Magpie 快速模型去口糊与纠错", isOn: Binding(
-                        get: { vm.config.llmEnabled },
-                        set: { vm.applyConfig(key: "llmEnabled", value: $0 ? "true" : "false") }
-                    ))
                     Picker("快速模型", selection: Binding(
                         get: { vm.config.llmModel },
                         set: { vm.applyConfig(key: "llmModel", value: $0) }
@@ -205,6 +202,9 @@ struct SettingsRootView: View {
                         Text("auto/deepseek-v4-pro（~1.2s）").tag("auto/deepseek-v4-pro")
                         Text("group/coding（较慢）").tag("group/coding")
                     }
+                    LabeledContent("Magpie 常驻引擎", value: "已绑定 · \(vm.config.llmModel) + gemini-decision-2")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -270,13 +270,7 @@ struct SettingsRootView: View {
     }
 
     private var vocabularyTab: some View {
-        Form {
-            Section("热词与确定性替换词典 (M3)") {
-                Text("将在 Milestone 3 接入 MAI-Transcribe-2.5 phraseList（上限 10,000 词）与 L0 精确替换规则。")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
+        hotwordManagerSection
     }
 
     private var historyTab: some View {
@@ -301,6 +295,51 @@ struct SettingsRootView: View {
 }
 
 private extension SettingsRootView {
+    var hotwordManagerSection: some View {
+        Form {
+            Section("自动提取热词（\(vm.hotwords.count) / \(HotwordVocabulary.maxTerms)）") {
+                Text("每次听写结束后由 Magpie gemini-decision-2 后台提取专有名词并自动注入后续 Batch 2.5 与纠错请求。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    TextField("手动添加热词（如 Larky、SwiftPM）", text: $hotwordDraft)
+                        .onSubmit { submitHotword() }
+                    Button("添加") { submitHotword() }
+                        .controlSize(.small)
+                    if !vm.hotwords.isEmpty {
+                        Button("清空", role: .destructive) { vm.clearHotwords() }
+                            .controlSize(.small)
+                    }
+                }
+                if vm.hotwords.isEmpty {
+                    Text("暂无保存热词 · 完成一次语音输入后自动沉淀")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(vm.hotwords, id: \.self) { term in
+                        HStack {
+                            Text(term).font(.system(.callout, design: .monospaced))
+                            Spacer()
+                            Button { vm.removeHotword(term) } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    func submitHotword() {
+        let trimmed = hotwordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        vm.addHotword(trimmed)
+        hotwordDraft = ""
+    }
+
     func probeSummaryView(_ report: LarkyProbeReport) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             let rtLabel = report.isRealtimeOK
