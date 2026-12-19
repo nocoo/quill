@@ -217,16 +217,26 @@ private extension TextInsertionEngine {
         ) {
             return aborted
         }
-        let posted = await performGuardedCommandVAsync(
+        let commandV = await performGuardedCommandVAsync(
             text: text,
             context: context,
             tx: tx,
             sessionUUID: sessionUUID,
             scheduleRestore: scheduleRestore
         )
-        scheduleRestoreChain(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
-        return posted ? .pastedHID : .deniedNoWrite(.cancelled)
+        if commandV != .abortedHandled {
+            pasteboardCoordinator.scheduleRestoreChain(
+                expectedChangeCount: tx.changeCount,
+                sessionUUID: sessionUUID,
+                backend: backend,
+                remaining: 3,
+                scheduleRestore: scheduleRestore
+            )
+        }
+        return commandV == .posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
+
+    enum CommandVResult { case posted, failed, abortedHandled }
 
     @MainActor
     func performGuardedCommandVAsync(
@@ -235,26 +245,26 @@ private extension TextInsertionEngine {
         tx: (changeCount: Int, accepted: Bool),
         sessionUUID: String,
         scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
-    ) async -> Bool {
+    ) async -> CommandVResult {
         let backend = context.backend
-        guard await backend.postCommandDownAsync() else { return false }
+        guard await backend.postCommandDownAsync() else { return .failed }
         defer { backend.postCommandUp() }
-        guard !Task.isCancelled,
-              verifyBeforePaste(
-                  text: text,
-                  context: context,
-                  tx: tx,
-                  sessionUUID: sessionUUID,
-                  scheduleRestore: scheduleRestore
-              ) == nil else {
-            return false
+        guard !Task.isCancelled else { return .failed }
+        if verifyBeforePaste(
+            text: text,
+            context: context,
+            tx: tx,
+            sessionUUID: sessionUUID,
+            scheduleRestore: scheduleRestore
+        ) != nil {
+            return .abortedHandled
         }
         // Keep verification and V Down in one uninterrupted @MainActor turn.
-        guard backend.postVKeyDown() else { return false }
+        guard backend.postVKeyDown() else { return .failed }
         try? await Task.sleep(nanoseconds: 12_000_000)
         let up = backend.postVKeyUp()
         try? await Task.sleep(nanoseconds: 8_000_000)
-        return up
+        return up ? .posted : .failed
     }
 
     func executeChannelB(
@@ -291,7 +301,13 @@ private extension TextInsertionEngine {
             return aborted
         }
         let posted = performGuardedCommandV(backend: backend, capturedGeneration: context.captured.capturedGeneration)
-        scheduleRestoreChain(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
+        pasteboardCoordinator.scheduleRestoreChain(
+            expectedChangeCount: tx.changeCount,
+            sessionUUID: sessionUUID,
+            backend: backend,
+            remaining: 3,
+            scheduleRestore: scheduleRestore
+        )
         return posted ? .pastedHID : .deniedNoWrite(.cancelled)
     }
 
@@ -302,55 +318,13 @@ private extension TextInsertionEngine {
         scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
     ) {
         guard pasteboardCoordinator.hasPendingRestore(sessionUUID: sessionUUID) else { return }
-        scheduleRestoreChain(tx: tx, sessionUUID: sessionUUID, backend: backend, scheduleRestore: scheduleRestore)
-    }
-
-    private func scheduleRestoreChain(
-        tx: (changeCount: Int, accepted: Bool),
-        sessionUUID: String,
-        backend: any TextInsertionBackend,
-        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
-    ) {
-        Self.scheduleRestoreAttempt(
-            RestoreRetryRequest(
-                coordinator: pasteboardCoordinator,
-                expectedChangeCount: tx.changeCount,
-                sessionUUID: sessionUUID,
-                backend: backend,
-                remaining: 3
-            ),
+        pasteboardCoordinator.scheduleRestoreChain(
+            expectedChangeCount: tx.changeCount,
+            sessionUUID: sessionUUID,
+            backend: backend,
+            remaining: 2,
             scheduleRestore: scheduleRestore
         )
-    }
-
-    private struct RestoreRetryRequest: Sendable {
-        let coordinator: PasteboardTransactionCoordinator
-        let expectedChangeCount: Int
-        let sessionUUID: String
-        let backend: any TextInsertionBackend
-        let remaining: Int
-    }
-
-    private static func scheduleRestoreAttempt(
-        _ request: RestoreRetryRequest,
-        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
-    ) {
-        scheduleRestore {
-            let restored = request.coordinator.restoreIfStillOwned(
-                expectedChangeCount: request.expectedChangeCount,
-                sessionUUID: request.sessionUUID,
-                backend: request.backend
-            )
-            guard !restored, request.remaining > 0 else { return }
-            let next = RestoreRetryRequest(
-                coordinator: request.coordinator,
-                expectedChangeCount: request.expectedChangeCount,
-                sessionUUID: request.sessionUUID,
-                backend: request.backend,
-                remaining: request.remaining - 1
-            )
-            scheduleRestoreAttempt(next, scheduleRestore: scheduleRestore)
-        }
     }
 
     private func restoreOrRetry(
@@ -365,14 +339,11 @@ private extension TextInsertionEngine {
             backend: backend
         )
         guard !restored else { return }
-        Self.scheduleRestoreAttempt(
-            RestoreRetryRequest(
-                coordinator: pasteboardCoordinator,
-                expectedChangeCount: tx.changeCount,
-                sessionUUID: sessionUUID,
-                backend: backend,
-                remaining: 3
-            ),
+        pasteboardCoordinator.scheduleRestoreChain(
+            expectedChangeCount: tx.changeCount,
+            sessionUUID: sessionUUID,
+            backend: backend,
+            remaining: 2,
             scheduleRestore: scheduleRestore
         )
     }

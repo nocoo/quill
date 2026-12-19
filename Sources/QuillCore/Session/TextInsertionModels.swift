@@ -385,6 +385,53 @@ public final class PasteboardTransactionCoordinator: @unchecked Sendable {
         lock.withLock { active?.sessionUUID == sessionUUID }
     }
 
+    public func scheduleRestoreChain(
+        expectedChangeCount: Int,
+        sessionUUID: String,
+        backend: any TextInsertionBackend,
+        remaining: Int,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        let req = RestoreRetryRequest(
+            coordinator: self,
+            expectedChangeCount: expectedChangeCount,
+            sessionUUID: sessionUUID,
+            backend: backend,
+            remaining: remaining
+        )
+        Self.scheduleRestoreAttempt(req, scheduleRestore: scheduleRestore)
+    }
+
+    private struct RestoreRetryRequest: Sendable {
+        let coordinator: PasteboardTransactionCoordinator
+        let expectedChangeCount: Int
+        let sessionUUID: String
+        let backend: any TextInsertionBackend
+        let remaining: Int
+    }
+
+    private static func scheduleRestoreAttempt(
+        _ request: RestoreRetryRequest,
+        scheduleRestore: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        scheduleRestore {
+            let restored = request.coordinator.restoreIfStillOwned(
+                expectedChangeCount: request.expectedChangeCount,
+                sessionUUID: request.sessionUUID,
+                backend: request.backend
+            )
+            guard !restored, request.remaining > 0 else { return }
+            let next = RestoreRetryRequest(
+                coordinator: request.coordinator,
+                expectedChangeCount: request.expectedChangeCount,
+                sessionUUID: request.sessionUUID,
+                backend: request.backend,
+                remaining: request.remaining - 1
+            )
+            scheduleRestoreAttempt(next, scheduleRestore: scheduleRestore)
+        }
+    }
+
     @discardableResult
     public func restoreAllOwned(backend: any TextInsertionBackend) -> Bool {
         guard let tx = lock.withLock({ active }) else { return true }

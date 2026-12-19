@@ -259,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 final class ConfigDirectoryWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.nocoo.quill.config.watch", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "com.nocoo.quill.config.io", qos: .utility)
     private let directoryPath: String
     private let store: FileLockAndAtomicStore
     private let snapshotCache: AppSnapshotCache
@@ -316,22 +317,28 @@ final class ConfigDirectoryWatcher: @unchecked Sendable {
         let item = DispatchWorkItem { [weak self] in
             guard let self, !self.stopped else { return }
             self.pendingItem = nil
-            let nextCfg = try? self.store.loadConfig()
-            let nextVocab = try? self.store.loadVocabulary()
-            var configChanged = false
-            var vocabChanged = false
-            if let nextCfg, nextCfg != self.snapshotCache.config() {
-                self.snapshotCache.setConfig(nextCfg)
-                configChanged = true
+            self.ioQueue.async { [weak self] in
+                guard let self else { return }
+                let nextCfg = try? self.store.loadConfig()
+                let nextVocab = try? self.store.loadVocabulary()
+                self.queue.async { [weak self] in
+                    guard let self, !self.stopped else { return }
+                    var configChanged = false
+                    var vocabChanged = false
+                    if let nextCfg, nextCfg != self.snapshotCache.config() {
+                        self.snapshotCache.setConfig(nextCfg)
+                        configChanged = true
+                    }
+                    if let nextVocab, nextVocab != self.snapshotCache.vocabulary() {
+                        self.snapshotCache.setVocabulary(nextVocab)
+                        vocabChanged = true
+                    }
+                    guard configChanged || vocabChanged else { return }
+                    let callback = self.onChanged
+                    let cfgChanged = configChanged
+                    Task { @MainActor in callback(cfgChanged) }
+                }
             }
-            if let nextVocab, nextVocab != self.snapshotCache.vocabulary() {
-                self.snapshotCache.setVocabulary(nextVocab)
-                vocabChanged = true
-            }
-            guard !self.stopped, configChanged || vocabChanged else { return }
-            let callback = self.onChanged
-            let cfgChanged = configChanged
-            Task { @MainActor in callback(cfgChanged) }
         }
         pendingItem = item
         queue.asyncAfter(deadline: .now() + .milliseconds(50), execute: item)
