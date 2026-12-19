@@ -1,0 +1,198 @@
+import Darwin
+import Foundation
+import QuillCore
+import QuillPlatform
+import Testing
+
+@Suite("LarkyEndpointAndCreds")
+struct LarkyEndpointAndCredsTests {
+    @Test("normalizes root and /mai base URLs with intentional double /mai/mai WS path")
+    func endpointNormalization() throws {
+        let fromRoot = try LarkyEndpointResolver.resolve("https://larky.hexly.ai")
+        #expect(fromRoot.gatewayOrigin == "https://larky.hexly.ai")
+        #expect(fromRoot.maiRoutePrefix == "/mai")
+        #expect(fromRoot.realtimeWebSocketURL.absoluteString ==
+            "wss://larky.hexly.ai/mai/mai/v1/realtime?intent=transcription")
+        #expect(fromRoot.batchTranscribeURL.absoluteString ==
+            "https://larky.hexly.ai/mai/speechtotext/transcriptions:transcribe?api-version=2025-10-15")
+
+        let fromPrefixed = try LarkyEndpointResolver.resolve("https://larky.hexly.ai/mai/")
+        #expect(fromPrefixed == fromRoot)
+
+        let fromLoopback = try LarkyEndpointResolver.resolve("http://127.0.0.1:8080/mai")
+        #expect(fromLoopback.realtimeWebSocketURL.absoluteString ==
+            "ws://127.0.0.1:8080/mai/mai/v1/realtime?intent=transcription")
+    }
+
+    @Test("rejects insecure, credentialed, query, metadata, and link-local URLs")
+    func ssrfValidation() {
+        #expect(throws: LarkyEndpointError.insecureScheme("http")) {
+            _ = try LarkyEndpointResolver.resolve("http://example.com/mai")
+        }
+        #expect(throws: LarkyEndpointError.credentialsInURL) {
+            _ = try LarkyEndpointResolver.resolve("https://user:pass@larky.hexly.ai")
+        }
+        #expect(throws: LarkyEndpointError.queryOrFragmentForbidden) {
+            _ = try LarkyEndpointResolver.resolve("https://larky.hexly.ai/mai?api-key=leak")
+        }
+        #expect(throws: LarkyEndpointError.blockedHost("169.254.169.254")) {
+            _ = try LarkyEndpointResolver.resolve("https://169.254.169.254/mai")
+        }
+        #expect(throws: LarkyEndpointError.blockedHost("metadata.google.internal")) {
+            _ = try LarkyEndpointResolver.resolve("https://metadata.google.internal/mai")
+        }
+        #expect(LarkyEndpointResolver.maskAPIKey(nil) == "unset")
+        #expect(LarkyEndpointResolver.maskAPIKey("ab") == "****")
+        #expect(LarkyEndpointResolver.maskAPIKey("lky_NSGi12345678") == "lky_NSGi****")
+    }
+
+    @Test("parses env file and resolves credentials strictly by origin with test-mode isolation")
+    func credentialStoreAndTestIsolation() throws {
+        let parsed = EnvFileParser.parse("""
+        # comment
+        export LARKY_BASE_URL="https://larky.hexly.ai"
+        LARKY_API_KEY='lky_TestSecret1234'
+        """)
+        #expect(parsed["LARKY_BASE_URL"] == "https://larky.hexly.ai")
+        #expect(parsed["LARKY_API_KEY"] == "lky_TestSecret1234")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-env-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let envFile = dir.appendingPathComponent("quill.env")
+        try Data("LARKY_BASE_URL=https://larky.hexly.ai\nLARKY_API_KEY=lky_FileKey12345\n".utf8).write(to: envFile)
+
+        let isolated = LarkyCredentialStore(
+            isTestMode: true,
+            environment: ["LARKY_API_KEY": "lky_ShouldBeIgnored"],
+            envFileURL: envFile
+        ) { _ in "lky_ShouldBeIgnored" }
+        #expect(isolated.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
+        #expect(throws: CredentialStoreError.testModeBlocksKeychain) {
+            try isolated.saveKey("secret", forOrigin: "https://larky.hexly.ai")
+        }
+        #expect(throws: CredentialStoreError.testModeBlocksKeychain) {
+            try isolated.deleteKey(forOrigin: "https://larky.hexly.ai")
+        }
+
+        final class FakeKC: @unchecked Sendable { var values: [String: String] = [:] }
+        let kc = FakeKC()
+        let prodFromFile = LarkyCredentialStore(
+            isTestMode: false,
+            environment: [:],
+            envFileURL: envFile,
+            readKeychain: { kc.values[$0] },
+            writeKeychain: { kc.values[$0] = $1 },
+            removeKeychain: { kc.values[$0] = nil }
+        )
+        let rFile = prodFromFile.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
+        #expect(rFile.source == .envFile && rFile.maskedKey == "lky_File****")
+
+        let prodFromEnv = LarkyCredentialStore(
+            isTestMode: false,
+            environment: ["LARKY_API_KEY": "lky_EnvKey123456"],
+            envFileURL: envFile
+        ) { _ in nil }
+        #expect(prodFromEnv.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .environment)
+
+        try prodFromFile.saveKey("lky_KCKey999999", forOrigin: "https://larky.hexly.ai")
+        let rKC = prodFromFile.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
+        #expect(rKC.source == .keychain && rKC.maskedKey == "lky_KCKe****")
+        #expect(prodFromFile.resolve(preferredBaseURL: "https://other.example.com/mai").source == .envFile)
+        try prodFromFile.deleteKey(forOrigin: "https://larky.hexly.ai")
+        #expect(kc.values.isEmpty)
+    }
+
+    @Test("ephemeral network adapter blocks external hosts and builds zero-cache config")
+    func testModeBlocksExternalNetwork() async {
+        let config = EphemeralNetworkAdapter.makeEphemeralConfiguration()
+        #expect(config.urlCache == nil)
+        #expect(config.httpCookieStorage == nil)
+        #expect(config.urlCredentialStorage == nil)
+        #expect(LarkyCredentialStore.readQuery(account: "larky::a")["svce"] as? String == "com.nocoo.quill")
+        #expect(LarkyCredentialStore.baseQuery(account: "larky::a")["acct"] as? String == "larky::a")
+
+        let errors: [TransportError] = [
+            .testModeBlocksExternalHost("h"),
+            .redirectBlocked(statusCode: 302),
+            .invalidResponse,
+            .connectionClosed("eof"),
+            .handshakeTimeout,
+            .handshakeRejected(statusCode: 403, errorCode: "ip_not_allowed", message: "blocked"),
+            .handshakeRejected(statusCode: 401, errorCode: "invalid_api_key", message: "bad"),
+            .missingAPIKey
+        ]
+        for err in errors {
+            #expect(!err.description.isEmpty)
+        }
+
+        let adapter = EphemeralNetworkAdapter(isTestMode: true)
+        guard let url = URL(string: "wss://larky.hexly.ai/mai/mai/v1/realtime?intent=transcription") else {
+            Issue.record("Invalid test URL")
+            return
+        }
+        let req = EphemeralNetworkAdapter.makeRequest(url: url, headers: ["api-key": "test"], timeoutSeconds: 5)
+        #expect(req.value(forHTTPHeaderField: "api-key") == "test")
+        await #expect(throws: TransportError.testModeBlocksExternalHost("larky.hexly.ai")) {
+            _ = try await adapter.connect(url: url, headers: [:], timeoutSeconds: 1)
+        }
+        let diag = await adapter.diagnoseHTTP(url: url, headers: [:], timeoutSeconds: 1)
+        #expect(diag == nil)
+    }
+
+    private static func startOneShotHTTP403Server() -> (fd: Int32, port: UInt16)? {
+        let serverFD = socket(AF_INET, SOCK_STREAM, 0)
+        guard serverFD >= 0 else { return nil }
+        var reuse: Int32 = 1
+        setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(serverFD, 1) == 0 else {
+            close(serverFD)
+            return nil
+        }
+        var actual = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actual) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(serverFD, $0, &len) }
+        }
+        let port = UInt16(bigEndian: actual.sin_port)
+        DispatchQueue(label: "com.nocoo.quill.test.loopback").async {
+            let clientFD = accept(serverFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { close(clientFD) }
+            var reqBuf = [UInt8](repeating: 0, count: 1_024)
+            _ = recv(clientFD, &reqBuf, reqBuf.count, 0)
+            let body = "{\"error\":{\"code\":\"ip_not_allowed\",\"message\":\"denied\"}}"
+            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
+                + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            resp.withCString { ptr in _ = send(clientFD, ptr, strlen(ptr), 0) }
+        }
+        return (serverFD, port)
+    }
+
+    @Test("diagnoseHTTP hits local loopback server and builds WS task")
+    func loopbackDiagnoseHTTP() async throws {
+        guard let server = Self.startOneShotHTTP403Server() else {
+            Issue.record("Failed to bind loopback server")
+            return
+        }
+        defer { close(server.fd) }
+        let adapter = EphemeralNetworkAdapter(isTestMode: true)
+        guard let httpURL = URL(string: "http://127.0.0.1:\(server.port)/mai/mai/v1/realtime?intent=transcription"),
+              let wsURL = URL(string: "ws://127.0.0.1:\(server.port)/mai/mai/v1/realtime?intent=transcription") else {
+            Issue.record("Invalid loopback URL")
+            return
+        }
+        let result = await adapter.diagnoseHTTP(url: httpURL, headers: ["api-key": "test"], timeoutSeconds: 3)
+        #expect(result?.statusCode == 403)
+        let ws = try await adapter.connect(url: wsURL, headers: ["api-key": "test"], timeoutSeconds: 2)
+        ws.close(normal: true)
+    }
+}
