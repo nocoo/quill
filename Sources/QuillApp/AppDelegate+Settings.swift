@@ -9,6 +9,7 @@ extension AppDelegate {
         activeFinishTask = nil
         finishGeneration &+= 1
         stopTimers()
+        audioMuteAdapter.restoreIfNeeded()
         hotkeyAdapter.setEscapeActive(false)
         let outcome = coordinator.commitStreamingPreviewNow()
         refreshTelemetryUI()
@@ -76,38 +77,74 @@ extension AppDelegate {
 
     func startAudioAndElapsed() {
         if !isAudioRunning {
-            isAudioRunning = true
-            audioAdapter.start(
-                onSpectrum: { [weak self] frame in
-                    Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
-                },
-                onPCMChunk: { [weak self] chunk in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        if self.coordinator.isRealtimeSessionActive {
-                            self.coordinator.appendRealtimePCM(chunk)
-                        } else if self.coordinator.activeEngineMode == nil,
-                                  self.pendingPCMFrames.count < AppDelegate.maxPendingGraceFrames {
-                            self.pendingPCMFrames.append(chunk)
-                        }
-                    }
-                },
-                onCommitSegment: { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.coordinator.isRealtimeSessionActive else { return }
-                        self.coordinator.commitRealtimeSegment()
-                    }
-                }
-            )
+            startAudioCapture()
         }
+        startElapsedTimerIfNeeded()
+    }
+
+    private func startAudioCapture() {
+        isAudioRunning = true
+        audioSessionStartUptime = ProcessInfo.processInfo.systemUptime
+        hasDetectedSpeechInSession = false
+        coordinator.islandVM.noAudioWarning = false
+        let cfg = (try? store.loadConfig()) ?? QuillConfig()
+        if coordinator.activeEngineMode != .demo && cfg.engineMode != .demo {
+            audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
+        }
+        audioAdapter.start(
+            onSpectrum: { [weak self] frame in
+                Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
+            },
+            onPCMChunk: { [weak self] chunk in
+                Task { @MainActor in self?.forwardPCMChunk(chunk) }
+            },
+            onCommitSegment: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.coordinator.isRealtimeSessionActive else { return }
+                    self.coordinator.commitRealtimeSegment()
+                }
+            },
+            onSpeechDetected: { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.hasDetectedSpeechInSession = true
+                    self.coordinator.islandVM.noAudioWarning = false
+                }
+            }
+        )
+    }
+
+    private func forwardPCMChunk(_ chunk: Data) {
+        if coordinator.isRealtimeSessionActive {
+            coordinator.appendRealtimePCM(chunk)
+        } else if coordinator.activeEngineMode == nil,
+                  pendingPCMFrames.count < AppDelegate.maxPendingGraceFrames {
+            pendingPCMFrames.append(chunk)
+        }
+    }
+
+    private func startElapsedTimerIfNeeded() {
         guard elapsedTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500))
         timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.coordinator.islandVM.elapsedSeconds += 1 }
+            MainActor.assumeIsolated { self?.handleElapsedTick() }
         }
         elapsedTimer = timer
         timer.resume()
+    }
+
+    private func handleElapsedTick() {
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - audioSessionStartUptime)
+        let wholeSeconds = Int(elapsed)
+        if wholeSeconds != coordinator.islandVM.elapsedSeconds {
+            coordinator.islandVM.elapsedSeconds = wholeSeconds
+        }
+        if !hasDetectedSpeechInSession
+            && coordinator.activeEngineMode != .demo
+            && elapsed >= NoAudioSpeechMonitor.warningDelaySeconds {
+            coordinator.islandVM.noAudioWarning = true
+        }
     }
 
     func startDemoPreviewTimer(initialDelayMs: Int) {

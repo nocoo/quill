@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let warmPool: LarkyWarmConnectionPool
     let permissionsAdapter = PermissionsAdapter()
     let audioAdapter = AVAudioCaptureAdapter()
+    lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
     let hotkeyAdapter = CGEventTapAdapter()
     var menuBarController: MenuBarPanelController?
     var warmStatus: WarmConnectionStatus = .cold
@@ -22,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastHotwordStatusText: String = "暂无提取记录"
     var demoTimer: DispatchSourceTimer?
     var elapsedTimer: DispatchSourceTimer?
+    var audioSessionStartUptime: TimeInterval = 0
+    var hasDetectedSpeechInSession = false
     var chordTimer: DispatchSourceTimer?
     var doubleTapTimer: DispatchSourceTimer?
     var permissionPollTimer: DispatchSourceTimer?
@@ -71,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopPermissionPollTimer()
         menuBarController?.dismiss()
         audioAdapter.abort()
+        audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
         hotkeyAdapter.stop()
         let pool = warmPool
@@ -115,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             postProcessor: MagpieCleanupClient(transport: capturedNetwork),
             vocabularyProvider: { (try? capturedStore.loadVocabulary().terms) ?? [] },
+            vocabularyMappingsProvider: { (try? capturedStore.loadVocabulary().mappings) ?? [] },
             pasteSettleDelay: { [weak self] in
                 MainActor.assumeIsolated { self?.menuBarController?.dismiss() }
                 usleep(30_000)
@@ -230,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(false)
             audioAdapter.abort()
+            audioMuteAdapter.restoreIfNeeded()
             isAudioRunning = false
             refreshMenuBarIcon()
             islandController.scheduleCollapse()
@@ -243,6 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingPCMFrames.removeAll(keepingCapacity: true)
         hotkeyAdapter.setEscapeActive(false)
         audioAdapter.abort()
+        audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
         refreshMenuBarIcon()
         islandController.presentIfNeeded()
@@ -288,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mode = coordinator.activeEngineMode
         let needsWAV = mode == .batchOnly || mode == .hybrid
         let summary = audioAdapter.finish(includeWAV: needsWAV)
+        audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
         pendingPCMFrames.removeAll(keepingCapacity: true)
         if coordinator.isCloudSessionActive {

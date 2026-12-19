@@ -19,7 +19,7 @@ struct IslandSpectrum: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let rest: [CGFloat] = [5, 8, 12, 15, 12, 8, 5]
 
-    private var alive: Bool { vm.phase == .refining || vm.spectrum.isAudioAlive }
+    private var alive: Bool { vm.phase == .refining || (vm.spectrum.isAudioAlive && !vm.noAudioWarning) }
 
     var body: some View {
         ZStack {
@@ -61,6 +61,7 @@ struct IslandPrompt: View {
 
     private var status: (text: String, color: Color) {
         if vm.phase == .refining { return ("正在定稿…", IslandPalette.violet) }
+        if vm.noAudioWarning { return ("未收到语音 · 请检查麦克风", IslandPalette.amber) }
         if !vm.spectrum.isAudioAlive { return ("麦克风无信号", IslandPalette.amber) }
         if vm.isConnecting { return ("正在建立连接…", IslandPalette.sky) }
         if vm.isBatchFallback { return ("实时中断 · 停止后转写", IslandPalette.amber) }

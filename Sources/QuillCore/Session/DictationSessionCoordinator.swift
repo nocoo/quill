@@ -60,6 +60,7 @@ public final class DictationSessionCoordinator {
     let batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)?
     let postProcessor: (any TranscriptPostProcessor)?
     let vocabularyProvider: (@Sendable () -> [String])?
+    let vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
     private let realtimeClientFactory: (
@@ -91,6 +92,7 @@ public final class DictationSessionCoordinator {
         batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)? = nil,
         postProcessor: (any TranscriptPostProcessor)? = nil,
         vocabularyProvider: (@Sendable () -> [String])? = nil,
+        vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])? = nil,
         pasteSettleDelay: @escaping @Sendable () -> Void = {},
         restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
         credentialProvider: (any LarkyCredentialProviding)? = nil
@@ -107,6 +109,7 @@ public final class DictationSessionCoordinator {
         self.batchClientFactory = batchClientFactory
         self.postProcessor = postProcessor
         self.vocabularyProvider = vocabularyProvider
+        self.vocabularyMappingsProvider = vocabularyMappingsProvider
         self.pasteSettleDelay = pasteSettleDelay
         self.restoreScheduler = restoreScheduler
     }
@@ -316,6 +319,7 @@ public final class DictationSessionCoordinator {
         activeRealtimeClient = client
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+        islandVM.outputLanguageBadge = config.outputLanguage.badge
         islandVM.isLatched = isLatched
         islandVM.isConnecting = true
         onPhaseChanged?()
@@ -425,6 +429,6 @@ extension DictationSessionCoordinator {
         if raw.contains("handshakeTimeout") || raw.contains("Timed out") {
             return "Larky 握手超时 · 请检查网络"
         }
-        return "实时识别失败 · \(raw.prefix(40))"
+        return "实时识别失败 · \(ErrorSanitizer.redact(raw).prefix(40))"
     }
 }

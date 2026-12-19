@@ -26,16 +26,47 @@ struct SettingsOverviewPage: View {
     }
 
     private var quickSettings: some View {
-        HStack(spacing: 22) {
-            quickSetting("显示实时草稿", symbol: "text.bubble", isOn: Binding(
-                get: { vm.config.showLiveTranscript },
-                set: { vm.applyConfig(key: "showLiveTranscript", value: String($0)) }
-            ))
-            Divider().frame(height: 24)
-            quickSetting("点按切换听写", symbol: "hand.tap", isOn: Binding(
-                get: { vm.config.activationMode == .toggle },
-                set: { vm.applyConfig(key: "activationMode", value: $0 ? "toggle" : "hold") }
-            ))
+        VStack(spacing: 0) {
+            HStack(spacing: 22) {
+                quickSetting("显示实时草稿", symbol: "text.bubble", isOn: Binding(
+                    get: { vm.config.showLiveTranscript },
+                    set: { vm.applyConfig(key: "showLiveTranscript", value: String($0)) }
+                ))
+                Divider().frame(height: 24)
+                quickSetting("点按切换听写", symbol: "hand.tap", isOn: Binding(
+                    get: { vm.config.activationMode == .toggle },
+                    set: { vm.applyConfig(key: "activationMode", value: $0 ? "toggle" : "hold") }
+                ))
+            }
+            Divider()
+            HStack(spacing: 22) {
+                quickSetting("录音静音外放", symbol: "speaker.slash", isOn: Binding(
+                    get: { vm.config.muteBackgroundAudio },
+                    set: { vm.applyConfig(key: "muteBackgroundAudio", value: String($0)) }
+                ))
+                Divider().frame(height: 24)
+                HStack(spacing: 10) {
+                    Label {
+                        Text("输出语言")
+                    } icon: {
+                        Image(systemName: "globe").foregroundStyle(QuillTheme.accent)
+                    }
+                    .font(QuillTheme.label)
+                    Spacer(minLength: 8)
+                    Picker("输出语言", selection: Binding(
+                        get: { vm.config.outputLanguage },
+                        set: { vm.applyConfig(key: "outputLanguage", value: $0.rawValue) }
+                    )) {
+                        ForEach(OutputLanguage.allCases, id: \.self) { language in
+                            Text(language.title).tag(language)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 152)
+                }
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            }
         }
         .padding(.horizontal, 21)
         .preferenceSurface()

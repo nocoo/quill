@@ -127,6 +127,14 @@ struct NotchIslandView: View {
                 .foregroundStyle(tone.color)
         } else {
             IslandSpectrum(vm: vm)
+            if let badge = vm.outputLanguageBadge {
+                Text(badge)
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(IslandPalette.ice)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(IslandPalette.ice.opacity(0.18), in: Capsule())
+            }
             if vm.islandAction == .insertPreview {
                 Text("定稿中")
                     .font(.system(size: 12, weight: .medium))

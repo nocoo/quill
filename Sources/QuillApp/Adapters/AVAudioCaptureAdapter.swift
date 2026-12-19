@@ -30,6 +30,9 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var segmentDurationMs: Double = 0
     private var segmentSpeechMs: Double = 0
     private var trailingSilenceMs: Double = 0
+    private var speechMonitor = NoAudioSpeechMonitor()
+    private var captureStartUptime: TimeInterval = 0
+    private var didReportSpeech = false
     private var engineEpoch: UInt64 = 1
 
     private var engine: AVAudioEngine?
@@ -37,17 +40,21 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var onSpectrum: (@Sendable (AudioSpectrumFrame) -> Void)?
     private var onPCMChunk: (@Sendable (Data) -> Void)?
     private var onCommitSegment: (@Sendable () -> Void)?
+    private var onSpeechDetected: (@Sendable () -> Void)?
 
     func start(
         onSpectrum: @escaping @Sendable (AudioSpectrumFrame) -> Void,
         onPCMChunk: (@Sendable (Data) -> Void)? = nil,
-        onCommitSegment: (@Sendable () -> Void)? = nil
+        onCommitSegment: (@Sendable () -> Void)? = nil,
+        onSpeechDetected: (@Sendable () -> Void)? = nil
     ) {
         consumerQueue.sync {
             self.resetPipelineStateLocked()
+            self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.onSpectrum = onSpectrum
             self.onPCMChunk = onPCMChunk
             self.onCommitSegment = onCommitSegment
+            self.onSpeechDetected = onSpeechDetected
         }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             return
@@ -92,6 +99,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.onSpectrum = nil
             self.onPCMChunk = nil
             self.onCommitSegment = nil
+            self.onSpeechDetected = nil
         }
         return summary
     }
@@ -107,6 +115,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.onSpectrum = nil
             self.onPCMChunk = nil
             self.onCommitSegment = nil
+            self.onSpeechDetected = nil
         }
     }
 
@@ -217,6 +226,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             sumSquares += normalized * normalized
         }
         let rms = Float(sqrt(sumSquares / Double(samples.count)))
+        let elapsedSeconds = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
+        speechMonitor.ingest(rms: rms, durationSeconds: durationMs / 1_000.0, elapsedSeconds: elapsedSeconds)
+        if speechMonitor.hadSpeech && !didReportSpeech {
+            didReportSpeech = true
+            onSpeechDetected?()
+        }
         segmentDurationMs += durationMs
         if rms >= Self.speechRMSFloor {
             segmentSpeechMs += durationMs
@@ -244,5 +259,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         segmentDurationMs = 0
         segmentSpeechMs = 0
         trailingSilenceMs = 0
+        speechMonitor.reset()
+        didReportSpeech = false
     }
 }

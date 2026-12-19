@@ -47,7 +47,8 @@ private struct StubPostProcessor: TranscriptPostProcessor {
         rtText: String?,
         batchText: String?,
         config: QuillConfig,
-        vocabulary: [String]
+        vocabulary: [String],
+        mappings: [VocabularyMapping]
     ) async -> CleanupResult { cleanupResult }
 
     func selectWithDecision(

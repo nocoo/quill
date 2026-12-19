@@ -18,7 +18,7 @@ struct SettingsVocabularyPage: View {
                     .monospacedDigit()
                     .foregroundStyle(QuillTheme.detail)
                     .contentTransition(.numericText())
-                if !vm.hotwords.isEmpty {
+                if !vm.hotwords.isEmpty || !vm.vocabularyMappings.isEmpty {
                     Button("清空", role: .destructive) { confirmClear = true }
                         .buttonStyle(.bordered)
                         .confirmationDialog("清空全部热词？", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -44,21 +44,22 @@ struct SettingsVocabularyPage: View {
                     .font(QuillTheme.caption)
                     .foregroundStyle(QuillTheme.detail)
             }
-            Text("听写结束后，\(vm.config.llmModel) 提取中英文候选词，gemini-decision-2 筛选入库。立即上屏后也会在后台完成。")
+            Text("听写结束后，\(vm.config.llmModel) 提取中英文候选词，gemini-decision-2 筛选入库。也支持用 错词 -> 正确词 添加显式纠错规则。")
                 .font(.system(size: 13))
                 .foregroundStyle(QuillTheme.detail)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                TextField("输入人名、术语或产品名", text: $draft)
+                TextField("输入人名、术语，或 错词 -> 正确词", text: $draft)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(add)
-                Button("添加热词", systemImage: "plus", action: add)
+                Button("添加", systemImage: "plus", action: add)
                     .buttonStyle(.borderedProminent)
-                    .disabled(trimmedDraft.isEmpty || trimmedDraft.count > HotwordVocabulary.maxTermLength)
+                    .disabled(isAddDisabled)
             }
             .controlSize(.large)
-            if trimmedDraft.count > HotwordVocabulary.maxTermLength {
+            if HotwordVocabulary.parseMapping(trimmedDraft) == nil
+                && trimmedDraft.count > HotwordVocabulary.maxTermLength {
                 Text("单个热词最多 \(HotwordVocabulary.maxTermLength) 个字符")
                     .font(QuillTheme.caption)
                     .foregroundStyle(QuillTheme.caution)
@@ -68,9 +69,33 @@ struct SettingsVocabularyPage: View {
         .preferenceSurface()
     }
 
+    private var isAddDisabled: Bool {
+        guard !trimmedDraft.isEmpty else { return true }
+        if HotwordVocabulary.parseMapping(trimmedDraft) != nil { return false }
+        return trimmedDraft.count > HotwordVocabulary.maxTermLength
+    }
+
     @ViewBuilder
     private var dictionary: some View {
-        if vm.hotwords.isEmpty {
+        if !vm.vocabularyMappings.isEmpty {
+            HStack {
+                Text("纠错映射").font(QuillTheme.heading).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("\(vm.vocabularyMappings.count) 条")
+                    .font(QuillTheme.caption.monospacedDigit())
+                    .foregroundStyle(QuillTheme.detail)
+            }
+            .padding(.leading, 4)
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 220), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(vm.vocabularyMappings, id: \.wrong) { rule in
+                    mappingRow(rule)
+                }
+            }
+        }
+        if vm.hotwords.isEmpty && vm.vocabularyMappings.isEmpty {
             ContentUnavailableView(
                 "还没有热词",
                 systemImage: "character.book.closed",
@@ -141,11 +166,47 @@ struct SettingsVocabularyPage: View {
         .background(QuillTheme.surface, in: .rect(cornerRadius: 13))
     }
 
+    private func mappingRow(_ rule: VocabularyMapping) -> some View {
+        HStack(spacing: 7) {
+            Text(rule.displayText)
+                .font(QuillTheme.label)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(rule.displayText)
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { vm.removeMapping(wrong: rule.wrong) }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(QuillTheme.detail)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressFeedback())
+            .accessibilityLabel("移除映射 \(rule.displayText)")
+            .help("移除映射")
+        }
+        .padding(.leading, 13)
+        .padding(.trailing, 7)
+        .frame(height: 42)
+        .background(QuillTheme.surface, in: .rect(cornerRadius: 13))
+    }
+
     private func add() {
-        let term = trimmedDraft
-        guard !term.isEmpty, term.count <= HotwordVocabulary.maxTermLength else { return }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { vm.addHotword(term) }
-        if vm.hotwords.contains(where: { $0.lowercased() == term.lowercased() }) {
+        let raw = trimmedDraft
+        guard !raw.isEmpty else { return }
+        if let mapping = HotwordVocabulary.parseMapping(raw) {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { vm.addHotword(raw) }
+            if vm.vocabularyMappings.contains(where: { $0.wrong.lowercased() == mapping.wrong.lowercased() }) {
+                draft = ""
+                query = ""
+            }
+            return
+        }
+        guard raw.count <= HotwordVocabulary.maxTermLength else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { vm.addHotword(raw) }
+        if vm.hotwords.contains(where: { $0.lowercased() == raw.lowercased() }) {
             draft = ""
             query = ""
         }

@@ -16,6 +16,7 @@ public final class SettingsViewModel {
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
     public private(set) var hotwords: [String] = []
+    public private(set) var vocabularyMappings: [VocabularyMapping] = []
     public private(set) var hotwordStatusText: String = "暂无提取记录"
     public var selectedTab: SettingsTab = .overview
     public var statusMessage: String?
@@ -74,7 +75,9 @@ public final class SettingsViewModel {
 
     public func refreshHotwords() {
         do {
-            hotwords = try hotwordStore?.loadVocabulary().terms ?? []
+            let vocab = try hotwordStore?.loadVocabulary() ?? HotwordVocabulary()
+            hotwords = vocab.terms
+            vocabularyMappings = vocab.mappings
         } catch {
             statusMessage = "读取热词失败 · \(error)"
         }
@@ -85,11 +88,19 @@ public final class SettingsViewModel {
     }
 
     public func addHotword(_ raw: String) {
-        updateVocabulary { $0.merge([raw]) }
+        if let mapping = HotwordVocabulary.parseMapping(raw) {
+            updateVocabulary { $0.mergeMapping(wrong: mapping.wrong, right: mapping.right) }
+        } else {
+            updateVocabulary { $0.merge([raw]) }
+        }
     }
 
     public func removeHotword(_ term: String) {
         updateVocabulary { $0.remove(term) }
+    }
+
+    public func removeMapping(wrong: String) {
+        updateVocabulary { $0.removeMapping(wrong: wrong) }
     }
 
     public func clearHotwords() {
@@ -99,7 +110,9 @@ public final class SettingsViewModel {
     private func updateVocabulary(_ transform: (inout HotwordVocabulary) -> Void) {
         guard let hotwordStore else { return }
         do {
-            hotwords = try hotwordStore.updateVocabulary(transform).terms
+            let updated = try hotwordStore.updateVocabulary(transform)
+            hotwords = updated.terms
+            vocabularyMappings = updated.mappings
             statusMessage = nil
         } catch {
             statusMessage = "保存热词失败 · \(error)"

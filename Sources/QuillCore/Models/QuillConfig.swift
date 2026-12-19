@@ -145,6 +145,28 @@ public enum IslandDisplayMode: String, Codable, Sendable, Equatable, CaseIterabl
     case primaryScreen
 }
 
+public enum OutputLanguage: String, Codable, Sendable, Equatable, CaseIterable {
+    case auto
+    case english
+    case chinese
+
+    public var title: String {
+        switch self {
+        case .auto: "自动"
+        case .english: "英文"
+        case .chinese: "中文"
+        }
+    }
+
+    public var badge: String? {
+        switch self {
+        case .auto: nil
+        case .english: "EN"
+        case .chinese: "ZH"
+        }
+    }
+}
+
 public struct QuillConfig: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
     public static let defaultDemoPhrase = "你好，这是 Quill 灵动岛的流畅实时演示。"
@@ -168,6 +190,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var doubleTapLatchEnabled: Bool
     public var islandDisplayMode: IslandDisplayMode
     public var showLiveTranscript: Bool
+    public var muteBackgroundAudio: Bool
+    public var outputLanguage: OutputLanguage
     public var historyLimit: Int
     public var demoPhrase: String
 
@@ -187,6 +211,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         doubleTapLatchEnabled: Bool = true,
         islandDisplayMode: IslandDisplayMode = .followFocusedScreen,
         showLiveTranscript: Bool = true,
+        muteBackgroundAudio: Bool = true,
+        outputLanguage: OutputLanguage = .auto,
         historyLimit: Int = 50,
         demoPhrase: String = QuillConfig.defaultDemoPhrase
     ) {
@@ -205,8 +231,44 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.doubleTapLatchEnabled = doubleTapLatchEnabled
         self.islandDisplayMode = islandDisplayMode
         self.showLiveTranscript = showLiveTranscript
+        self.muteBackgroundAudio = muteBackgroundAudio
+        self.outputLanguage = outputLanguage
         self.historyLimit = historyLimit
         self.demoPhrase = demoPhrase
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = QuillConfig()
+        schemaVersion = try box.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
+        larkyBaseURL = try box.decodeIfPresent(String.self, forKey: .larkyBaseURL) ?? defaults.larkyBaseURL
+        engineMode = try box.decodeIfPresent(EngineMode.self, forKey: .engineMode) ?? defaults.engineMode
+        hybridMergeStrategy = try box.decodeIfPresent(HybridMergeStrategy.self, forKey: .hybridMergeStrategy)
+            ?? defaults.hybridMergeStrategy
+        llmEnabled = try box.decodeIfPresent(Bool.self, forKey: .llmEnabled) ?? defaults.llmEnabled
+        llmBaseURL = try box.decodeIfPresent(String.self, forKey: .llmBaseURL) ?? defaults.llmBaseURL
+        llmModel = try box.decodeIfPresent(String.self, forKey: .llmModel) ?? defaults.llmModel
+        llmTimeoutMs = try box.decodeIfPresent(Int.self, forKey: .llmTimeoutMs) ?? defaults.llmTimeoutMs
+        allowRemoteContext = try box.decodeIfPresent(Bool.self, forKey: .allowRemoteContext)
+            ?? defaults.allowRemoteContext
+        primaryShortcut = try box.decodeIfPresent(ShortcutSpec.self, forKey: .primaryShortcut)
+            ?? defaults.primaryShortcut
+        commandShortcut = try box.decodeIfPresent(ShortcutSpec.self, forKey: .commandShortcut)
+            ?? defaults.commandShortcut
+        activationMode = try box.decodeIfPresent(ActivationMode.self, forKey: .activationMode)
+            ?? defaults.activationMode
+        doubleTapLatchEnabled = try box.decodeIfPresent(Bool.self, forKey: .doubleTapLatchEnabled)
+            ?? defaults.doubleTapLatchEnabled
+        islandDisplayMode = try box.decodeIfPresent(IslandDisplayMode.self, forKey: .islandDisplayMode)
+            ?? defaults.islandDisplayMode
+        showLiveTranscript = try box.decodeIfPresent(Bool.self, forKey: .showLiveTranscript)
+            ?? defaults.showLiveTranscript
+        muteBackgroundAudio = try box.decodeIfPresent(Bool.self, forKey: .muteBackgroundAudio)
+            ?? defaults.muteBackgroundAudio
+        outputLanguage = try box.decodeIfPresent(OutputLanguage.self, forKey: .outputLanguage)
+            ?? defaults.outputLanguage
+        historyLimit = try box.decodeIfPresent(Int.self, forKey: .historyLimit) ?? defaults.historyLimit
+        demoPhrase = try box.decodeIfPresent(String.self, forKey: .demoPhrase) ?? defaults.demoPhrase
     }
 
     public func validate() throws {
@@ -268,6 +330,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             commandShortcut = spec
         case "islandDisplayMode":
             islandDisplayMode = try Self.parseRaw(IslandDisplayMode.self, key: key, value: value)
+        case "outputLanguage":
+            outputLanguage = try Self.parseRaw(OutputLanguage.self, key: key, value: value)
         default:
             return false
         }
@@ -300,6 +364,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             doubleTapLatchEnabled = try Self.parseBool(key: key, value: value)
         case "showLiveTranscript":
             showLiveTranscript = try Self.parseBool(key: key, value: value)
+        case "muteBackgroundAudio":
+            muteBackgroundAudio = try Self.parseBool(key: key, value: value)
         case "llmEnabled":
             llmEnabled = try Self.parseBool(key: key, value: value)
         case "demoPhrase":

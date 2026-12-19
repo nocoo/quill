@@ -32,7 +32,7 @@ struct SettingsEnginePage: View {
                     .foregroundStyle(QuillTheme.detail)
                     .padding(.leading, 5)
             }
-            if vm.config.engineMode == .batchOnly || vm.config.engineMode == .hybrid {
+            if vm.config.engineMode != .demo {
                 processing.transition(.opacity)
             }
             GatewaySettings(vm: vm, onConfigChanged: onConfigChanged)
@@ -58,6 +58,14 @@ struct SettingsEnginePage: View {
         }
     }
 
+    private var outputLanguageDetail: String {
+        switch vm.config.outputLanguage {
+        case .auto: "说什么出什么；口述“输出为英文”会交由 LLM 处理"
+        case .english: "默认输出英文；立即上屏时保留实时原文不翻译"
+        case .chinese: "默认输出简体中文；立即上屏时保留实时原文不翻译"
+        }
+    }
+
     private var processing: some View {
         PreferenceGroup("本机精校") {
             if vm.config.engineMode == .hybrid {
@@ -79,6 +87,20 @@ struct SettingsEnginePage: View {
                 }
                 Divider()
             }
+            PreferenceRow("输出语言", detail: outputLanguageDetail, symbol: "globe") {
+                Picker("输出语言", selection: Binding(
+                    get: { vm.config.outputLanguage },
+                    set: { vm.applyConfig(key: "outputLanguage", value: $0.rawValue) }
+                )) {
+                    ForEach(OutputLanguage.allCases, id: \.self) { language in
+                        Text(language.title).tag(language)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 210)
+            }
+            Divider()
             PreferenceRow("Magpie 快速模型", detail: modelDetail, symbol: "sparkles") {
                 Picker("Magpie 快速模型", selection: Binding(
                     get: { vm.config.llmModel },

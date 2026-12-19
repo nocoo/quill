@@ -39,6 +39,7 @@ extension DictationSessionCoordinator {
         activeEngineMode = .batchOnly
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
+        islandVM.outputLanguageBadge = config.outputLanguage.badge
         islandVM.isLocalOnly = true
         islandVM.isLatched = isLatched
         islandVM.isConnecting = false
@@ -72,7 +73,37 @@ extension DictationSessionCoordinator {
         islandVM.phase = .refining
         let result = await client.finish()
         guard token == realtimeSessionToken else { return .deniedNoWrite(.cancelled) }
-        return handleRealtimeResult(result)
+        return await refineRealtimeResult(result, token: token)
+    }
+
+    private func refineRealtimeResult(_ result: RealtimeTranscriptResult, token: UInt64) async -> InsertionOutcome {
+        let config = configProvider()
+        guard case .usable(let rawText, let completeness) = result,
+              let postProcessor, config.llmEnabled else {
+            return handleRealtimeResult(result)
+        }
+        let cleanedInput = TextNormalizer.cleanRealtimeOutput(rawText)
+        guard !cleanedInput.isEmpty else {
+            return handleRealtimeResult(.empty)
+        }
+        let cleaned = await postProcessor.cleanup(
+            rtText: cleanedInput,
+            batchText: nil,
+            config: config,
+            vocabulary: vocabularyProvider?() ?? [],
+            mappings: vocabularyMappingsProvider?() ?? []
+        )
+        let finalText = cleaned.text.isEmpty ? cleanedInput : cleaned.text
+        // Shadow path: if user already committed streaming text, harvest hotwords silently with zero translation/paste.
+        guard token == realtimeSessionToken else {
+            scheduleHotwordExtraction(from: finalText, proposedTerms: cleaned.candidateTerms, needsFastPass: false)
+            return .deniedNoWrite(.cancelled)
+        }
+        return handleRealtimeResult(
+            .usable(text: finalText, completeness: completeness),
+            proposedTerms: cleaned.candidateTerms,
+            needsFastPass: false
+        )
     }
 
     func finishBatchOnlySession(
@@ -94,13 +125,15 @@ extension DictationSessionCoordinator {
         }
         islandVM.phase = .refining
         let vocabulary = vocabularyProvider?() ?? []
+        let mappings = vocabularyMappingsProvider?() ?? []
         let start = Date()
         let outcome = await DualEnginePostProcessor.runBatchOnly(
             wavData: wavData,
             batchClient: batchClient,
             postProcessor: postProcessor,
             config: config,
-            vocabulary: vocabulary
+            vocabulary: vocabulary,
+            mappings: mappings
         )
         return finalizeDualOutcome(outcome, token: token, startedAt: start, isHybrid: false)
     }
@@ -146,7 +179,8 @@ extension DictationSessionCoordinator {
             batchMs: batchMs,
             postProcessor: postProcessor,
             config: config,
-            vocabulary: vocabularyProvider?() ?? []
+            vocabulary: vocabularyProvider?() ?? [],
+            mappings: vocabularyMappingsProvider?() ?? []
         )
         return finalizeDualOutcome(outcome, token: token, startedAt: start, isHybrid: true)
     }
@@ -288,6 +322,7 @@ extension DictationSessionCoordinator {
         guard let postProcessor, let onHotwordsExtracted else { return }
         let config = configProvider()
         let existing = vocabularyProvider?() ?? []
+        let mappings = vocabularyMappingsProvider?() ?? []
         let statusCB = onHotwordStatus
         Task.detached(priority: .utility) {
             var workingText = text
@@ -297,7 +332,8 @@ extension DictationSessionCoordinator {
                     rtText: nil,
                     batchText: text,
                     config: config,
-                    vocabulary: existing
+                    vocabulary: existing,
+                    mappings: mappings
                 )
                 if !fast.text.isEmpty { workingText = fast.text }
                 terms.append(contentsOf: fast.candidateTerms)

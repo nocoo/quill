@@ -62,7 +62,11 @@ public enum LarkyProbeService {
                 gatewayOrigin: credentials.baseURL,
                 keySource: credentials.source.rawValue,
                 maskedKey: credentials.maskedKey,
-                maiRealtime: ProbeCheckResult(status: "error", errorCode: "invalid_url", message: "\(error)"),
+                maiRealtime: ProbeCheckResult(
+                    status: "error",
+                    errorCode: "invalid_url",
+                    message: ErrorSanitizer.endpointSummary(credentials.baseURL, apiKey: credentials.apiKey ?? "")
+                ),
                 exitCodeValue: CLIExitCode.configOrAuthError.rawValue
             )
         }
@@ -113,7 +117,7 @@ public enum LarkyProbeService {
                     origin: endpoints.gatewayOrigin,
                     credentials: credentials,
                     code: "ws_error",
-                    message: reason,
+                    message: ErrorSanitizer.redact(reason, apiKey: credentials.apiKey ?? ""),
                     exitCode: .upstreamOrNetworkError
                 )
             }
@@ -131,7 +135,7 @@ public enum LarkyProbeService {
                 origin: endpoints.gatewayOrigin,
                 credentials: credentials,
                 code: "network_error",
-                message: "\(error)",
+                message: ErrorSanitizer.redact("\(error)", apiKey: credentials.apiKey ?? ""),
                 exitCode: .upstreamOrNetworkError
             )
         }
@@ -170,7 +174,7 @@ public enum LarkyProbeService {
                 maiRealtime: ProbeCheckResult(
                     status: "error",
                     errorCode: code ?? "http_\(status)",
-                    message: error.description
+                    message: ErrorSanitizer.redact(error.description, apiKey: credentials.apiKey ?? "")
                 ),
                 exitCodeValue: exitCode.rawValue
             )
@@ -179,7 +183,11 @@ public enum LarkyProbeService {
                 gatewayOrigin: endpoints.gatewayOrigin,
                 keySource: credentials.source.rawValue,
                 maskedKey: credentials.maskedKey,
-                maiRealtime: ProbeCheckResult(status: "error", errorCode: "connect_failed", message: error.description),
+                maiRealtime: ProbeCheckResult(
+                    status: "error",
+                    errorCode: "connect_failed",
+                    message: ErrorSanitizer.redact(error.description, apiKey: credentials.apiKey ?? "")
+                ),
                 exitCodeValue: CLIExitCode.upstreamOrNetworkError.rawValue
             )
         }

@@ -23,8 +23,13 @@ private struct CoordProcStub: TranscriptPostProcessor {
     let cleanupResult: CleanupResult
     let decisionResult: CleanupResult
     var extractedHotwords: [String] = []
-    func cleanup(rtText: String?, batchText: String?, config: QuillConfig, vocabulary: [String]) async
-        -> CleanupResult { cleanupResult }
+    func cleanup(
+        rtText: String?,
+        batchText: String?,
+        config: QuillConfig,
+        vocabulary: [String],
+        mappings: [VocabularyMapping]
+    ) async -> CleanupResult { cleanupResult }
     func selectWithDecision(rtText: String, batchText: String, config: QuillConfig, vocabulary: [String]) async
         -> CleanupResult { decisionResult }
     func extractHotwords(

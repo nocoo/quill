@@ -45,7 +45,7 @@ public struct MaiBatchTranscribeClient: BatchTranscriptionClient, Sendable {
         do {
             endpoints = try LarkyEndpointResolver.resolve(config.baseURL)
         } catch {
-            return .failed("\(error)")
+            return .failed(ErrorSanitizer.endpointSummary("\(error)", apiKey: config.apiKey))
         }
         let boundary = "QuillBoundary-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let body = Self.buildMultipartBody(wavData: wavData, phrases: config.phrases, boundary: boundary)
@@ -60,9 +60,9 @@ public struct MaiBatchTranscribeClient: BatchTranscriptionClient, Sendable {
                 body: body,
                 timeoutSeconds: config.timeoutSeconds
             )
-            return Self.parseResponse(statusCode: response.statusCode, body: response.body)
+            return Self.parseResponse(statusCode: response.statusCode, body: response.body, apiKey: config.apiKey)
         } catch {
-            return .failed("\(error)")
+            return .failed(ErrorSanitizer.redact("\(error)", apiKey: config.apiKey))
         }
     }
 
@@ -97,11 +97,11 @@ public struct MaiBatchTranscribeClient: BatchTranscriptionClient, Sendable {
         return (try? JSONSerialization.data(withJSONObject: definition, options: [.sortedKeys])) ?? Data("{}".utf8)
     }
 
-    public static func parseResponse(statusCode: Int, body: Data) -> RealtimeTranscriptResult {
+    public static func parseResponse(statusCode: Int, body: Data, apiKey: String = "") -> RealtimeTranscriptResult {
         guard statusCode == 200 else {
             let parsed = MaiRealtimeProtocol.extractGatewayError(from: body)
             if let code = parsed.code, !code.isEmpty {
-                return .failed("HTTP \(statusCode) \(code)")
+                return .failed("HTTP \(statusCode) \(ErrorSanitizer.redact(code, apiKey: apiKey))")
             }
             return .failed("HTTP \(statusCode)")
         }

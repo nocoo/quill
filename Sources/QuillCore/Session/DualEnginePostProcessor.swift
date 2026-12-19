@@ -30,6 +30,15 @@ public enum DualEnginePostProcessor {
         let batchMs: Int?
         let config: QuillConfig
         let vocabulary: [String]
+        let mappings: [VocabularyMapping]
+    }
+
+    private struct CleanupRequest {
+        let rtText: String?
+        let batchText: String?
+        let config: QuillConfig
+        let vocabulary: [String]
+        let mappings: [VocabularyMapping]
     }
 
     public static func runBatchOnly(
@@ -37,7 +46,8 @@ public enum DualEnginePostProcessor {
         batchClient: any BatchTranscriptionClient,
         postProcessor: (any TranscriptPostProcessor)?,
         config: QuillConfig,
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        mappings: [VocabularyMapping] = []
     ) async -> DualEngineOutcome {
         let batchStart = Date()
         let batchResult = await batchClient.transcribe(wavData: wavData)
@@ -45,13 +55,14 @@ public enum DualEnginePostProcessor {
         guard case .usable(let rawText, let completeness) = batchResult else {
             return DualEngineOutcome(result: batchResult, batchMs: batchMs, llmMs: nil, strategyLabel: "Batch")
         }
-        let cleaned = await maybeCleanup(
+        let req = CleanupRequest(
             rtText: nil,
             batchText: rawText,
             config: config,
-            postProcessor: postProcessor,
-            vocabulary: vocabulary
+            vocabulary: vocabulary,
+            mappings: mappings
         )
+        let cleaned = await maybeCleanup(req, postProcessor: postProcessor)
         let label = cleaned.outcome == .cleaned ? "Batch+LLM" : "Batch"
         let llmMs = cleaned.outcome == .skipped ? nil : cleaned.latencyMs
         return DualEngineOutcome(
@@ -69,7 +80,8 @@ public enum DualEnginePostProcessor {
         batchMs: Int?,
         postProcessor: (any TranscriptPostProcessor)?,
         config: QuillConfig,
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        mappings: [VocabularyMapping] = []
     ) async -> DualEngineOutcome {
         let rtText = usableText(rtResult)
         let batchText = usableText(batchResult)
@@ -87,18 +99,20 @@ public enum DualEnginePostProcessor {
                 completeness: completeness,
                 batchMs: batchMs,
                 config: config,
-                vocabulary: vocabulary
+                vocabulary: vocabulary,
+                mappings: mappings
             )
             return await mergeBoth(req, postProcessor: postProcessor)
         }
         let single = batchText ?? rtText ?? ""
-        let cleaned = await maybeCleanup(
+        let req = CleanupRequest(
             rtText: rtText,
             batchText: batchText,
             config: config,
-            postProcessor: postProcessor,
-            vocabulary: vocabulary
+            vocabulary: vocabulary,
+            mappings: mappings
         )
+        let cleaned = await maybeCleanup(req, postProcessor: postProcessor)
         let llmMs = cleaned.outcome == .skipped ? nil : cleaned.latencyMs
         let text = cleaned.text.isEmpty ? single : cleaned.text
         let label = cleaned.outcome == .cleaned ? "Hybrid单路+LLM" : "Hybrid单路"
@@ -123,17 +137,21 @@ public enum DualEnginePostProcessor {
                 strategyLabel: "Hybrid(Batch)"
             )
         }
-        switch req.config.hybridMergeStrategy {
-        case .llmMerge:
+        let useLLMMerge = req.config.hybridMergeStrategy == .llmMerge
+            || (req.config.hybridMergeStrategy == .decisionSelect
+                && req.config.llmEnabled && req.config.outputLanguage != .auto)
+        if useLLMMerge {
             let res = await postProcessor.cleanup(
                 rtText: req.rt,
                 batchText: req.batch,
                 config: req.config,
-                vocabulary: req.vocabulary
+                vocabulary: req.vocabulary,
+                mappings: req.mappings
             )
             let label = res.outcome == .cleaned ? "Hybrid+LLM融合" : "Hybrid(回退)"
             return wrap(req, text: res.text, llmMs: res.latencyMs, label: label, terms: res.candidateTerms)
-        case .decisionSelect:
+        }
+        if req.config.hybridMergeStrategy == .decisionSelect {
             let res = await postProcessor.selectWithDecision(
                 rtText: req.rt,
                 batchText: req.batch,
@@ -142,18 +160,18 @@ public enum DualEnginePostProcessor {
             )
             let label = res.outcome == .decisionSelected ? "Hybrid+Decision" : "Hybrid(回退)"
             return wrap(req, text: res.text, llmMs: res.latencyMs, label: label)
-        case .preferBatch:
-            let res = await maybeCleanup(
-                rtText: nil,
-                batchText: req.batch,
-                config: req.config,
-                postProcessor: postProcessor,
-                vocabulary: req.vocabulary
-            )
-            let llmMs = res.outcome == .skipped ? nil : res.latencyMs
-            let label = res.outcome == .cleaned ? "Hybrid(Batch+LLM)" : "Hybrid(Batch)"
-            return wrap(req, text: res.text, llmMs: llmMs, label: label, terms: res.candidateTerms)
         }
+        let cleanupReq = CleanupRequest(
+            rtText: nil,
+            batchText: req.batch,
+            config: req.config,
+            vocabulary: req.vocabulary,
+            mappings: req.mappings
+        )
+        let res = await maybeCleanup(cleanupReq, postProcessor: postProcessor)
+        let llmMs = res.outcome == .skipped ? nil : res.latencyMs
+        let label = res.outcome == .cleaned ? "Hybrid(Batch+LLM)" : "Hybrid(Batch)"
+        return wrap(req, text: res.text, llmMs: llmMs, label: label, terms: res.candidateTerms)
     }
 
     private static func wrap(
@@ -173,21 +191,19 @@ public enum DualEnginePostProcessor {
     }
 
     private static func maybeCleanup(
-        rtText: String?,
-        batchText: String?,
-        config: QuillConfig,
-        postProcessor: (any TranscriptPostProcessor)?,
-        vocabulary: [String]
+        _ req: CleanupRequest,
+        postProcessor: (any TranscriptPostProcessor)?
     ) async -> CleanupResult {
-        let raw = TextNormalizer.cleanRealtimeOutput(batchText ?? rtText ?? "")
-        guard let postProcessor, config.llmEnabled else {
+        let raw = TextNormalizer.cleanRealtimeOutput(req.batchText ?? req.rtText ?? "")
+        guard let postProcessor, req.config.llmEnabled else {
             return CleanupResult(text: raw, outcome: .skipped)
         }
         return await postProcessor.cleanup(
-            rtText: rtText,
-            batchText: batchText,
-            config: config,
-            vocabulary: vocabulary
+            rtText: req.rtText,
+            batchText: req.batchText,
+            config: req.config,
+            vocabulary: req.vocabulary,
+            mappings: req.mappings
         )
     }
 

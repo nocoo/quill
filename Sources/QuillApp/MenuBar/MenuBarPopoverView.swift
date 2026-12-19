@@ -111,6 +111,12 @@ struct MenuBarPopoverView: View {
                 color: vm.warmStatusState.color
             ) { perform(.settings(.engine)) }
             MenuDetail(
+                symbol: "globe",
+                name: "输出语言",
+                value: vm.config.outputLanguage.title,
+                color: vm.config.outputLanguage == .auto ? QuillTheme.detail : QuillTheme.accent
+            ) { perform(.settings(.engine)) }
+            MenuDetail(
                 symbol: "character.book.closed",
                 name: "热词词典",
                 value: "\(vm.hotwords.count) 条",
