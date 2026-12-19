@@ -90,6 +90,13 @@ struct SettingsRootView: View {
             }
 
             Section("快捷键录入（点击即可录制单修饰键或组合键）") {
+                Picker("触发方式", selection: Binding(
+                    get: { vm.config.activationMode },
+                    set: { vm.applyConfig(key: "activationMode", value: $0.rawValue) }
+                )) {
+                    Text("按一下开始，再按一下结束（推荐）").tag(ActivationMode.toggle)
+                    Text("按住说话，松开结束").tag(ActivationMode.hold)
+                }
                 HStack {
                     Text("按住说话快捷键")
                     Spacer()
@@ -111,10 +118,12 @@ struct SettingsRootView: View {
                         onShortcutChanged(vm.config.primaryShortcut, spec)
                     }
                 }
-                Toggle("短按双击锁定免提", isOn: Binding(
-                    get: { vm.config.doubleTapLatchEnabled },
-                    set: { vm.applyConfig(key: "doubleTapLatchEnabled", value: $0 ? "true" : "false") }
-                ))
+                if vm.config.activationMode == .hold {
+                    Toggle("短按双击锁定免提", isOn: Binding(
+                        get: { vm.config.doubleTapLatchEnabled },
+                        set: { vm.applyConfig(key: "doubleTapLatchEnabled", value: $0 ? "true" : "false") }
+                    ))
+                }
             }
 
             Section("灵动岛与演示") {
@@ -175,10 +184,12 @@ struct SettingsRootView: View {
                     Button("保存到钥匙串") {
                         vm.saveLarkyAPIKey(apiKeyDraft)
                         apiKeyDraft = ""
+                        onConfigChanged()
                     }
                     .controlSize(.small)
                     Button("清除") {
                         vm.deleteLarkyAPIKey()
+                        onConfigChanged()
                     }
                     .controlSize(.small)
                 }

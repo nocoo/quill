@@ -58,4 +58,41 @@ struct ShortcutSessionControllerTests {
         #expect(ctrl.handle(.doubleTapTimeout(usableSpeechMs: 240)) ==
             .finishAndTranscribe(isCommand: false, generation: 3))
     }
+
+    @Test("toggle mode starts on first press/tap and finishes on second press while preserving chords")
+    func toggleModeFlow() {
+        var ctrl = ShortcutSessionController()
+        #expect(ctrl.handle(.modifierPrimaryDown(nowMs: 0), activationMode: .toggle) ==
+            .startLocalBufferOnly(graceWindowMs: 120))
+        #expect(ctrl.handle(.otherKeyOrMouse(nowMs: 40), activationMode: .toggle) == .abortAsComboKey)
+        #expect(ctrl.state == .idle)
+
+        #expect(ctrl.handle(.modifierPrimaryDown(nowMs: 200), activationMode: .toggle) ==
+            .startLocalBufferOnly(graceWindowMs: 120))
+        #expect(ctrl.handle(.primaryUp(nowMs: 260, doubleTapEnabled: true), activationMode: .toggle) ==
+            .latchToHandsFree(generation: 1))
+        #expect(ctrl.state == .latchedListening)
+        #expect(ctrl.handle(.otherKeyOrMouse(nowMs: 500), activationMode: .toggle) == .none)
+        #expect(ctrl.handle(.modifierPrimaryDown(nowMs: 900), activationMode: .toggle) ==
+            .finishAndTranscribe(isCommand: false, generation: 1))
+        _ = ctrl.handle(.sessionFinished, activationMode: .toggle)
+
+        #expect(ctrl.handle(.nonModifierPrimaryDown(nowMs: 1_200), activationMode: .toggle) ==
+            .latchToHandsFree(generation: 2))
+        #expect(ctrl.handle(.primaryUp(nowMs: 1_250, doubleTapEnabled: true), activationMode: .toggle) == .none)
+        #expect(ctrl.handle(.nonModifierPrimaryDown(nowMs: 1_800), activationMode: .toggle) ==
+            .finishAndTranscribe(isCommand: false, generation: 2))
+        _ = ctrl.handle(.sessionFinished, activationMode: .toggle)
+
+        #expect(ctrl.handle(.modifierPrimaryDown(nowMs: 2_000), activationMode: .toggle) ==
+            .startLocalBufferOnly(graceWindowMs: 120))
+        #expect(ctrl.handle(.chordGraceTimeout(nowMs: 2_120), activationMode: .toggle) ==
+            .latchToHandsFree(generation: 3))
+        #expect(ctrl.handle(.escapeDown(isAutoRepeat: false), activationMode: .toggle) ==
+            .cancelImmediately(generation: 4))
+        var cfg = QuillConfig()
+        #expect(cfg.activationMode == .toggle)
+        #expect((try? cfg.apply(key: "activationMode", value: "hold")) != nil)
+        #expect(cfg.activationMode == .hold)
+    }
 }

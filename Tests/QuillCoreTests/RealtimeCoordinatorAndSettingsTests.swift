@@ -94,7 +94,7 @@ struct RealtimeCoordinatorAndSettingsTests {
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
-            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
             realtimeClientFactory: { _, onPreview in
@@ -148,7 +148,7 @@ struct RealtimeCoordinatorAndSettingsTests {
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
-            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
             realtimeClientFactory: { _, _ in client },
@@ -184,7 +184,7 @@ struct RealtimeCoordinatorAndSettingsTests {
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
-            configProvider: { QuillConfig(engineMode: .rtOnly) },
+            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
             realtimeClientFactory: { _, _ in client },

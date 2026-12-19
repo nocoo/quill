@@ -122,6 +122,11 @@ public struct ShortcutSpec: Codable, Sendable, Equatable {
     }
 }
 
+public enum ActivationMode: String, Codable, Sendable, Equatable, CaseIterable {
+    case toggle
+    case hold
+}
+
 public enum EngineMode: String, Codable, Sendable, Equatable, CaseIterable {
     case demo
     case rtOnly
@@ -152,6 +157,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var allowRemoteContext: Bool
     public var primaryShortcut: ShortcutSpec
     public var commandShortcut: ShortcutSpec
+    public var activationMode: ActivationMode
     public var doubleTapLatchEnabled: Bool
     public var islandDisplayMode: IslandDisplayMode
     public var showLiveTranscript: Bool
@@ -169,6 +175,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         allowRemoteContext: Bool = false,
         primaryShortcut: ShortcutSpec = .defaultPrimary,
         commandShortcut: ShortcutSpec = .defaultCommand,
+        activationMode: ActivationMode = .toggle,
         doubleTapLatchEnabled: Bool = true,
         islandDisplayMode: IslandDisplayMode = .followFocusedScreen,
         showLiveTranscript: Bool = true,
@@ -185,6 +192,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.allowRemoteContext = allowRemoteContext
         self.primaryShortcut = primaryShortcut
         self.commandShortcut = commandShortcut
+        self.activationMode = activationMode
         self.doubleTapLatchEnabled = doubleTapLatchEnabled
         self.islandDisplayMode = islandDisplayMode
         self.showLiveTranscript = showLiveTranscript
@@ -226,6 +234,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         switch key {
         case "engineMode":
             candidate.engineMode = try Self.parseRaw(EngineMode.self, key: key, value: value)
+        case "activationMode":
+            candidate.activationMode = try Self.parseRaw(ActivationMode.self, key: key, value: value)
         case "primaryShortcut":
             guard let spec = ShortcutSpec.parseCLI(value) else {
                 throw ConfigError.invalidValue(key: key, value: value)

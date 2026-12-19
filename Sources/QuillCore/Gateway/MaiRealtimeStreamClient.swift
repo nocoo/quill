@@ -87,6 +87,7 @@ public actor MaiRealtimeStreamClient {
 
     private var session: (any RealtimeWebSocketSession)?
     private var prewarmedSession: (any RealtimeWebSocketSession)?
+    private let warmPool: LarkyWarmConnectionPool?
     private var receiveTask: Task<Void, Never>?
     private var ledger = RealtimeCommitLedger()
     private var prebuffer: [Data] = []
@@ -100,17 +101,23 @@ public actor MaiRealtimeStreamClient {
         config: MaiRealtimeConfig,
         transport: any RealtimeWebSocketTransport,
         prewarmedSession: (any RealtimeWebSocketSession)? = nil,
+        warmPool: LarkyWarmConnectionPool? = nil,
         onPreview: @escaping @Sendable (RealtimeTranscriptPreview) -> Void = { _ in }
     ) {
         self.config = config
         self.transport = transport
         self.prewarmedSession = prewarmedSession
+        self.warmPool = warmPool
         self.onPreview = onPreview
     }
 
     public func start() async throws {
-        if let warm = prewarmedSession {
-            prewarmedSession = nil
+        var readyWarm = prewarmedSession
+        prewarmedSession = nil
+        if readyWarm == nil, let warmPool {
+            readyWarm = await warmPool.takeReadySession(for: config)
+        }
+        if let warm = readyWarm {
             if aborted {
                 warm.close(normal: false)
                 return

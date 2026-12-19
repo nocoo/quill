@@ -51,15 +51,18 @@ public struct ShortcutSessionController: Sendable {
 
     public init() {}
 
-    public mutating func handle(_ event: ShortcutEvent) -> ShortcutAction {
+    public mutating func handle(
+        _ event: ShortcutEvent,
+        activationMode: ActivationMode = .hold
+    ) -> ShortcutAction {
         if case .escapeDown(let isAutoRepeat) = event {
             return handleEscape(isAutoRepeat: isAutoRepeat)
         }
         switch state {
         case .idle:
-            return handleIdle(event)
+            return handleIdle(event, activationMode: activationMode)
         case .holdPendingChord:
-            return handlePendingChord(event)
+            return handlePendingChord(event, activationMode: activationMode)
         case .holdListening(let isCommand):
             return handleHoldListening(event, isCommand: isCommand)
         case .awaitDoubleTap:
@@ -75,7 +78,7 @@ public struct ShortcutSessionController: Sendable {
         }
     }
 
-    private mutating func handleIdle(_ event: ShortcutEvent) -> ShortcutAction {
+    private mutating func handleIdle(_ event: ShortcutEvent, activationMode: ActivationMode) -> ShortcutAction {
         switch event {
         case .modifierPrimaryDown(let nowMs):
             pressedAtMs = nowMs
@@ -83,6 +86,10 @@ public struct ShortcutSessionController: Sendable {
             state = .holdPendingChord
             return .startLocalBufferOnly(graceWindowMs: Self.chordGraceWindowMs)
         case .nonModifierPrimaryDown(let nowMs):
+            if activationMode == .toggle {
+                pressedAtMs = nowMs
+                return latchHandsFree()
+            }
             return startDictation(nowMs: nowMs)
         case .commandShortcutDown(let hasSelection, let nowMs):
             return handleCommandPrecheck(hasSelection: hasSelection, nowMs: nowMs)
@@ -91,7 +98,10 @@ public struct ShortcutSessionController: Sendable {
         }
     }
 
-    private mutating func handlePendingChord(_ event: ShortcutEvent) -> ShortcutAction {
+    private mutating func handlePendingChord(
+        _ event: ShortcutEvent,
+        activationMode: ActivationMode
+    ) -> ShortcutAction {
         switch event {
         case .commandChordCompleted(let hasSelection, let nowMs):
             return handleCommandPrecheck(hasSelection: hasSelection, nowMs: nowMs)
@@ -100,8 +110,11 @@ public struct ShortcutSessionController: Sendable {
             networkStartedForCurrentHold = false
             return .abortAsComboKey
         case .chordGraceTimeout:
-            return promoteToLockedDictation()
+            return activationMode == .toggle ? latchHandsFree() : promoteToLockedDictation()
         case .primaryUp(let nowMs, let doubleTapEnabled):
+            if activationMode == .toggle {
+                return latchHandsFree()
+            }
             return handlePrimaryUp(nowMs: nowMs, doubleTapEnabled: doubleTapEnabled, isCommand: false)
         default:
             return .none

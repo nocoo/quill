@@ -260,7 +260,8 @@ public final class DictationSessionCoordinator {
 
     @discardableResult
     public func handleShortcutEvent(_ event: ShortcutEvent) -> ShortcutAction {
-        let action = shortcutController.handle(event)
+        let mode = configProvider().activationMode
+        let action = shortcutController.handle(event, activationMode: mode)
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()

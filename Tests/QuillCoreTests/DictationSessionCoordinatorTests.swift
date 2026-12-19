@@ -21,7 +21,7 @@ struct DictationSessionCoordinatorTests {
         let coordinator = DictationSessionCoordinator(
             networkGuard: networkGuard,
             insertionBackend: backend,
-            configProvider: { QuillConfig() },
+            configProvider: { QuillConfig(activationMode: .hold) },
             snapshotProvider: { snap },
             geometryProvider: { nil }
         )
@@ -95,7 +95,7 @@ struct DictationSessionCoordinatorTests {
         let backend = FakeInsertionBackend(snapshot: snap)
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
-            configProvider: { QuillConfig() },
+            configProvider: { QuillConfig(activationMode: .hold) },
             snapshotProvider: { snap },
             geometryProvider: { nil }
         )
