@@ -29,7 +29,7 @@ struct SettingsEnginePage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: SettingsTheme.gridGap) {
             pageHeader
             EngineSegmentedBar(selectedMode: vm.config.engineMode) { mode in
                 vm.applyConfig(key: "engineMode", value: mode.rawValue)
@@ -49,7 +49,7 @@ struct SettingsEnginePage: View {
     private var pageHeader: some View {
         HStack {
             Text("云端双擎与纠错")
-                .font(.system(size: 26, weight: .bold))
+                .font(SettingsType.pageTitle)
                 .foregroundStyle(SettingsTheme.ink)
             Spacer()
             TagChip(
@@ -62,45 +62,39 @@ struct SettingsEnginePage: View {
     }
 
     private var hybridStrategyCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 12) {
                 Label("双路融合策略", systemImage: "arrow.triangle.merge")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(SettingsType.sectionTitle)
                     .foregroundStyle(SettingsTheme.inkMuted)
-                HStack(spacing: 10) {
-                    strategyCard(
-                        strategy: .llmMerge,
-                        title: "LLM 融合纠错",
-                        subtitle: "推荐 · 去口糊与提词"
-                    )
-                    strategyCard(
-                        strategy: .decisionSelect,
-                        title: "Decision 逐句优选",
-                        subtitle: "gemini-decision-2"
-                    )
-                    strategyCard(
-                        strategy: .preferBatch,
-                        title: "优先 Batch 2.5",
-                        subtitle: "直出高精定稿"
-                    )
+                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                HStack(spacing: 12) {
+                    strategyCard(strategy: .llmMerge, title: "LLM 融合纠错", subtitle: "推荐 · 去口糊与提词")
+                    strategyCard(strategy: .decisionSelect, title: "Decision 逐句优选", subtitle: "gemini-decision-2")
+                    strategyCard(strategy: .preferBatch, title: "优先 Batch 2.5", subtitle: "直出高精定稿")
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private var magpieModelCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("本机 Magpie 快速模型", systemImage: "sparkles")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(SettingsType.sectionTitle)
                         .foregroundStyle(SettingsTheme.inkMuted)
                     Spacer()
                     Text("\(vm.config.llmModel) + gemini-decision-2")
-                        .font(.system(size: 11, weight: .semibold).monospaced())
+                        .font(SettingsType.mono)
                         .foregroundStyle(SettingsTheme.inkSubtle)
                 }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                    spacing: 10
+                ) {
                     ForEach(fastModels, id: \.id) { model in
                         let selected = vm.config.llmModel == model.id
                         Button {
@@ -108,17 +102,17 @@ struct SettingsEnginePage: View {
                                 vm.applyConfig(key: "llmModel", value: model.id)
                             }
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Circle()
                                     .fill(selected ? .white : SettingsTheme.inkSubtle.opacity(0.45))
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: 7, height: 7)
                                 Text(model.label)
-                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                    .font(SettingsType.control)
                                 Spacer()
                             }
                             .foregroundStyle(selected ? .white : SettingsTheme.ink)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                             .background(
                                 RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                                     .fill(selected ? SettingsTheme.accent : SettingsTheme.wellBg)
@@ -132,11 +126,11 @@ struct SettingsEnginePage: View {
     }
 
     private var larkyCredentialsCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("Larky 网关与 API Key", systemImage: "key.horizontal")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(SettingsType.sectionTitle)
                         .foregroundStyle(SettingsTheme.inkMuted)
                     Spacer()
                     StatusPill(
@@ -145,14 +139,15 @@ struct SettingsEnginePage: View {
                         filled: false
                     )
                 }
-                HStack(spacing: 8) {
+                .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                HStack(spacing: 10) {
                     TextField("网关地址", text: $baseURLDraft)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .font(SettingsType.mono)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                                 .fill(SettingsTheme.wellBg)
                         )
                     actionPill("保存地址") {
@@ -160,14 +155,14 @@ struct SettingsEnginePage: View {
                         onConfigChanged()
                     }
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     SecureField("输入 Larky API Key（lky_...）", text: $apiKeyDraft)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .font(SettingsType.mono)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                                 .fill(SettingsTheme.wellBg)
                         )
                     primaryPill("存钥匙串") {
@@ -182,45 +177,42 @@ struct SettingsEnginePage: View {
                 }
                 if let feedback = vm.keyFeedbackMessage {
                     Text(feedback)
-                        .font(.system(size: 11.5))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.inkMuted)
                 }
                 if let statusMessage = vm.statusMessage {
                     Text(statusMessage)
-                        .font(.system(size: 11.5))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.danger)
                 }
                 Text("仅存 macOS 钥匙串（com.nocoo.quill）或 0600 文件 ~/.config/larky/keys/quill.env。")
-                    .font(.system(size: 11))
+                    .font(SettingsType.badge)
                     .foregroundStyle(SettingsTheme.inkSubtle)
             }
         }
     }
 
     private var probeCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("连通性自检与热连接", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(SettingsType.sectionTitle)
                         .foregroundStyle(SettingsTheme.inkMuted)
                     Spacer()
-                    StatusPill(
-                        text: vm.warmStatusText,
-                        color: warmColor,
-                        filled: false
-                    )
+                    StatusPill(text: vm.warmStatusText, color: warmColor, filled: false)
                 }
+                .frame(minHeight: SettingsTheme.cardHeaderHeight)
                 Text(vm.lastLatencySummary)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(SettingsType.mono)
                     .foregroundStyle(SettingsTheme.inkMuted)
-                    .padding(10)
+                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                             .fill(SettingsTheme.wellBg)
                     )
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     primaryPill(vm.isProbing ? "正在探测…" : "测试连接") {
                         Task { await vm.runRealtimeProbe() }
                     }
@@ -228,7 +220,7 @@ struct SettingsEnginePage: View {
                     actionPill("立即预热连接", action: onPrewarmTapped)
                     Spacer()
                     Text("超时 \(vm.config.llmTimeoutMs / 1000)s")
-                        .font(.system(size: 11.5).monospacedDigit())
+                        .font(SettingsType.metaDigits)
                         .foregroundStyle(SettingsTheme.inkSubtle)
                 }
                 if let report = vm.probeReport {
@@ -242,17 +234,17 @@ struct SettingsEnginePage: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("MAI-Transcribe-2-RT")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(SettingsType.control)
                 Spacer()
                 Text(report.isRealtimeOK
                      ? "OK · \(report.maiRealtime.latencyMs ?? 0) ms"
                      : "失败 · \(report.maiRealtime.errorCode ?? "error")")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(SettingsType.metaDigits)
                     .foregroundStyle(report.isRealtimeOK ? SettingsTheme.emerald : SettingsTheme.danger)
             }
             if report.maiRealtime.errorCode == "ip_not_allowed" {
                 Text("网关返回 403 ip_not_allowed：请确认 Larky 白名单包含当前 IPv4 与 IPv6 /64 前缀。")
-                    .font(.system(size: 11.5))
+                    .font(SettingsType.meta)
                     .foregroundStyle(SettingsTheme.amber)
             }
             HStack {
@@ -260,10 +252,10 @@ struct SettingsEnginePage: View {
                 Spacer()
                 Text("Magpie · \(report.fastLlm.status)")
             }
-            .font(.system(size: 11))
+            .font(SettingsType.badge)
             .foregroundStyle(SettingsTheme.inkSubtle)
         }
-        .padding(10)
+        .padding(12)
         .background(
             RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                 .fill(SettingsTheme.wellBg)
@@ -278,16 +270,16 @@ struct SettingsEnginePage: View {
                 onConfigChanged()
             }
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(SettingsType.rowTitle)
                     .foregroundStyle(selected ? .white : SettingsTheme.ink)
                 Text(subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(selected ? .white.opacity(0.84) : SettingsTheme.inkSubtle)
+                    .font(SettingsType.meta)
+                    .foregroundStyle(selected ? .white.opacity(0.86) : SettingsTheme.inkSubtle)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                     .fill(selected ? SettingsTheme.accent : SettingsTheme.wellBg)
@@ -298,20 +290,20 @@ struct SettingsEnginePage: View {
 
     private func primaryPill(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 12, weight: .semibold))
+            .font(SettingsType.control)
             .foregroundStyle(.white)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 8.5)
             .background(Capsule().fill(SettingsTheme.accent))
             .buttonStyle(.plain)
     }
 
     private func actionPill(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 12, weight: .semibold))
+            .font(SettingsType.control)
             .foregroundStyle(SettingsTheme.ink)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8.5)
             .background(Capsule().fill(SettingsTheme.wellBg))
             .buttonStyle(.plain)
     }

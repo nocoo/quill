@@ -25,31 +25,32 @@ struct ShortcutRecorderButton: View {
                 startRecording()
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 if isRecording {
                     Circle()
                         .fill(SettingsTheme.accent)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 7, height: 7)
                     Text("请按下快捷键 (Esc 取消)")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(SettingsType.control)
                         .foregroundStyle(SettingsTheme.accent)
                 } else {
                     Text(spec.displayName)
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(SettingsTheme.ink)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6.5)
-            .frame(minWidth: 164)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minWidth: 176)
             .background(
                 Capsule()
                     .fill(isRecording ? SettingsTheme.accentSoft : SettingsTheme.wellBg)
             )
-            .overlay(
-                Capsule()
-                    .strokeBorder(isRecording ? SettingsTheme.accent : SettingsTheme.borderSubtle, lineWidth: 1)
-            )
+            .overlay {
+                if isRecording {
+                    Capsule().strokeBorder(SettingsTheme.accent, lineWidth: 1.5)
+                }
+            }
         }
         .buttonStyle(.plain)
         .onChange(of: activeRecorderID) { _, next in

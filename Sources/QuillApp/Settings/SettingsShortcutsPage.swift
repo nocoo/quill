@@ -27,7 +27,7 @@ struct SettingsShortcutsPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: SettingsTheme.gridGap) {
             pageHeader
             permissionsCard
             shortcutsCard
@@ -38,7 +38,7 @@ struct SettingsShortcutsPage: View {
     private var pageHeader: some View {
         HStack {
             Text("快捷键与权限")
-                .font(.system(size: 26, weight: .bold))
+                .font(SettingsType.pageTitle)
                 .foregroundStyle(SettingsTheme.ink)
             Spacer()
             CircleActionButton(
@@ -52,11 +52,11 @@ struct SettingsShortcutsPage: View {
     }
 
     private var permissionsCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("系统权限（授予后自动重挂热键，无需重启）", systemImage: "lock.shield")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(SettingsType.sectionTitle)
                         .foregroundStyle(SettingsTheme.inkMuted)
                     Spacer()
                     StatusPill(
@@ -64,6 +64,7 @@ struct SettingsShortcutsPage: View {
                         color: vm.permissions.isFullyReady ? SettingsTheme.emerald : SettingsTheme.amber
                     )
                 }
+                .frame(minHeight: SettingsTheme.cardHeaderHeight)
                 permissionRow(
                     PermissionRowSpec(
                         symbol: "mic.fill",
@@ -89,7 +90,7 @@ struct SettingsShortcutsPage: View {
                 if !vm.permissions.accessibilityTrusted {
                     HStack(spacing: 8) {
                         Text("若列表未出现 Quill，可定位应用后手动拖入勾选：")
-                            .font(.system(size: 11.5))
+                            .font(SettingsType.meta)
                             .foregroundStyle(SettingsTheme.inkSubtle)
                         Spacer()
                         smallPillButton("在 Finder 中显示", action: onRevealApp)
@@ -108,17 +109,17 @@ struct SettingsShortcutsPage: View {
                 ) {
                     vm.refreshPermissions()
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text("最近一次插入诊断")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(SettingsType.badge)
                         .foregroundStyle(SettingsTheme.inkSubtle)
                     Text(vm.lastInsertionDiagnostic)
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(SettingsType.mono)
                         .foregroundStyle(SettingsTheme.inkMuted)
                         .textSelection(.enabled)
                         .lineLimit(2)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
@@ -129,12 +130,13 @@ struct SettingsShortcutsPage: View {
     }
 
     private var shortcutsCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 14) {
                 Label("快捷键录入（支持单修饰键或组合键）", systemImage: "keyboard")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(SettingsType.sectionTitle)
                     .foregroundStyle(SettingsTheme.inkMuted)
-                HStack(spacing: 8) {
+                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                HStack(spacing: 10) {
                     modeOptionButton(
                         title: "按一下开始 / 再按结束",
                         isSelected: vm.config.activationMode == .toggle
@@ -151,10 +153,10 @@ struct SettingsShortcutsPage: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("听写快捷键")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(SettingsType.rowTitle)
                             .foregroundStyle(SettingsTheme.ink)
                         Text("点击右侧键帽开始录制")
-                            .font(.system(size: 11))
+                            .font(SettingsType.meta)
                             .foregroundStyle(SettingsTheme.inkSubtle)
                     }
                     Spacer()
@@ -174,10 +176,10 @@ struct SettingsShortcutsPage: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("语音指令改写键 (M4)")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(SettingsType.rowTitle)
                             .foregroundStyle(SettingsTheme.ink)
                         Text("预留用于选区翻译与改写")
-                            .font(.system(size: 11))
+                            .font(SettingsType.meta)
                             .foregroundStyle(SettingsTheme.inkSubtle)
                     }
                     Spacer()
@@ -194,10 +196,10 @@ struct SettingsShortcutsPage: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("短按双击锁定免提")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(SettingsType.rowTitle)
                                 .foregroundStyle(SettingsTheme.ink)
                             Text("按住模式下双击进入免提长听")
-                                .font(.system(size: 11))
+                                .font(SettingsType.meta)
                                 .foregroundStyle(SettingsTheme.inkSubtle)
                         }
                         Spacer()
@@ -214,12 +216,13 @@ struct SettingsShortcutsPage: View {
     }
 
     private var islandDemoCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             VStack(alignment: .leading, spacing: 14) {
                 Label("灵动岛与演示", systemImage: "macwindow")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(SettingsType.sectionTitle)
                     .foregroundStyle(SettingsTheme.inkMuted)
-                HStack(spacing: 8) {
+                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                HStack(spacing: 10) {
                     modeOptionButton(
                         title: "跟随当前焦点屏幕",
                         isSelected: vm.config.islandDisplayMode == .followFocusedScreen
@@ -235,7 +238,7 @@ struct SettingsShortcutsPage: View {
                 }
                 HStack {
                     Text("说话时展示实时流式草稿")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(SettingsType.rowTitle)
                         .foregroundStyle(SettingsTheme.ink)
                     Spacer()
                     WarmToggle(label: "说话时展示实时流式草稿", isOn: vm.config.showLiveTranscript) {
@@ -248,12 +251,12 @@ struct SettingsShortcutsPage: View {
                 HStack(spacing: 10) {
                     TextField("演示插入短语", text: $demoPhraseDraft)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13))
+                        .font(SettingsType.body)
                         .focused($isDemoPhraseFocused)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                                 .fill(SettingsTheme.wellBg)
                         )
                         .onSubmit { commitDemoPhrase() }
@@ -270,23 +273,22 @@ struct SettingsShortcutsPage: View {
                         onRunDemo()
                     } label: {
                         Label("预览灵动岛", systemImage: "play.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(SettingsType.control)
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
                             .background(Capsule().fill(SettingsTheme.accent))
                     }
                     .buttonStyle(.plain)
                 }
                 if let statusMessage = vm.statusMessage {
                     Text(statusMessage)
-                        .font(.system(size: 11.5))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.danger)
                 }
             }
         }
     }
-
 }
 
 private extension SettingsShortcutsPage {
@@ -303,17 +305,17 @@ private extension SettingsShortcutsPage {
             ZStack {
                 Circle()
                     .fill(spec.isReady ? SettingsTheme.emeraldSoft : SettingsTheme.amberSoft)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                 Image(systemName: spec.symbol)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(spec.isReady ? SettingsTheme.emerald : SettingsTheme.amber)
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(spec.title)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(SettingsType.rowTitle)
                     .foregroundStyle(SettingsTheme.ink)
                 Text(spec.subtitle)
-                    .font(.system(size: 11))
+                    .font(SettingsType.meta)
                     .foregroundStyle(SettingsTheme.inkSubtle)
             }
             Spacer()
@@ -321,15 +323,15 @@ private extension SettingsShortcutsPage {
                 StatusPill(text: "已就绪", color: SettingsTheme.emerald, filled: false)
             } else {
                 Button(spec.buttonTitle, action: action)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(SettingsType.badge)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
                     .background(Capsule().fill(SettingsTheme.accent))
                     .buttonStyle(.plain)
             }
         }
-        .padding(10)
+        .padding(12)
         .background(
             RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                 .fill(SettingsTheme.wellBg)
@@ -341,10 +343,10 @@ private extension SettingsShortcutsPage {
             withAnimation(SettingsTheme.spring) { action() }
         } label: {
             Text(title)
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                .font(SettingsType.control)
                 .foregroundStyle(isSelected ? .white : SettingsTheme.ink)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 9.5)
                 .background(
                     Capsule().fill(isSelected ? SettingsTheme.accent : SettingsTheme.wellBg)
                 )
@@ -354,10 +356,10 @@ private extension SettingsShortcutsPage {
 
     func smallPillButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(SettingsType.badge)
             .foregroundStyle(SettingsTheme.ink)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6.5)
             .background(Capsule().fill(SettingsTheme.wellBg))
             .buttonStyle(.plain)
     }

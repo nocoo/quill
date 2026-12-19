@@ -15,7 +15,7 @@ struct SettingsRootView: View {
             sidebar
             canvas
         }
-        .frame(minWidth: 820, minHeight: 580)
+        .frame(minWidth: 880, minHeight: 640)
         .background(SettingsTheme.canvasBg)
         .ignoresSafeArea(.container, edges: .top)
     }
@@ -24,18 +24,18 @@ struct SettingsRootView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: "waveform")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(SettingsTheme.accent)
                 Text("Quill")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(SettingsTheme.ink)
                 Spacer()
                 Text("v\(QuillVersion.current)")
-                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .font(SettingsType.badgeDigits)
                     .foregroundStyle(SettingsTheme.inkSubtle)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
 
             ForEach(SettingsTab.allCases) { tab in
                 SidebarNavItem(
@@ -48,25 +48,25 @@ struct SettingsRootView: View {
 
             Spacer()
 
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Circle()
                     .fill(vm.permissions.isFullyReady ? SettingsTheme.emerald : SettingsTheme.amber)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 7.5, height: 7.5)
                 Text(vm.permissions.isFullyReady ? "系统权限已就绪" : "存在待授权权限")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(SettingsType.badge)
                     .foregroundStyle(SettingsTheme.inkMuted)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(SettingsTheme.activeRow.opacity(0.55))
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(SettingsTheme.activeRow.opacity(0.6))
             )
         }
-        .padding(.top, 46)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 14)
+        .padding(.top, 50)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 16)
         .frame(width: SettingsTheme.sidebarWidth)
         .frame(maxHeight: .infinity)
         .background(SettingsTheme.sidebarBg)
@@ -75,9 +75,9 @@ struct SettingsRootView: View {
     private var canvas: some View {
         ScrollView {
             pageContent
-                .padding(.horizontal, 24)
-                .padding(.top, 26)
-                .padding(.bottom, 24)
+                .padding(.horizontal, SettingsTheme.canvasPaddingH)
+                .padding(.top, SettingsTheme.canvasPaddingV + 8)
+                .padding(.bottom, SettingsTheme.canvasPaddingV)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

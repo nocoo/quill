@@ -2,14 +2,14 @@ import QuillCore
 import SwiftUI
 
 struct SurfaceCard<Content: View>: View {
-    var padding: CGFloat = 16
+    var padding: CGFloat = SettingsTheme.cardPadding
     var blushRight = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
             .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background {
                 ZStack(alignment: .trailing) {
                     SettingsTheme.cardBg
@@ -17,18 +17,14 @@ struct SurfaceCard<Content: View>: View {
                         RadialGradient(
                             colors: [SettingsTheme.accentSoft.opacity(0.95), SettingsTheme.accentSoft.opacity(0)],
                             center: .trailing,
-                            startRadius: 12,
-                            endRadius: 230
+                            startRadius: 16,
+                            endRadius: 260
                         )
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: SettingsTheme.cardRadius, style: .continuous))
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: SettingsTheme.cardRadius, style: .continuous)
-                    .strokeBorder(SettingsTheme.darkHairline, lineWidth: 0.75)
-            )
-            .shadow(color: SettingsTheme.cardShadow, radius: 12, x: 0, y: 4)
+            .shadow(color: SettingsTheme.cardShadow, radius: 14, x: 0, y: 4)
     }
 }
 
@@ -38,16 +34,16 @@ struct StatusPill: View {
     var filled = true
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Circle()
                 .fill(filled ? .white : color)
-                .frame(width: 6, height: 6)
+                .frame(width: 6.5, height: 6.5)
             Text(text)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(SettingsType.badge)
         }
         .foregroundStyle(filled ? .white : color)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
         .background(Capsule().fill(filled ? color : color.opacity(0.14)))
     }
 }
@@ -59,10 +55,10 @@ struct TagChip: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .semibold))
+            .font(SettingsType.badge)
             .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
             .background(Capsule().fill(background))
     }
 }
@@ -79,11 +75,11 @@ struct WarmToggle: View {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
                     .fill(isOn ? SettingsTheme.accent : SettingsTheme.toggleOff)
-                    .frame(width: 44, height: 24)
+                    .frame(width: 48, height: 26)
                 Circle()
                     .fill(.white)
-                    .frame(width: 18, height: 18)
-                    .shadow(color: .black.opacity(0.16), radius: 2, x: 0, y: 1)
+                    .frame(width: 20, height: 20)
+                    .shadow(color: .black.opacity(0.14), radius: 2, x: 0, y: 1)
                     .padding(3)
             }
         }
@@ -96,7 +92,7 @@ struct WarmToggle: View {
 
 struct ScallopedSealShape: Shape {
     var lobes: Int = 12
-    var amplitude: CGFloat = 0.065
+    var amplitude: CGFloat = 0.06
 
     func path(in rect: CGRect) -> Path {
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -138,23 +134,23 @@ struct ScallopedSealButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                ScallopedSealShape(lobes: 12, amplitude: 0.06)
+                ScallopedSealShape(lobes: 12, amplitude: 0.058)
                     .fill(
                         LinearGradient(
-                            colors: [SettingsTheme.accent.opacity(0.95), SettingsTheme.accent],
+                            colors: [SettingsTheme.accent.opacity(0.96), SettingsTheme.accent],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
-                    .shadow(color: SettingsTheme.accent.opacity(0.28), radius: 10, x: 0, y: 5)
+                    .shadow(color: SettingsTheme.accent.opacity(0.24), radius: 12, x: 0, y: 6)
                 Circle()
                     .fill(.white)
-                    .frame(width: 42, height: 42)
+                    .frame(width: 46, height: 46)
                 Image(systemName: symbolName)
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(SettingsTheme.accent)
             }
-            .frame(width: 82, height: 82)
+            .frame(width: 90, height: 90)
         }
         .buttonStyle(SealButtonStyle())
         .help(tooltip)
@@ -172,16 +168,16 @@ struct SparklineChart: View {
                 fillPath(from: pts, in: geo.size)
                     .fill(
                         LinearGradient(
-                            colors: [tint.opacity(0.24), tint.opacity(0.02)],
+                            colors: [tint.opacity(0.22), tint.opacity(0.02)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                 linePath(from: pts)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                    .stroke(tint, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
             }
         }
-        .frame(height: 52)
+        .frame(height: 56)
     }
 
     private func normalizedPoints(in size: CGSize) -> [CGPoint] {
@@ -248,48 +244,47 @@ struct EngineSegmentedBar: View {
         HStack(spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(SettingsType.control)
                 Text("引擎")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(SettingsType.sectionTitle)
             }
             .foregroundStyle(SettingsTheme.inkMuted)
-            .padding(.leading, 10)
-            .padding(.trailing, 4)
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
 
             ForEach(options, id: \.mode) { option in
                 let isSelected = option.mode == selectedMode
                 Button {
                     withAnimation(SettingsTheme.spring) { onSelect(option.mode) }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Image(systemName: option.symbol)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                         Text(option.title)
-                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                            .font(SettingsType.control)
                     }
                     .foregroundStyle(isSelected ? .white : SettingsTheme.ink)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 9.5)
                     .background {
                         if isSelected {
                             Capsule()
                                 .fill(SettingsTheme.accent)
                                 .matchedGeometryEffect(id: "engine-pill", in: pillNamespace)
                         } else {
-                            Capsule().fill(SettingsTheme.wellBg.opacity(0.65))
+                            Capsule().fill(SettingsTheme.wellBg)
                         }
                     }
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(5)
+        .padding(6)
         .background(
             Capsule()
                 .fill(SettingsTheme.cardBg)
-                .shadow(color: SettingsTheme.cardShadow, radius: 10, x: 0, y: 3)
+                .shadow(color: SettingsTheme.cardShadow, radius: 12, x: 0, y: 4)
         )
-        .overlay(Capsule().strokeBorder(SettingsTheme.darkHairline, lineWidth: 0.75))
     }
 }
 
@@ -308,31 +303,32 @@ struct MetricTile: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Label(title, systemImage: symbolName)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(SettingsType.sectionTitle)
                             .foregroundStyle(SettingsTheme.inkMuted)
                         Spacer()
                         Text(peakText)
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .font(SettingsType.metaDigits)
                             .foregroundStyle(SettingsTheme.inkSubtle)
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(valueText)
-                            .font(.system(size: 28, weight: .bold).monospacedDigit())
+                            .font(SettingsType.displayNumber)
                             .foregroundStyle(SettingsTheme.ink)
                         if !unit.isEmpty {
                             Text(unit)
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(SettingsType.sectionTitle)
                                 .foregroundStyle(SettingsTheme.inkMuted)
                         }
                     }
                     Text(subtitle)
-                        .font(.system(size: 11))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.inkSubtle)
+                        .lineLimit(1)
                 }
-                .padding([.horizontal, .top], 16)
-                .padding(.bottom, 2)
+                .padding([.horizontal, .top], SettingsTheme.cardPadding)
+                Spacer(minLength: 8)
                 SparklineChart(samples: samples)
-                    .padding(.top, 4)
             }
             .clipShape(RoundedRectangle(cornerRadius: SettingsTheme.cardRadius, style: .continuous))
         }
@@ -347,22 +343,22 @@ struct QuickToggleTile: View {
     let action: () -> Void
 
     var body: some View {
-        SurfaceCard(padding: 14) {
-            HStack(spacing: 12) {
+        SurfaceCard(padding: 16) {
+            HStack(spacing: 14) {
                 ZStack {
                     Circle()
                         .fill(isOn ? SettingsTheme.accent : SettingsTheme.wellBg)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 38, height: 38)
                     Image(systemName: symbolName)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(isOn ? .white : SettingsTheme.inkMuted)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(SettingsType.rowTitle)
                         .foregroundStyle(SettingsTheme.ink)
                     Text(subtitle)
-                        .font(.system(size: 11.5))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.inkSubtle)
                 }
                 Spacer(minLength: 8)
@@ -379,31 +375,32 @@ struct MiniStatusTile: View {
     let dotColor: Color
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
                 Image(systemName: symbolName)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(SettingsTheme.ink)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 28, height: 28)
                     .background(Circle().fill(SettingsTheme.cardBg))
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
                     .overlay(Circle().stroke(SettingsTheme.wellBg, lineWidth: 1.5))
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(SettingsType.badge)
                     .foregroundStyle(SettingsTheme.inkSubtle)
                 Text(valueText)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(SettingsType.metaDigits)
                     .foregroundStyle(SettingsTheme.ink)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                 .fill(SettingsTheme.wellBg)
@@ -421,13 +418,13 @@ struct CircleActionButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbolName)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(foreground)
-                .frame(width: 32, height: 32)
+                .frame(width: 36, height: 36)
                 .background(
                     Circle()
                         .fill(background)
-                        .shadow(color: SettingsTheme.cardShadow, radius: 6, x: 0, y: 2)
+                        .shadow(color: SettingsTheme.cardShadow, radius: 8, x: 0, y: 2)
                 )
         }
         .buttonStyle(.plain)
@@ -444,30 +441,22 @@ struct SidebarNavItem: View {
         Button {
             withAnimation(SettingsTheme.spring) { action() }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 11) {
                 Image(systemName: tab.symbolName)
-                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? SettingsTheme.ink : SettingsTheme.inkMuted)
-                    .frame(width: 18)
+                    .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? SettingsTheme.accent : SettingsTheme.inkMuted)
+                    .frame(width: 20)
                 Text(tab.title)
-                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .font(SettingsType.sectionTitle)
                     .foregroundStyle(isSelected ? SettingsTheme.ink : SettingsTheme.inkMuted)
                 Spacer()
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8.5)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(isSelected ? SettingsTheme.activeRow : .clear)
             )
-            .overlay(alignment: .leading) {
-                if isSelected {
-                    Capsule()
-                        .fill(SettingsTheme.accent)
-                        .frame(width: 3.5, height: 18)
-                        .offset(x: -6)
-                }
-            }
         }
         .buttonStyle(.plain)
     }

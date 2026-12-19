@@ -11,7 +11,7 @@ struct SettingsVocabularyPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: SettingsTheme.gridGap) {
             pageHeader
             summaryBanner
             inputCard
@@ -22,7 +22,7 @@ struct SettingsVocabularyPage: View {
     private var pageHeader: some View {
         HStack {
             Text("热词与词典")
-                .font(.system(size: 26, weight: .bold))
+                .font(SettingsType.pageTitle)
                 .foregroundStyle(SettingsTheme.ink)
             Spacer()
             TagChip(
@@ -32,9 +32,9 @@ struct SettingsVocabularyPage: View {
             )
             if !vm.hotwords.isEmpty {
                 Button("清空") { vm.clearHotwords() }
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(SettingsType.badge)
                     .foregroundStyle(SettingsTheme.danger)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 5)
                     .background(Capsule().fill(SettingsTheme.dangerSoft))
                     .buttonStyle(.plain)
@@ -44,13 +44,13 @@ struct SettingsVocabularyPage: View {
     }
 
     private var summaryBanner: some View {
-        SurfaceCard(padding: 16, blushRight: true) {
-            VStack(alignment: .leading, spacing: 6) {
+        SurfaceCard(blushRight: true) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("每次听写结束后由 group/fast 提词（支持中英文），再经 gemini-decision-2 判定入库；即刻上屏亦在后台透明完成。")
-                    .font(.system(size: 12.5))
+                    .font(SettingsType.body)
                     .foregroundStyle(SettingsTheme.inkMuted)
                 Text(vm.hotwordStatusText)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(SettingsType.mono)
                     .foregroundStyle(SettingsTheme.ink)
             }
         }
@@ -61,30 +61,30 @@ struct SettingsVocabularyPage: View {
             HStack(spacing: 10) {
                 TextField("手动添加热词（如 Larky、SwiftPM、灵动岛）", text: $hotwordDraft)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .font(SettingsType.body)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                             .fill(SettingsTheme.wellBg)
                     )
                     .onSubmit { submitHotword() }
                 Button("添加") { submitHotword() }
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(SettingsType.control)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
                     .background(Capsule().fill(SettingsTheme.accent))
                     .buttonStyle(.plain)
                 if !vm.hotwords.isEmpty {
                     TextField("筛选…", text: $searchQuery)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .frame(width: 128)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
+                        .font(SettingsType.body)
+                        .frame(width: 140)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
                                 .fill(SettingsTheme.wellBg)
                         )
                 }
@@ -93,37 +93,37 @@ struct SettingsVocabularyPage: View {
     }
 
     private var termsCard: some View {
-        SurfaceCard(padding: 18) {
+        SurfaceCard {
             if vm.hotwords.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     Image(systemName: "character.book.closed")
-                        .font(.system(size: 26))
+                        .font(.system(size: 30))
                         .foregroundStyle(SettingsTheme.inkSubtle)
                     Text("暂无保存热词")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(SettingsType.rowTitle)
                         .foregroundStyle(SettingsTheme.ink)
                     Text("完成一次语音输入后自动沉淀，或在上方手动添加。")
-                        .font(.system(size: 12))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.inkSubtle)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 34)
+                .padding(.vertical, 38)
             } else if visibleTerms.isEmpty {
                 Text("未找到匹配「\(searchQuery)」的热词")
-                    .font(.system(size: 12.5))
+                    .font(SettingsType.body)
                     .foregroundStyle(SettingsTheme.inkSubtle)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
+                    .padding(.vertical, 28)
             } else {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 120), spacing: 8)],
+                    columns: [GridItem(.adaptive(minimum: 132), spacing: 10)],
                     alignment: .leading,
-                    spacing: 8
+                    spacing: 10
                 ) {
                     ForEach(visibleTerms, id: \.self) { term in
                         HStack(spacing: 6) {
                             Text(term)
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(SettingsType.control)
                                 .foregroundStyle(SettingsTheme.ink)
                                 .lineLimit(1)
                             Spacer(minLength: 2)
@@ -131,15 +131,15 @@ struct SettingsVocabularyPage: View {
                                 vm.removeHotword(term)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13.5))
                                     .foregroundStyle(SettingsTheme.inkSubtle)
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8.5)
                         .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(SettingsTheme.wellBg)
                         )
                     }
@@ -160,33 +160,33 @@ struct SettingsHistoryPage: View {
     @Bindable var vm: SettingsViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: SettingsTheme.gridGap) {
             Text("历史")
-                .font(.system(size: 26, weight: .bold))
+                .font(SettingsType.pageTitle)
                 .foregroundStyle(SettingsTheme.ink)
                 .padding(.bottom, 2)
-            SurfaceCard(padding: 18) {
+            SurfaceCard {
                 HStack {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("本地保留上限")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(SettingsType.rowTitle)
                             .foregroundStyle(SettingsTheme.ink)
                         Text(vm.config.historyLimit == 0
                              ? "当前为无痕内存模式（不落盘）"
                              : "保留最近 \(vm.config.historyLimit) 条记录上限策略")
-                            .font(.system(size: 12))
+                            .font(SettingsType.meta)
                             .foregroundStyle(SettingsTheme.inkSubtle)
                     }
                     Spacer()
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         stepButton(symbol: "minus") {
                             let next = max(0, vm.config.historyLimit - 10)
                             vm.applyConfig(key: "historyLimit", value: "\(next)")
                         }
                         Text("\(vm.config.historyLimit)")
-                            .font(.system(size: 18, weight: .bold).monospacedDigit())
+                            .font(.system(size: 20, weight: .bold).monospacedDigit())
                             .foregroundStyle(SettingsTheme.ink)
-                            .frame(minWidth: 38)
+                            .frame(minWidth: 42)
                         stepButton(symbol: "plus") {
                             let next = min(500, vm.config.historyLimit + 10)
                             vm.applyConfig(key: "historyLimit", value: "\(next)")
@@ -194,20 +194,20 @@ struct SettingsHistoryPage: View {
                     }
                 }
             }
-            SurfaceCard(padding: 28) {
-                VStack(spacing: 8) {
+            SurfaceCard(padding: 32) {
+                VStack(spacing: 10) {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 26))
+                        .font(.system(size: 30))
                         .foregroundStyle(SettingsTheme.inkSubtle)
                     Text("历史记录列表尚未启用")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(SettingsType.rowTitle)
                         .foregroundStyle(SettingsTheme.ink)
                     Text("当前版本暂不落盘识别正文；环形历史列表 UI 计划于后续版本提供。")
-                        .font(.system(size: 12))
+                        .font(SettingsType.meta)
                         .foregroundStyle(SettingsTheme.inkSubtle)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
+                .padding(.vertical, 22)
             }
         }
     }
@@ -215,9 +215,9 @@ struct SettingsHistoryPage: View {
     private func stepButton(symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(SettingsTheme.ink)
-                .frame(width: 28, height: 28)
+                .frame(width: 32, height: 32)
                 .background(Circle().fill(SettingsTheme.wellBg))
         }
         .buttonStyle(.plain)

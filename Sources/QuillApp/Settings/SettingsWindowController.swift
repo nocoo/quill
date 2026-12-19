@@ -37,8 +37,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.backgroundColor = SettingsTheme.canvasNSColor
         window.isOpaque = true
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 820, height: 580)
-        window.setContentSize(NSSize(width: 920, height: 700))
+        window.contentMinSize = NSSize(width: 880, height: 640)
+        window.setContentSize(NSSize(width: 980, height: 780))
         window.center()
         super.init()
         window.delegate = self
