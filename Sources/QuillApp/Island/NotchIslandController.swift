@@ -5,12 +5,13 @@ import SwiftUI
 @MainActor
 final class NotchIslandController {
     private let vm: IslandViewModel
+    private let modeProvider: () -> IslandDisplayMode
     private let onStopTapped: () -> Void
     private let onCopyTapped: () -> Void
     private var panel: NotchIslandPanel?
-    private var hostingView: PassThroughHostingView<NotchIslandView>?
-    private var observers: [NSObjectProtocol] = []
-    private var modeProvider: () -> IslandDisplayMode
+    private weak var hostingView: PassThroughHostingView<NotchIslandView>?
+    private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
 
     init(
         vm: IslandViewModel,
@@ -25,160 +26,96 @@ final class NotchIslandController {
     }
 
     func presentIfNeeded() {
-        let geometry = vm.geometry ?? NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider())
-        vm.geometry = geometry
-        let frame = geometry.map {
-            NSRect(x: $0.panelFrame.x, y: $0.panelFrame.y, width: $0.panelFrame.width, height: $0.panelFrame.height)
-        } ?? NSRect(
-            x: 400,
-            y: 700,
-            width: NotchGeometryResolver.panelWidth,
-            height: NotchGeometryResolver.panelHeight
-        )
-
+        if vm.geometry == nil {
+            vm.geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider())
+        }
+        let origin = vm.geometry.map { NSPoint(x: $0.panelFrame.x, y: $0.panelFrame.y) } ?? .zero
         if let panel {
-            panel.setFrameOrigin(frame.origin)
-            updateMousePassthrough()
-            panel.orderFrontRegardless()
-            return
+            panel.setFrameOrigin(origin)
+        } else {
+            mount(at: origin)
         }
+        updateMousePassthrough()
+        panel?.orderFrontRegardless()
+    }
 
-        // Mount initially in collapsed notch state, lay out, show, then trigger expansion on the next tick
-        // so the island visibly blooms out of the physical notch instead of popping in.
-        let targetPhase = vm.phase
-        let mountGen = vm.mountGeneration
-        vm.phase = .hidden
-
-        let newPanel = NotchIslandPanel(contentRect: frame)
-        let host = PassThroughHostingView(
-            rootView: NotchIslandView(vm: vm, onStopTapped: onStopTapped, onCopyTapped: onCopyTapped)
-        )
-        host.frame = NSRect(origin: .zero, size: frame.size)
-        newPanel.contentView = host
-        host.layoutSubtreeIfNeeded()
-
-        panel = newPanel
+    private func mount(at origin: NSPoint) {
+        let size = NSSize(width: NotchGeometryResolver.panelWidth, height: NotchGeometryResolver.panelHeight)
+        let window = NotchIslandPanel(contentRect: NSRect(origin: origin, size: size))
+        let root = NotchIslandView(vm: vm, onStopTapped: onStopTapped, onCopyTapped: onCopyTapped) { [weak self] path in
+            self?.hostingView?.hitPath = path
+            self?.updateMousePassthrough()
+        }
+        let host = PassThroughHostingView(rootView: root)
+        host.frame = NSRect(origin: .zero, size: size)
+        panel = window
         hostingView = host
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
         installObservers()
-        newPanel.orderFrontRegardless()
-
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.vm.mountGeneration == mountGen else { return }
-                self.vm.phase = targetPhase
-                self.updateMousePassthrough()
-            }
-        }
     }
 
     func updateMousePassthrough() {
-        guard let panel, let hostingView else { return }
-        let isCopyInteractive: Bool
-        if case .feedback = vm.phase, vm.pendingCopyText != nil {
-            isCopyInteractive = true
-        } else {
-            isCopyInteractive = false
-        }
-        let isStopInteractive = vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded)
-        let isSkipRefiningInteractive = vm.phase == .refining && !vm.preview.combined.isEmpty
-        let interactive = isStopInteractive || isCopyInteractive || isSkipRefiningInteractive
-        panel.ignoresMouseEvents = !interactive
-        if interactive {
-            let notchW = vm.geometry?.notchWidth ?? 186
-            let notchH = vm.geometry?.notchHeight ?? 36
-            let hitW: Double
-            let hitH: Double
-            if isCopyInteractive {
-                hitW = 468
-                hitH = notchH + Double(NotchIslandView.feedbackCopyTrayHeight)
-            } else if vm.phase == .listeningExpanded || isSkipRefiningInteractive {
-                hitW = min(520, max(420, notchW + 260))
-                hitH = notchH + Double(NotchIslandView.expandedMaxTrayHeight)
-            } else {
-                hitW = notchW + 152
-                hitH = notchH + Double(NotchIslandView.compactPromptTrayHeight)
-            }
-            let x = (NotchGeometryResolver.panelWidth - hitW) * 0.5
-            let y = NotchGeometryResolver.panelHeight - hitH
-            hostingView.activeHitRect = CGRect(x: x, y: y, width: hitW, height: hitH)
-        } else {
-            hostingView.activeHitRect = .zero
-        }
+        panel?.ignoresMouseEvents = vm.islandAction == nil || hostingView?.hitPath == nil
     }
 
     func scheduleCollapse(after delaySeconds: Double = 0.04) {
         panel?.ignoresMouseEvents = true
-        hostingView?.activeHitRect = .zero
         let generation = vm.mountGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self,
-                      self.vm.mountGeneration == generation,
-                      self.vm.phase == .committed else {
-                    return
-                }
-                self.vm.phase = .hidden
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-                    MainActor.assumeIsolated {
-                        self?.teardownIfCurrent(generation: generation)
-                    }
-                }
-            }
+            guard let self, self.vm.mountGeneration == generation, self.vm.phase == .committed else { return }
+            self.vm.phase = .hidden
+            self.teardownAfterAnimation()
         }
     }
 
     func scheduleToastDismiss(toastGeneration: UInt64, after delaySeconds: Double? = nil) {
-        let effectiveDelay = delaySeconds ?? (vm.pendingCopyText != nil ? 8.0 : 2.6)
-        DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.vm.finalizeToastIfCurrent(toastGeneration: toastGeneration) else { return }
-                let mountGen = self.vm.mountGeneration
-                self.panel?.ignoresMouseEvents = true
-                self.hostingView?.activeHitRect = .zero
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                    MainActor.assumeIsolated {
-                        self?.teardownIfCurrent(generation: mountGen)
-                    }
-                }
-            }
+        let delay = delaySeconds ?? (vm.pendingCopyText != nil ? 8.0 : 2.6)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.vm.finalizeToastIfCurrent(toastGeneration: toastGeneration) else { return }
+            self.panel?.ignoresMouseEvents = true
+            self.teardownAfterAnimation()
         }
     }
 
-    private func teardownIfCurrent(generation: UInt64) {
-        guard vm.finalizeTeardownIfCurrent(generation: generation) else { return }
-        removeObservers()
-        panel?.orderOut(nil)
-        panel?.contentView = nil
-        panel?.close()
-        hostingView = nil
-        panel = nil
+    private func teardownAfterAnimation() {
+        let generation = vm.mountGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+            guard let self, self.vm.finalizeTeardownIfCurrent(generation: generation) else { return }
+            self.removeObservers()
+            self.panel?.orderOut(nil)
+            self.panel?.contentView = nil
+            self.panel?.close()
+            self.panel = nil
+        }
     }
 
     private func installObservers() {
-        removeObservers()
-        let screenObs = NotificationCenter.default.addObserver(
+        screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.repositionForCurrentScreen() }
         }
-        let spaceObs = NSWorkspace.shared.notificationCenter.addObserver(
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.repositionForCurrentScreen() }
         }
-        observers = [screenObs, spaceObs]
     }
 
     private func removeObservers() {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
         }
-        observers.removeAll()
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+            self.spaceObserver = nil
+        }
     }
 
     private func repositionForCurrentScreen() {
@@ -187,6 +124,5 @@ final class NotchIslandController {
         }
         vm.geometry = geometry
         panel.setFrameOrigin(NSPoint(x: geometry.panelFrame.x, y: geometry.panelFrame.y))
-        updateMousePassthrough()
     }
 }

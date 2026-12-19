@@ -9,7 +9,10 @@ private struct CoordBatchStub: BatchTranscriptionClient {
 
 private struct CoordRTStub: RealtimeDictationClient {
     let result: RealtimeTranscriptResult
-    func start() async throws {}
+    var failHandshake = false
+    func start() async throws {
+        if failHandshake { throw TransportError.handshakeTimeout }
+    }
     func appendPCM(_ data: Data) async {}
     func commitSegment() async {}
     func finish() async -> RealtimeTranscriptResult { result }
@@ -108,6 +111,35 @@ struct BatchAndHybridCoordinatorTests {
         )
         #expect(hybridOutcome == .pastedHID && hybridCoord.lastInsertedText == "最终润色稿")
         #expect(hybridCoord.lastLatencyMetrics?.summaryText.contains("Hybrid+LLM融合") == true)
+    }
+
+    @Test("failed realtime handshake leaves hybrid recording stoppable from the menu")
+    @MainActor
+    func menuBatchFallback() async {
+        let snap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: snap)
+        let coordinator = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .hold) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .failed("timeout"), failHandshake: true) },
+            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "Batch", completeness: .complete)) },
+            credentialProvider: Self.okCreds
+        )
+        coordinator.handleShortcutEvent(.uiStartTap)
+        for _ in 0..<100 where coordinator.islandVM.isConnecting {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(coordinator.islandVM.isBatchFallback)
+        #expect(coordinator.islandVM.isLatched && coordinator.islandVM.phase == .listeningCompact)
+        backend.generation = coordinator.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coordinator.currentGeneration)
+        coordinator.handleShortcutEvent(.uiStopTap)
+        let outcome = await coordinator.finishActiveSession(wavData: Data([1]), pcmByteCount: 8_000)
+        #expect(outcome == .pastedHID && coordinator.lastInsertedText == "Batch")
+        coordinator.startManualDemo()
+        #expect(!coordinator.islandVM.isBatchFallback)
     }
 
     @Test("coordinator guards batchOnly missing config, missing key, and silence")

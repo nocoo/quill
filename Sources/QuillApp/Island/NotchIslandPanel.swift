@@ -2,16 +2,15 @@ import AppKit
 import SwiftUI
 
 final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
-    var activeHitRect: CGRect = .zero
+    var hitPath: Path?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard activeHitRect.contains(point) else {
-            return nil
-        }
+        // hitTest receives the superview's bottom-up coordinates. SwiftUI reports a top-down path.
+        guard let hitPath, hitPath.contains(convert(point, from: superview)) else { return nil }
         return super.hitTest(point)
     }
 }
@@ -26,6 +25,9 @@ final class NotchIslandPanel: NSPanel {
         )
         isOpaque = false
         backgroundColor = .clear
+        appearance = NSAppearance(named: .darkAqua)
+        animationBehavior = .none
+        isReleasedWhenClosed = false
         hasShadow = false
         isMovable = false
         hidesOnDeactivate = false

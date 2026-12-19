@@ -276,6 +276,8 @@ struct RealtimeCoordinatorAndSettingsTests {
         } else {
             Issue.record("Expected handshake timeout error toast")
         }
+        #expect(coordinator.currentShortcutState == .idle)
+        #expect(!coordinator.isRealtimeSessionActive)
         coordinator.cancelActiveSession()
         #expect(!coordinator.isRealtimeSessionActive)
     }

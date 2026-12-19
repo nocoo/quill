@@ -230,7 +230,14 @@ extension DictationSessionCoordinator {
                 await MainActor.run {
                     guard let self, token == self.realtimeSessionToken else { return }
                     self.islandVM.isConnecting = false
+                    if case .refining = self.currentShortcutState { return }
+                    if self.activeEngineMode == .hybrid && self.batchClientFactory != nil {
+                        self.islandVM.isBatchFallback = true
+                        Task { await client.abort() }
+                        return
+                    }
                     let msg = Self.formatRealtimeError("\(error)")
+                    self.abortToIdle()
                     self.realtimeStartError = msg
                     _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
                     self.onPhaseChanged?()

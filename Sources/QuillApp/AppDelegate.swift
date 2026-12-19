@@ -131,11 +131,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.lastHotwordStatusText = status
             self?.activeSettingsVM?.updateHotwordStatus(status)
         }
-        coordinator.onPhaseChanged = { [weak self] in
-            self?.islandController.updateMousePassthrough()
-            self?.refreshMenuBarIcon()
-        }
+        coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
         return coordinator
+    }
+
+    private func syncSessionControls() {
+        if case .feedback = coordinator.islandVM.phase {
+            presentStartFailure()
+        } else {
+            islandController.updateMousePassthrough()
+            refreshMenuBarIcon()
+        }
     }
 
     private func makeIslandController() -> NotchIslandController {
@@ -215,10 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .commitStreamingNow:
             commitStreamingNow()
         case .rejectCommandBeforeNetwork:
-            cancelChordTimer()
-            pendingPCMFrames.removeAll(keepingCapacity: true)
-            islandController.presentIfNeeded()
-            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+            presentStartFailure()
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
             activeFinishTask?.cancel()
             activeFinishTask = nil
@@ -235,17 +238,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func presentStartFailure() {
+        stopTimers()
+        pendingPCMFrames.removeAll(keepingCapacity: true)
+        hotkeyAdapter.setEscapeActive(false)
+        audioAdapter.abort()
+        isAudioRunning = false
+        refreshMenuBarIcon()
+        islandController.presentIfNeeded()
+        islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+    }
+
     private func activateConnectedSession(initialDelayMs: Int, updatePassthrough: Bool = false) {
+        if case .feedback = coordinator.islandVM.phase {
+            presentStartFailure()
+            return
+        }
         cancelChordTimer()
         hotkeyAdapter.setEscapeActive(true)
         islandController.presentIfNeeded()
-        if case .feedback = coordinator.islandVM.phase {
-            pendingPCMFrames.removeAll(keepingCapacity: true)
-            audioAdapter.abort()
-            isAudioRunning = false
-            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
-            return
-        }
         if updatePassthrough {
             islandController.updateMousePassthrough()
         }
@@ -254,6 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             startDemoPreviewTimer(initialDelayMs: initialDelayMs)
         }
         startAudioAndElapsed()
+        refreshMenuBarIcon()
     }
 
     private func flushPendingPCMIfRealtime() {
