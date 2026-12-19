@@ -2,94 +2,45 @@ import QuillCore
 import SwiftUI
 
 struct SettingsRootView: View {
-    @Bindable var vm: SettingsViewModel
-    let onShortcutChanged: (ShortcutSpec, ShortcutSpec) -> Void
+    let vm: SettingsViewModel
+    let island: IslandViewModel
     let onConfigChanged: () -> Void
     let onPrewarmTapped: () -> Void
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
     let onRunDemo: () -> Void
+    let onRecordingChanged: (Bool) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            canvas
+            SettingsSidebar(vm: vm)
+            ScrollView {
+                page
+                    .padding(.horizontal, 30)
+                    .padding(.top, 36)
+                    .padding(.bottom, 30)
+                    .frame(maxWidth: 940, alignment: .topLeading)
+                    .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .id(vm.selectedTab)
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: vm.selectedTab)
+            .safeAreaInset(edge: .bottom, spacing: 0) { errorMessage }
+            .background(QuillTheme.canvas)
         }
-        .frame(minWidth: 880, minHeight: 640)
-        .background(SettingsTheme.canvasBg)
+        .tint(QuillTheme.action)
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "waveform")
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundStyle(SettingsTheme.accent)
-                Text("Quill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(SettingsTheme.ink)
-                Spacer()
-                Text("v\(QuillVersion.current)")
-                    .font(SettingsType.badgeDigits)
-                    .foregroundStyle(SettingsTheme.inkSubtle)
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
-
-            ForEach(SettingsTab.allCases) { tab in
-                SidebarNavItem(
-                    tab: tab,
-                    isSelected: vm.selectedTab == tab
-                ) {
-                    vm.selectedTab = tab
-                }
-            }
-
-            Spacer()
-
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(vm.permissions.isFullyReady ? SettingsTheme.emerald : SettingsTheme.amber)
-                    .frame(width: 7.5, height: 7.5)
-                Text(vm.permissions.isFullyReady ? "系统权限已就绪" : "存在待授权权限")
-                    .font(SettingsType.badge)
-                    .foregroundStyle(SettingsTheme.inkMuted)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(SettingsTheme.activeRow.opacity(0.6))
-            )
-        }
-        .padding(.top, 50)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 16)
-        .frame(width: SettingsTheme.sidebarWidth)
-        .frame(maxHeight: .infinity)
-        .background(SettingsTheme.sidebarBg)
-    }
-
-    private var canvas: some View {
-        ScrollView {
-            pageContent
-                .padding(.horizontal, SettingsTheme.canvasPaddingH)
-                .padding(.top, SettingsTheme.canvasPaddingV + 10)
-                .padding(.bottom, SettingsTheme.canvasPaddingV)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SettingsTheme.canvasBg)
-    }
-
     @ViewBuilder
-    private var pageContent: some View {
+    private var page: some View {
         switch vm.selectedTab {
         case .overview:
             SettingsOverviewPage(
                 vm: vm,
+                island: island,
                 onConfigChanged: onConfigChanged,
                 onPrewarmTapped: onPrewarmTapped,
                 onRunDemo: onRunDemo
@@ -97,21 +48,155 @@ struct SettingsRootView: View {
         case .shortcuts:
             SettingsShortcutsPage(
                 vm: vm,
-                onShortcutChanged: onShortcutChanged,
+                sessionActive: island.phase.isListening || island.phase == .refining,
                 onRevealApp: onRevealApp,
                 onOpenAccessibilitySettings: onOpenAccessibilitySettings,
-                onRunDemo: onRunDemo
+                onRunDemo: onRunDemo,
+                onRecordingChanged: onRecordingChanged
             )
         case .engine:
-            SettingsEnginePage(
-                vm: vm,
-                onConfigChanged: onConfigChanged,
-                onPrewarmTapped: onPrewarmTapped
-            )
+            SettingsEnginePage(vm: vm, onConfigChanged: onConfigChanged, onPrewarmTapped: onPrewarmTapped)
         case .vocabulary:
             SettingsVocabularyPage(vm: vm)
         case .history:
             SettingsHistoryPage(vm: vm)
         }
+    }
+
+    @ViewBuilder
+    private var errorMessage: some View {
+        if let error = vm.statusMessage {
+            HStack(spacing: 10) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(QuillTheme.danger)
+                    .textSelection(.enabled)
+                Spacer()
+                Button("关闭", systemImage: "xmark.circle.fill") { vm.statusMessage = nil }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+            }
+            .font(QuillTheme.label)
+            .padding(14)
+            .background(.regularMaterial, in: .rect(cornerRadius: 16))
+            .padding(.horizontal, 28)
+            .padding(.bottom, 16)
+        }
+    }
+}
+
+private struct SettingsSidebar: View {
+    let vm: SettingsViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Namespace private var navigation
+    @State private var hovered: SettingsTab?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 46, height: 46)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Quill").font(.system(size: 20, weight: .bold))
+                    Text("v\(QuillVersion.current)")
+                        .font(QuillTheme.caption.monospacedDigit())
+                        .foregroundStyle(QuillTheme.detail)
+                }
+            }
+            .padding(.leading, 7)
+            .padding(.bottom, 20)
+            ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { offset, tab in
+                navigationButton(tab)
+                    .keyboardShortcut(KeyEquivalent(Character(String(offset + 1))), modifiers: .command)
+            }
+            Spacer(minLength: 18)
+            permissionsButton
+        }
+        .padding(.horizontal, 13)
+        .padding(.top, 49)
+        .padding(.bottom, 18)
+        .frame(width: 200)
+        .frame(maxHeight: .infinity)
+        .background {
+            if reduceTransparency {
+                QuillTheme.sidebar
+            } else {
+                WindowMaterial(material: .sidebar)
+                LinearGradient(
+                    colors: [QuillTheme.sidebar.opacity(0.7), QuillTheme.sidebar.opacity(0.28)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.1), value: vm.selectedTab)
+    }
+
+    private func navigationButton(_ tab: SettingsTab) -> some View {
+        let selected = tab == vm.selectedTab
+        return Button {
+            vm.selectedTab = tab
+        } label: {
+            HStack(spacing: 11) {
+                Image(systemName: tab.symbolName)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 20)
+                    .foregroundStyle(selected ? Color.white : QuillTheme.detail)
+                Text(tab.title)
+                    .font(.system(size: 14, weight: selected ? .semibold : .medium))
+                Spacer()
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.horizontal, 14)
+            .frame(height: 39)
+            .background {
+                if selected {
+                    selection.matchedGeometryEffect(id: "currentTab", in: navigation)
+                } else if tab == hovered {
+                    Capsule().fill(QuillTheme.accent.opacity(0.09))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressFeedback())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { isInside in
+            if isInside { hovered = tab } else if tab == hovered { hovered = nil }
+        }
+    }
+
+    private var selection: some View {
+        Capsule()
+            .fill(QuillTheme.action.gradient)
+            .overlay {
+                #if compiler(>=6.2)
+                if #available(macOS 26, *), !reduceTransparency {
+                    Color.clear.glassEffect(.regular.tint(QuillTheme.action).interactive(!reduceMotion))
+                }
+                #endif
+            }
+            .shadow(color: QuillTheme.action.opacity(0.2), radius: 6, y: 3)
+    }
+
+    private var permissionsButton: some View {
+        let ready = vm.permissions.isFullyReady
+        return Button {
+            vm.selectedTab = .shortcuts
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: ready ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(ready ? QuillTheme.success : QuillTheme.caution)
+                Text(ready ? "系统权限已就绪" : "设置系统权限").font(QuillTheme.caption)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(QuillTheme.detail)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFeedback())
     }
 }

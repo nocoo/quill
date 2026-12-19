@@ -186,4 +186,59 @@ struct SettingsTelemetryTests {
         #expect(vm.probeReport == nil)
         #expect(vm.keyFeedbackMessage == nil)
     }
+
+    @Test("SettingsViewModel surfaces hotword store errors and recovers on next save")
+    @MainActor
+    func hotwordStoreErrorHandling() {
+        final class FlakyHotwordStore: HotwordStoreProviding, @unchecked Sendable {
+            var vocab = HotwordVocabulary(terms: ["Larky"])
+            var shouldThrow = false
+            func loadVocabulary() throws -> HotwordVocabulary {
+                if shouldThrow { throw ConfigError.lockTimeout }
+                return vocab
+            }
+            func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
+                if shouldThrow { throw ConfigError.lockTimeout }
+                try transform(&vocab)
+                return vocab
+            }
+        }
+        let hotwords = FlakyHotwordStore()
+        var shortcutEvents = 0
+        let vm = SettingsViewModel(
+            store: InMemoryConfigStore(),
+            permissionsReader: {
+                PermissionsSnapshot(
+                    microphone: .authorized,
+                    accessibilityTrusted: true,
+                    postEventAccess: true,
+                    hotkeyBackend: .hidTap
+                )
+            },
+            micRequester: {},
+            axPrompter: {},
+            openSettings: { _ in },
+            onShortcutChanged: { _, _ in shortcutEvents += 1 },
+            hotwordStore: hotwords
+        )
+        #expect(vm.hotwords == ["Larky"])
+        vm.keyFeedbackMessage = "old key status"
+        vm.applyConfig(key: "larkyBaseURL", value: "https://other.hexly.ai/mai")
+        #expect(vm.keyFeedbackMessage == nil)
+        #expect(shortcutEvents == 1)
+
+        hotwords.shouldThrow = true
+        vm.refreshHotwords()
+        #expect(vm.statusMessage?.contains("读取热词失败") == true)
+        #expect(vm.hotwords == ["Larky"])
+
+        vm.addHotword("Quill")
+        #expect(vm.statusMessage?.contains("保存热词失败") == true)
+        #expect(vm.hotwords == ["Larky"])
+
+        hotwords.shouldThrow = false
+        vm.addHotword("Quill")
+        #expect(vm.statusMessage == nil)
+        #expect(vm.hotwords.contains("Quill"))
+    }
 }

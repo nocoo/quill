@@ -8,8 +8,10 @@ final class CGEventTapAdapter: @unchecked Sendable {
     private var runLoopSource: CFRunLoopSource?
     private var primarySpec: ShortcutSpec = .defaultPrimary
     private var commandSpec: ShortcutSpec = .defaultCommand
+    private var pendingBindings: (primary: ShortcutSpec, command: ShortcutSpec)?
     private var isModifierPressed = false
     private var isEscapeActive = false
+    private var isRecordingShortcut = false
     private var onEvent: (@Sendable (ShortcutEvent) -> Void)?
 
     private(set) var backendStatus: HotkeyBackendStatus = .unavailable
@@ -70,6 +72,11 @@ final class CGEventTapAdapter: @unchecked Sendable {
     }
 
     func updateBindings(primary: ShortcutSpec, command: ShortcutSpec) {
+        if isEscapeActive {
+            pendingBindings = (primary, command)
+            return
+        }
+        guard primary != primarySpec || command != commandSpec else { return }
         primarySpec = primary
         commandSpec = command
         isModifierPressed = false
@@ -77,6 +84,16 @@ final class CGEventTapAdapter: @unchecked Sendable {
 
     func setEscapeActive(_ active: Bool) {
         isEscapeActive = active
+        if !active, let pendingBindings {
+            self.pendingBindings = nil
+            updateBindings(primary: pendingBindings.primary, command: pendingBindings.command)
+        }
+    }
+
+    func setRecordingShortcut(_ active: Bool) {
+        guard active != isRecordingShortcut else { return }
+        isRecordingShortcut = active
+        isModifierPressed = false
     }
 
     func stop() {
@@ -91,6 +108,8 @@ final class CGEventTapAdapter: @unchecked Sendable {
         }
         isModifierPressed = false
         isEscapeActive = false
+        isRecordingShortcut = false
+        pendingBindings = nil
         backendStatus = .unavailable
     }
 
@@ -100,7 +119,8 @@ final class CGEventTapAdapter: @unchecked Sendable {
             isModifierPressed = false
             return Unmanaged.passUnretained(event)
         }
-        if event.getIntegerValueField(.eventSourceUserData) == AXPasteboardAdapter.quillEventMarker {
+        if isRecordingShortcut ||
+            event.getIntegerValueField(.eventSourceUserData) == AXPasteboardAdapter.quillEventMarker {
             return Unmanaged.passUnretained(event)
         }
         let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1_000.0)

@@ -219,11 +219,9 @@ extension AppDelegate {
         }
         let vm = makePopulatedSettingsVM()
         vm.selectedTab = tab
-        let controller = SettingsWindowController(
+        let content = SettingsRootView(
             vm: vm,
-            onShortcutChanged: { [weak self] primary, command in
-                self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
-            },
+            island: coordinator.islandVM,
             onConfigChanged: { [weak self] in self?.configurationChanged() },
             onPrewarmTapped: { [weak self] in self?.prewarmRealtimeIfNeeded() },
             onRevealApp: { [weak self] in self?.permissionsAdapter.revealAppInFinder() },
@@ -231,11 +229,15 @@ extension AppDelegate {
                 self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
             },
             onRunDemo: { [weak self] in self?.runDemoAction() },
-            onClose: { [weak self] in
-                self?.settingsWindow = nil
-                self?.syncPermissionPollTimer()
+            onRecordingChanged: { [weak self] active in
+                self?.hotkeyAdapter.setRecordingShortcut(active)
             }
         )
+        let controller = SettingsWindowController(content: content) { [weak self] in
+            self?.hotkeyAdapter.setRecordingShortcut(false)
+            self?.settingsWindow = nil
+            self?.syncPermissionPollTimer()
+        }
         settingsWindow = controller
         controller.show()
         syncPermissionPollTimer()
@@ -291,6 +293,9 @@ extension AppDelegate {
             },
             diagnosticProvider: { capturedAdapter.lastDiagnostic },
             credentialProvider: capturedCreds,
+            onShortcutChanged: { [weak self] primary, command in
+                self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
+            },
             hotwordStore: store
         )
     }

@@ -1,5 +1,4 @@
 import AppKit
-import QuillCore
 import SwiftUI
 
 @MainActor
@@ -7,52 +6,60 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let onClose: () -> Void
 
-    init(
-        vm: SettingsViewModel,
-        onShortcutChanged: @escaping (ShortcutSpec, ShortcutSpec) -> Void,
-        onConfigChanged: @escaping () -> Void,
-        onPrewarmTapped: @escaping () -> Void,
-        onRevealApp: @escaping () -> Void,
-        onOpenAccessibilitySettings: @escaping () -> Void,
-        onRunDemo: @escaping () -> Void,
-        onClose: @escaping () -> Void
-    ) {
+    init(content: SettingsRootView, onClose: @escaping () -> Void) {
         self.onClose = onClose
-        let rootView = SettingsRootView(
-            vm: vm,
-            onShortcutChanged: onShortcutChanged,
-            onConfigChanged: onConfigChanged,
-            onPrewarmTapped: onPrewarmTapped,
-            onRevealApp: onRevealApp,
-            onOpenAccessibilitySettings: onOpenAccessibilitySettings,
-            onRunDemo: onRunDemo
-        )
-        let host = NSHostingController(rootView: rootView)
+        let host = NSHostingController(rootView: content)
+        host.sizingOptions = []
         window = NSWindow(contentViewController: host)
-        window.title = "Quill"
+        window.title = "Quill 设置"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.isMovableByWindowBackground = false
-        window.backgroundColor = SettingsTheme.canvasNSColor
-        window.isOpaque = true
+        window.backgroundColor = .clear
+        window.isOpaque = false
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 880, height: 640)
         window.setContentSize(NSSize(width: 980, height: 780))
         window.center()
+        window.setFrameAutosaveName("Quill Settings")
         super.init()
         window.delegate = self
     }
 
     func show() {
         NSApp.setActivationPolicy(.regular)
+        if NSApp.mainMenu == nil { NSApp.mainMenu = Self.settingsMenu() }
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     func windowWillClose(_ notification: Notification) {
         window.contentViewController = nil
+        NSApp.mainMenu = nil
         NSApp.setActivationPolicy(.accessory)
         onClose()
+    }
+
+    private static func settingsMenu() -> NSMenu {
+        let bar = NSMenu()
+        let app = NSMenu(title: "Quill")
+        app.addItem(withTitle: "隐藏 Quill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "退出 Quill", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = NSMenu(title: "文件")
+        file.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = NSMenu(title: "编辑")
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        for submenu in [app, file, edit] {
+            let item = NSMenuItem()
+            item.submenu = submenu
+            bar.addItem(item)
+        }
+        return bar
     }
 }

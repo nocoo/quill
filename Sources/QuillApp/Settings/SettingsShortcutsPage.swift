@@ -1,384 +1,251 @@
+import AppKit
 import QuillCore
 import SwiftUI
 
 struct SettingsShortcutsPage: View {
-    @Bindable var vm: SettingsViewModel
-    let onShortcutChanged: (ShortcutSpec, ShortcutSpec) -> Void
+    let vm: SettingsViewModel
+    let sessionActive: Bool
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
     let onRunDemo: () -> Void
-    @State private var activeRecorderID: String?
-    @State private var demoPhraseDraft: String
-    @FocusState private var isDemoPhraseFocused: Bool
+    let onRecordingChanged: (Bool) -> Void
 
-    init(
-        vm: SettingsViewModel,
-        onShortcutChanged: @escaping (ShortcutSpec, ShortcutSpec) -> Void,
-        onRevealApp: @escaping () -> Void,
-        onOpenAccessibilitySettings: @escaping () -> Void,
-        onRunDemo: @escaping () -> Void
-    ) {
-        self.vm = vm
-        self.onShortcutChanged = onShortcutChanged
-        self.onRevealApp = onRevealApp
-        self.onOpenAccessibilitySettings = onOpenAccessibilitySettings
-        self.onRunDemo = onRunDemo
-        _demoPhraseDraft = State(initialValue: vm.config.demoPhrase)
-    }
+    @State private var recorder = ShortcutRecorder()
+    @State private var demoPhraseDraft = ""
+    @FocusState private var editingPhrase: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SettingsTheme.gridGap) {
-            pageHeader
-            permissionsCard
-            shortcutsCard
-            islandDemoCard
+        VStack(alignment: .leading, spacing: 20) {
+            PageHeader("快捷键与权限") {
+                ToolbarAction(title: "刷新权限", symbol: "arrow.clockwise") { vm.refreshPermissions() }
+            }
+            shortcuts
+                .disabled(sessionActive)
+            permissions
+            island
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            recorder.stop()
+        }
+        .onChange(of: sessionActive) { if sessionActive { recorder.stop() } }
+        .onDisappear {
+            recorder.stop()
+            if editingPhrase { commitDemoPhrase() }
         }
     }
 
-    private var pageHeader: some View {
-        HStack {
-            Text("快捷键与权限")
-                .font(SettingsType.pageTitle)
-                .foregroundStyle(SettingsTheme.ink)
-            Spacer()
-            CircleActionButton(
-                symbolName: "arrow.clockwise",
-                tooltip: "刷新权限状态"
-            ) {
-                vm.refreshPermissions()
+    private var shortcuts: some View {
+        PreferenceGroup("听写") {
+            PreferenceRow("听写快捷键", detail: "支持单个修饰键或组合键", symbol: "keyboard") {
+                Button("恢复 Fn") {
+                    recorder.stop()
+                    saveShortcut(.primary, spec: .defaultPrimary)
+                }
+                .buttonStyle(.bordered)
+                .disabled(vm.config.primaryShortcut == .defaultPrimary && recorder.target != .primary)
+                keycap(.primary, title: "听写快捷键", spec: vm.config.primaryShortcut)
+            }
+            Divider()
+            PreferenceRow("触发方式", detail: activationDetail, symbol: "hand.tap") {
+                Picker("触发方式", selection: Binding(
+                    get: { vm.config.activationMode },
+                    set: { vm.applyConfig(key: "activationMode", value: $0.rawValue) }
+                )) {
+                    Text("按一下切换").tag(ActivationMode.toggle)
+                    Text("按住说话").tag(ActivationMode.hold)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 188)
+            }
+            if vm.config.activationMode == .hold {
+                Divider()
+                PreferenceRow("双击锁定免提", detail: "快速按两次快捷键，松手后继续听写", symbol: "hand.raised") {
+                    Toggle("双击锁定免提", isOn: Binding(
+                        get: { vm.config.doubleTapLatchEnabled },
+                        set: { vm.applyConfig(key: "doubleTapLatchEnabled", value: String($0)) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                }
+            }
+            Divider()
+            PreferenceRow("指令快捷键", detail: "为选区翻译与改写预留", symbol: "text.cursor") {
+                keycap(.command, title: "指令快捷键", spec: vm.config.commandShortcut)
             }
         }
-        .padding(.bottom, 2)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.activationMode)
     }
 
-    private var permissionsCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("系统权限（授予后自动重挂热键，无需重启）", systemImage: "lock.shield")
-                        .font(SettingsType.sectionTitle)
-                        .foregroundStyle(SettingsTheme.inkMuted)
-                    Spacer()
-                    StatusPill(
-                        text: vm.permissions.isFullyReady ? "全部就绪" : "待授权",
-                        color: vm.permissions.isFullyReady ? SettingsTheme.emerald : SettingsTheme.amber
-                    )
-                }
-                .frame(minHeight: SettingsTheme.cardHeaderHeight)
-                permissionRow(
-                    PermissionRowSpec(
-                        symbol: "mic.fill",
-                        title: "麦克风权限",
-                        subtitle: vm.permissions.microphone.rawValue,
-                        isReady: vm.permissions.canCaptureRealAudio,
-                        buttonTitle: vm.permissions.microphone == .denied ? "系统设置" : "授权"
-                    )
-                ) {
-                    vm.handleMicrophoneButton()
-                }
-                permissionRow(
-                    PermissionRowSpec(
-                        symbol: "hand.raised.fill",
-                        title: "辅助功能与光标注入",
-                        subtitle: vm.permissions.canInsertAtCursor ? "可读取目标并安全注入" : "用于监听热键与回贴文字",
-                        isReady: vm.permissions.canInsertAtCursor,
-                        buttonTitle: "打开设置"
-                    )
-                ) {
-                    vm.handleAccessibilityButton()
-                }
-                if !vm.permissions.accessibilityTrusted {
-                    HStack(spacing: 8) {
-                        Text("若列表未出现 Quill，可定位应用后手动拖入勾选：")
-                            .font(SettingsType.meta)
-                            .foregroundStyle(SettingsTheme.inkSubtle)
-                        Spacer()
-                        smallPillButton("在 Finder 中显示", action: onRevealApp)
-                        smallPillButton("直达系统设置", action: onOpenAccessibilitySettings)
-                    }
-                    .padding(.horizontal, 4)
-                }
-                permissionRow(
-                    PermissionRowSpec(
-                        symbol: "command.square.fill",
-                        title: "全局快捷键后端",
-                        subtitle: hotkeyStatusText,
-                        isReady: vm.permissions.canInterceptGlobalHotkey,
-                        buttonTitle: "刷新"
-                    )
-                ) {
-                    vm.refreshPermissions()
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("最近一次插入诊断")
-                        .font(SettingsType.badge)
-                        .foregroundStyle(SettingsTheme.inkSubtle)
-                    Text(vm.lastInsertionDiagnostic)
-                        .font(SettingsType.mono)
-                        .foregroundStyle(SettingsTheme.inkMuted)
-                        .textSelection(.enabled)
-                        .lineLimit(2)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                        .fill(SettingsTheme.wellBg)
-                )
-            }
+    private var activationDetail: String {
+        vm.config.activationMode == .toggle ? "再按一次结束并输入文字" : "松开快捷键结束并输入文字"
+    }
+
+    private func keycap(_ target: ShortcutRecorder.Target, title: String, spec: ShortcutSpec) -> some View {
+        ShortcutRecorderButton(title: title, spec: spec, isRecording: recorder.target == target) {
+            editingPhrase = false
+            recorder.toggle(target, onRecordingChanged: onRecordingChanged, onRecorded: saveShortcut)
         }
     }
 
-    private var shortcutsCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 14) {
-                Label("快捷键录入（支持单修饰键或组合键）", systemImage: "keyboard")
-                    .font(SettingsType.sectionTitle)
-                    .foregroundStyle(SettingsTheme.inkMuted)
-                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
-                HStack(spacing: 10) {
-                    modeOptionButton(
-                        title: "按一下开始 / 再按结束",
-                        isSelected: vm.config.activationMode == .toggle
-                    ) {
-                        vm.applyConfig(key: "activationMode", value: ActivationMode.toggle.rawValue)
-                    }
-                    modeOptionButton(
-                        title: "按住说话 / 松开结束",
-                        isSelected: vm.config.activationMode == .hold
-                    ) {
-                        vm.applyConfig(key: "activationMode", value: ActivationMode.hold.rawValue)
-                    }
-                }
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("听写快捷键")
-                            .font(SettingsType.rowTitle)
-                            .foregroundStyle(SettingsTheme.ink)
-                        Text("点击右侧键帽开始录制")
-                            .font(SettingsType.meta)
-                            .foregroundStyle(SettingsTheme.inkSubtle)
-                    }
-                    Spacer()
-                    ShortcutRecorderButton(
-                        recorderID: "primary",
-                        activeRecorderID: $activeRecorderID,
-                        spec: vm.config.primaryShortcut
-                    ) { spec in
-                        vm.updatePrimaryShortcut(spec)
-                        onShortcutChanged(spec, vm.config.commandShortcut)
-                    }
-                    smallPillButton("恢复 Fn") {
-                        vm.updatePrimaryShortcut(.defaultPrimary)
-                        onShortcutChanged(.defaultPrimary, vm.config.commandShortcut)
-                    }
-                }
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("语音指令改写键 (M4)")
-                            .font(SettingsType.rowTitle)
-                            .foregroundStyle(SettingsTheme.ink)
-                        Text("预留用于选区翻译与改写")
-                            .font(SettingsType.meta)
-                            .foregroundStyle(SettingsTheme.inkSubtle)
-                    }
-                    Spacer()
-                    ShortcutRecorderButton(
-                        recorderID: "command",
-                        activeRecorderID: $activeRecorderID,
-                        spec: vm.config.commandShortcut
-                    ) { spec in
-                        vm.updateCommandShortcut(spec)
-                        onShortcutChanged(vm.config.primaryShortcut, spec)
-                    }
-                }
-                if vm.config.activationMode == .hold {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("短按双击锁定免提")
-                                .font(SettingsType.rowTitle)
-                                .foregroundStyle(SettingsTheme.ink)
-                            Text("按住模式下双击进入免提长听")
-                                .font(SettingsType.meta)
-                                .foregroundStyle(SettingsTheme.inkSubtle)
-                        }
-                        Spacer()
-                        WarmToggle(label: "短按双击锁定免提", isOn: vm.config.doubleTapLatchEnabled) {
-                            vm.applyConfig(
-                                key: "doubleTapLatchEnabled",
-                                value: vm.config.doubleTapLatchEnabled ? "false" : "true"
-                            )
-                        }
-                    }
-                }
-            }
+    private func saveShortcut(_ target: ShortcutRecorder.Target, spec: ShortcutSpec) {
+        switch target {
+        case .primary: vm.updatePrimaryShortcut(spec)
+        case .command: vm.updateCommandShortcut(spec)
         }
     }
 
-    private var islandDemoCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 14) {
-                Label("灵动岛与演示", systemImage: "macwindow")
-                    .font(SettingsType.sectionTitle)
-                    .foregroundStyle(SettingsTheme.inkMuted)
-                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
-                HStack(spacing: 10) {
-                    modeOptionButton(
-                        title: "跟随当前焦点屏幕",
-                        isSelected: vm.config.islandDisplayMode == .followFocusedScreen
-                    ) {
-                        vm.applyConfig(key: "islandDisplayMode", value: IslandDisplayMode.followFocusedScreen.rawValue)
+    private var permissions: some View {
+        PreferenceGroup("系统权限") {
+            PreferenceRow("麦克风", detail: micDetail, symbol: "mic") {
+                if vm.permissions.canCaptureRealAudio {
+                    readyLabel("已授权")
+                } else {
+                    Button(vm.permissions.microphone == .notDetermined ? "允许访问" : "打开系统设置") {
+                        vm.handleMicrophoneButton()
                     }
-                    modeOptionButton(
-                        title: "固定主屏幕",
-                        isSelected: vm.config.islandDisplayMode == .primaryScreen
-                    ) {
-                        vm.applyConfig(key: "islandDisplayMode", value: IslandDisplayMode.primaryScreen.rawValue)
-                    }
-                }
-                HStack {
-                    Text("说话时展示实时流式草稿")
-                        .font(SettingsType.rowTitle)
-                        .foregroundStyle(SettingsTheme.ink)
-                    Spacer()
-                    WarmToggle(label: "说话时展示实时流式草稿", isOn: vm.config.showLiveTranscript) {
-                        vm.applyConfig(
-                            key: "showLiveTranscript",
-                            value: vm.config.showLiveTranscript ? "false" : "true"
-                        )
-                    }
-                }
-                HStack(spacing: 10) {
-                    TextField("演示插入短语", text: $demoPhraseDraft)
-                        .textFieldStyle(.plain)
-                        .font(SettingsType.body)
-                        .focused($isDemoPhraseFocused)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                                .fill(SettingsTheme.wellBg)
-                        )
-                        .onSubmit { commitDemoPhrase() }
-                        .onChange(of: isDemoPhraseFocused) { _, focused in
-                            if !focused { commitDemoPhrase() }
-                        }
-                        .onChange(of: vm.config.demoPhrase) { _, next in
-                            if !isDemoPhraseFocused && demoPhraseDraft != next {
-                                demoPhraseDraft = next
-                            }
-                        }
-                    Button {
-                        commitDemoPhrase()
-                        onRunDemo()
-                    } label: {
-                        Label("预览灵动岛", systemImage: "play.fill")
-                            .font(SettingsType.control)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(SettingsTheme.accent))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let statusMessage = vm.statusMessage {
-                    Text(statusMessage)
-                        .font(SettingsType.meta)
-                        .foregroundStyle(SettingsTheme.danger)
+                    .buttonStyle(.bordered)
                 }
             }
+            Divider()
+            PreferenceRow("辅助功能", detail: accessibilityDetail, symbol: "accessibility") {
+                if vm.permissions.canInsertAtCursor {
+                    readyLabel("已授权")
+                } else if vm.permissions.accessibilityTrusted {
+                    Button("打开系统设置", action: onOpenAccessibilitySettings)
+                        .buttonStyle(.bordered)
+                } else {
+                    Button("请求授权") { vm.handleAccessibilityButton() }
+                        .buttonStyle(.bordered)
+                }
+            }
+            if !vm.permissions.accessibilityTrusted { manualAuthorization }
+            Divider()
+            PreferenceRow("全局快捷键", detail: hotkeyDetail, symbol: "globe") {
+                if vm.permissions.canInterceptGlobalHotkey {
+                    readyLabel("已就绪")
+                } else {
+                    Button("刷新") { vm.refreshPermissions() }
+                        .buttonStyle(.bordered)
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("最近一次插入诊断").font(QuillTheme.label)
+                Text(vm.lastInsertionDiagnostic)
+                    .font(QuillTheme.caption.monospaced())
+                    .foregroundStyle(QuillTheme.detail)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 12)
         }
     }
-}
 
-private extension SettingsShortcutsPage {
-    struct PermissionRowSpec {
-        let symbol: String
-        let title: String
-        let subtitle: String
-        let isReady: Bool
-        let buttonTitle: String
-    }
-
-    func permissionRow(_ spec: PermissionRowSpec, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(spec.isReady ? SettingsTheme.emeraldSoft : SettingsTheme.amberSoft)
-                    .frame(width: 36, height: 36)
-                Image(systemName: spec.symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(spec.isReady ? SettingsTheme.emerald : SettingsTheme.amber)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(spec.title)
-                    .font(SettingsType.rowTitle)
-                    .foregroundStyle(SettingsTheme.ink)
-                Text(spec.subtitle)
-                    .font(SettingsType.meta)
-                    .foregroundStyle(SettingsTheme.inkSubtle)
-            }
-            Spacer()
-            if spec.isReady {
-                StatusPill(text: "已就绪", color: SettingsTheme.emerald, filled: false)
-            } else {
-                Button(spec.buttonTitle, action: action)
-                    .font(SettingsType.badge)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(SettingsTheme.accent))
-                    .contentShape(Capsule())
-                    .buttonStyle(.plain)
-            }
+    private var manualAuthorization: some View {
+        HStack(spacing: 8) {
+            Text("找不到 Quill 时，将应用从 Finder 拖入辅助功能列表。")
+                .font(QuillTheme.caption)
+                .foregroundStyle(QuillTheme.detail)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("在 Finder 中显示", action: onRevealApp)
+            Button("打开系统设置", action: onOpenAccessibilitySettings)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                .fill(SettingsTheme.wellBg)
-        )
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.bottom, 12)
     }
 
-    func modeOptionButton(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(SettingsTheme.spring) { action() }
-        } label: {
-            Text(title)
-                .font(SettingsType.control)
-                .foregroundStyle(isSelected ? .white : SettingsTheme.ink)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9.5)
-                .background(
-                    Capsule().fill(isSelected ? SettingsTheme.accent : SettingsTheme.wellBg)
-                )
-                .contentShape(Capsule())
+    private func readyLabel(_ text: String) -> some View {
+        Label(text, systemImage: "checkmark.circle.fill")
+            .font(QuillTheme.label)
+            .foregroundStyle(QuillTheme.success)
+    }
+
+    private var micDetail: String {
+        switch vm.permissions.microphone {
+        case .authorized: "听写时采集语音"
+        case .notDetermined: "允许 Quill 在听写时采集语音"
+        case .denied: "请在系统设置中允许访问麦克风"
+        case .restricted: "系统限制了麦克风访问权限"
         }
-        .buttonStyle(.plain)
     }
 
-    func smallPillButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(SettingsType.badge)
-            .foregroundStyle(SettingsTheme.ink)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6.5)
-            .background(Capsule().fill(SettingsTheme.wellBg))
-            .contentShape(Capsule())
-            .buttonStyle(.plain)
+    private var accessibilityDetail: String {
+        if vm.permissions.canInsertAtCursor { return "将听写结果输入到光标位置" }
+        if vm.permissions.accessibilityTrusted { return "请检查 Quill 的键盘事件发送权限" }
+        return "用于监听快捷键和向当前应用输入文字"
     }
 
-    func commitDemoPhrase() {
-        let trimmed = demoPhraseDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != vm.config.demoPhrase else { return }
-        vm.applyConfig(key: "demoPhrase", value: trimmed)
-    }
-
-    var hotkeyStatusText: String {
+    private var hotkeyDetail: String {
         switch vm.permissions.hotkeyBackend {
-        case .hidTap: "HID 拦截已就绪"
-        case .sessionTapFallback: "Session 拦截已就绪"
-        case .unavailable: "等待辅助功能授权"
+        case .hidTap: "通过 HID 监听按键"
+        case .sessionTapFallback: "通过当前会话监听按键"
+        case .unavailable: "授予辅助功能权限后会自动重连"
+        }
+    }
+
+    private var island: some View {
+        PreferenceGroup("灵动岛") {
+            PreferenceRow("显示位置", symbol: "display") {
+                Picker("显示位置", selection: Binding(
+                    get: { vm.config.islandDisplayMode },
+                    set: { vm.applyConfig(key: "islandDisplayMode", value: $0.rawValue) }
+                )) {
+                    Text("跟随焦点屏幕").tag(IslandDisplayMode.followFocusedScreen)
+                    Text("固定主屏幕").tag(IslandDisplayMode.primaryScreen)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 188)
+            }
+            Divider()
+            PreferenceRow("显示实时草稿", detail: "说话时展开识别文字", symbol: "text.bubble") {
+                Toggle("显示实时草稿", isOn: Binding(
+                    get: { vm.config.showLiveTranscript },
+                    set: { vm.applyConfig(key: "showLiveTranscript", value: String($0)) }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+            }
+            Divider()
+            PreferenceRow("演示短语", symbol: "play.circle") {
+                demoField
+                Button("预览灵动岛", systemImage: "play.fill") {
+                    recorder.stop()
+                    commitDemoPhrase()
+                    onRunDemo()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sessionActive)
+            }
+        }
+    }
+
+    private var demoField: some View {
+        TextField("演示短语", text: $demoPhraseDraft)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 266)
+            .focused($editingPhrase)
+            .onSubmit { commitDemoPhrase() }
+            .onChange(of: editingPhrase) { _, focused in
+                if focused { recorder.stop() } else { commitDemoPhrase() }
+            }
+            .onChange(of: vm.config.demoPhrase, initial: true) { _, phrase in
+                if !editingPhrase { demoPhraseDraft = phrase }
+            }
+    }
+
+    private func commitDemoPhrase() {
+        let trimmed = demoPhraseDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, trimmed != vm.config.demoPhrase {
+            vm.applyConfig(key: "demoPhrase", value: trimmed)
+        }
+        if trimmed.isEmpty || vm.config.demoPhrase == trimmed {
+            demoPhraseDraft = vm.config.demoPhrase
         }
     }
 }
