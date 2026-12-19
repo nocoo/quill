@@ -5,7 +5,7 @@ import QuillPlatform
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private static let maxPendingGraceFrames = 16
+    static let maxPendingGraceFrames = 16
 
     let paths: QuillPaths
     let store: FileLockAndAtomicStore
@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let hotkeyAdapter = CGEventTapAdapter()
     var statusItem: NSStatusItem?
     var statusTitleItem: NSMenuItem?
+    var toggleDictationItem: NSMenuItem?
+    var warmStatus: WarmConnectionStatus = .cold
     var settingsWindow: SettingsWindowController?
     weak var activeSettingsVM: SettingsViewModel?
     var demoTimer: DispatchSourceTimer?
@@ -42,6 +44,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let pool = warmPool
+        Task { [weak self] in
+            await pool.setStatusObserver { [weak self] status in
+                Task { @MainActor in
+                    self?.warmStatus = status
+                    self?.refreshTelemetryUI()
+                }
+            }
+        }
         setupStatusBarItem()
         startHotkeyMonitor()
         syncPermissionPollTimer()
@@ -74,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let capturedAdapter = pasteboardAdapter
         let capturedNetwork = networkAdapter
         let capturedPool = warmPool
-        return DictationSessionCoordinator(
+        let coordinator = DictationSessionCoordinator(
             insertionBackend: capturedAdapter,
             configProvider: { (try? capturedStore.loadConfig()) ?? QuillConfig() },
             snapshotProvider: { capturedAdapter.liveSnapshot() },
@@ -82,18 +93,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let mode = (try? capturedStore.loadConfig().islandDisplayMode) ?? .followFocusedScreen
                 return MainActor.assumeIsolated { NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode) }
             },
-            realtimeClientFactory: { config, onPreview in
+            realtimeClientFactory: { [weak self] config, onPreview in
                 MaiRealtimeStreamClient(
                     config: config,
                     transport: capturedNetwork,
                     warmPool: capturedPool,
                     onPreview: onPreview
-                )
+                ) { [weak self] metrics in
+                    Task { @MainActor in
+                        self?.coordinator.recordLatencyMetrics(metrics)
+                        self?.refreshTelemetryUI()
+                    }
+                }
             },
             pasteSettleDelay: { usleep(30_000) },
             restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
             credentialProvider: credentialStore
         )
+        coordinator.onPhaseChanged = { [weak self] in
+            self?.islandController.updateMousePassthrough()
+            self?.refreshMenuBarIcon()
+        }
+        return coordinator
     }
 
     private func makeIslandController() -> NotchIslandController {
@@ -107,11 +128,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func updateStatusMenuTitle() {
-        statusTitleItem?.title = statusMenuTitle()
+        refreshTelemetryUI()
         prewarmRealtimeIfNeeded()
     }
 
-    private func prewarmRealtimeIfNeeded() {
+    func prewarmRealtimeIfNeeded() {
         guard !paths.isTestMode else { return }
         let cfg = (try? store.loadConfig()) ?? QuillConfig()
         let pool = warmPool
@@ -179,6 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             islandController.presentIfNeeded()
             startChordGraceTimer(afterMs: graceWindowMs)
             startAudioAndElapsed()
+            prewarmRealtimeIfNeeded() // Kick off parallel WS connect at t=0ms before the 120ms chord window ends.
+            refreshMenuBarIcon()
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
             activateConnectedSession(initialDelayMs: 420)
         case .latchToHandsFree:
@@ -196,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotkeyAdapter.setEscapeActive(false)
             audioAdapter.abort()
             isAudioRunning = false
+            refreshMenuBarIcon()
             islandController.scheduleCollapse()
         default:
             break
@@ -266,49 +290,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if case .insertedAX = outcome {
-            islandController.scheduleCollapse()
+            islandController.scheduleCollapse(after: 0.24)
         } else if case .pastedHID = outcome {
-            islandController.scheduleCollapse()
+            islandController.scheduleCollapse(after: 0.24)
         } else {
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
         }
-    }
-
-    private func startAudioAndElapsed() {
-        if !isAudioRunning {
-            isAudioRunning = true
-            audioAdapter.start(
-                onSpectrum: { [weak self] frame in
-                    Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
-                },
-                onPCMChunk: { [weak self] chunk in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        if self.coordinator.isRealtimeSessionActive {
-                            self.coordinator.appendRealtimePCM(chunk)
-                        } else if self.coordinator.activeEngineMode == nil,
-                                  self.pendingPCMFrames.count < Self.maxPendingGraceFrames {
-                            self.pendingPCMFrames.append(chunk)
-                        }
-                    }
-                },
-                onCommitSegment: { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.coordinator.isRealtimeSessionActive else { return }
-                        self.coordinator.commitRealtimeSegment()
-                    }
-                }
-            )
-        }
-        guard elapsedTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.coordinator.islandVM.elapsedSeconds += 1 }
-        }
-        elapsedTimer = timer
-        timer.resume()
+        refreshMenuBarIcon()
     }
 
     @objc func runDemoAction() {
@@ -319,6 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         islandController.presentIfNeeded()
         startDemoPreviewTimer(initialDelayMs: 520)
         startAudioAndElapsed()
+        refreshMenuBarIcon()
     }
 
     @objc func copyLastResult() {

@@ -5,6 +5,7 @@ struct SettingsRootView: View {
     @Bindable var vm: SettingsViewModel
     let onShortcutChanged: (ShortcutSpec, ShortcutSpec) -> Void
     let onConfigChanged: () -> Void
+    let onPrewarmTapped: () -> Void
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
     let onRunDemo: () -> Void
@@ -16,6 +17,7 @@ struct SettingsRootView: View {
         vm: SettingsViewModel,
         onShortcutChanged: @escaping (ShortcutSpec, ShortcutSpec) -> Void,
         onConfigChanged: @escaping () -> Void,
+        onPrewarmTapped: @escaping () -> Void,
         onRevealApp: @escaping () -> Void,
         onOpenAccessibilitySettings: @escaping () -> Void,
         onRunDemo: @escaping () -> Void
@@ -23,6 +25,7 @@ struct SettingsRootView: View {
         self.vm = vm
         self.onShortcutChanged = onShortcutChanged
         self.onConfigChanged = onConfigChanged
+        self.onPrewarmTapped = onPrewarmTapped
         self.onRevealApp = onRevealApp
         self.onOpenAccessibilitySettings = onOpenAccessibilitySettings
         self.onRunDemo = onRunDemo
@@ -208,12 +211,22 @@ struct SettingsRootView: View {
                 }
             }
 
-            Section("连通性自检") {
+            Section("连通性自检与热连接") {
+                LabeledContent("长连接状态", value: vm.warmStatusText)
+                LabeledContent("最近识别耗时") {
+                    Text(vm.lastLatencySummary)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Button(vm.isProbing ? "正在探测…" : "测试连接") {
                         Task { await vm.runRealtimeProbe() }
                     }
                     .disabled(vm.isProbing)
+                    Button("立即预热连接") {
+                        onPrewarmTapped()
+                    }
+                    .controlSize(.small)
                     Spacer()
                     Text("快速 LLM (M3): \(vm.config.llmModel)")
                         .font(.caption)

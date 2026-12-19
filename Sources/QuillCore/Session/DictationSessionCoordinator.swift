@@ -1,81 +1,4 @@
 import Foundation
-import Observation
-
-public enum FeedbackTone: Sendable, Equatable {
-    case info
-    case warning
-    case error
-}
-
-public enum IslandPhase: Sendable, Equatable {
-    case hidden
-    case listeningCompact
-    case listeningExpanded
-    case refining
-    case committed
-    case feedback(message: String, tone: FeedbackTone)
-}
-
-@Observable
-@MainActor
-public final class IslandViewModel {
-    public var phase: IslandPhase = .hidden
-    public var isLatched = false
-    public var elapsedSeconds = 0
-    public var spectrum: AudioSpectrumFrame = .silence
-    public var preview = RealtimeTranscriptPreview()
-    public var geometry: IslandVisualGeometry?
-    public private(set) var mountGeneration: UInt64 = 0
-    public private(set) var toastGeneration: UInt64 = 0
-
-    public init() {}
-
-    @discardableResult
-    public func beginPresentation(phase: IslandPhase, geometry: IslandVisualGeometry?) -> UInt64 {
-        mountGeneration &+= 1
-        self.geometry = geometry
-        self.phase = phase
-        self.isLatched = false
-        self.elapsedSeconds = 0
-        self.preview = RealtimeTranscriptPreview()
-        self.spectrum = .silence
-        return mountGeneration
-    }
-
-    @discardableResult
-    public func showFeedback(message: String, tone: FeedbackTone, geometry: IslandVisualGeometry?) -> UInt64 {
-        mountGeneration &+= 1
-        toastGeneration &+= 1
-        self.geometry = geometry
-        self.phase = .feedback(message: message, tone: tone)
-        self.isLatched = false
-        return toastGeneration
-    }
-
-    public func beginCollapse() -> UInt64 {
-        phase = .committed
-        return mountGeneration
-    }
-
-    public func finalizeTeardownIfCurrent(generation: UInt64) -> Bool {
-        guard generation == mountGeneration, phase == .committed || phase == .hidden else {
-            return false
-        }
-        phase = .hidden
-        isLatched = false
-        spectrum = .silence
-        preview = RealtimeTranscriptPreview()
-        return true
-    }
-
-    public func finalizeToastIfCurrent(toastGeneration: UInt64) -> Bool {
-        guard toastGeneration == self.toastGeneration, case .feedback = phase else {
-            return false
-        }
-        phase = .hidden
-        return true
-    }
-}
 
 public protocol NetworkRequestGuard: Sendable {
     var attemptCount: Int { get }
@@ -118,6 +41,8 @@ public final class DictationSessionCoordinator {
     public private(set) var lastInsertedText: String?
     public private(set) var lastOutcome: InsertionOutcome?
     public private(set) var activeEngineMode: EngineMode?
+    public private(set) var lastLatencyMetrics: RealtimeLatencyMetrics?
+    public var onPhaseChanged: (@MainActor () -> Void)?
 
     private var shortcutController = ShortcutSessionController()
     private let insertionEngine: TextInsertionEngine
@@ -196,6 +121,10 @@ public final class DictationSessionCoordinator {
         } else if case .listeningExpanded = islandVM.phase {
             islandVM.spectrum = frame
         }
+    }
+
+    public func recordLatencyMetrics(_ metrics: RealtimeLatencyMetrics) {
+        lastLatencyMetrics = metrics
     }
 
     public func appendRealtimePCM(_ data: Data) {
@@ -343,9 +272,12 @@ public final class DictationSessionCoordinator {
         let client = realtimeClientFactory(rtConfig) { [weak self] prev in
             Task { @MainActor in
                 guard let self, token == self.realtimeSessionToken else { return }
+                self.islandVM.isConnecting = false
                 self.islandVM.preview = prev
                 if self.configProvider().showLiveTranscript && !prev.combined.isEmpty {
+                    let changed = self.islandVM.phase != .listeningExpanded
                     self.islandVM.phase = .listeningExpanded
+                    if changed { self.onPhaseChanged?() }
                 }
             }
         }
@@ -353,15 +285,27 @@ public final class DictationSessionCoordinator {
         realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
         islandVM.isLatched = isLatched
+        islandVM.isConnecting = true
+        onPhaseChanged?()
+        launchRealtimeClient(client, token: token)
+    }
+
+    private func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
         Task { [weak self] in
             do {
                 try await client.start()
+                await MainActor.run {
+                    guard let self, token == self.realtimeSessionToken else { return }
+                    self.islandVM.isConnecting = false
+                }
             } catch {
                 await MainActor.run {
                     guard let self, token == self.realtimeSessionToken else { return }
+                    self.islandVM.isConnecting = false
                     let msg = Self.formatRealtimeError("\(error)")
                     self.realtimeStartError = msg
                     _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
+                    self.onPhaseChanged?()
                 }
             }
         }
@@ -447,6 +391,7 @@ extension DictationSessionCoordinator {
                     geometry: geometryProvider()
                 )
             } else {
+                islandVM.didCompletePulse = true
                 _ = islandVM.beginCollapse()
             }
         case .deniedNoWrite(.securityBlocked):

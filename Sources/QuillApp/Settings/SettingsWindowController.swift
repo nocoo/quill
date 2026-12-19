@@ -11,6 +11,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         vm: SettingsViewModel,
         onShortcutChanged: @escaping (ShortcutSpec, ShortcutSpec) -> Void,
         onConfigChanged: @escaping () -> Void,
+        onPrewarmTapped: @escaping () -> Void,
         onRevealApp: @escaping () -> Void,
         onOpenAccessibilitySettings: @escaping () -> Void,
         onRunDemo: @escaping () -> Void,
@@ -21,6 +22,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             vm: vm,
             onShortcutChanged: onShortcutChanged,
             onConfigChanged: onConfigChanged,
+            onPrewarmTapped: onPrewarmTapped,
             onRevealApp: onRevealApp,
             onOpenAccessibilitySettings: onOpenAccessibilitySettings,
             onRunDemo: onRunDemo

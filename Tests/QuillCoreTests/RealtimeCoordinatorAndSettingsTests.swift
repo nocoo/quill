@@ -287,4 +287,36 @@ struct RealtimeCoordinatorAndSettingsTests {
         settingsVM.deleteLarkyAPIKey()
         #expect(settingsVM.keyFeedbackMessage?.contains("清除失败") == true)
     }
+
+    @Test("records latency metrics and updates settings telemetry")
+    @MainActor
+    func telemetryAndMetrics() {
+        let store = InMemoryConfigStore()
+        let settingsVM = SettingsViewModel(
+            store: store,
+            permissionsReader: {
+                PermissionsSnapshot(
+                    microphone: .authorized,
+                    accessibilityTrusted: true,
+                    postEventAccess: true,
+                    hotkeyBackend: .hidTap
+                )
+            },
+            micRequester: {},
+            axPrompter: {},
+            openSettings: { _ in }
+        )
+        settingsVM.updateTelemetry(warmStatus: "已预热", latencySummary: "复用 · 建连 0ms")
+        #expect(settingsVM.warmStatusText == "已预热" && settingsVM.lastLatencySummary.contains("0ms"))
+        let snap = Self.makeSnapshot()
+        let coord = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig() },
+            snapshotProvider: { snap },
+            geometryProvider: { nil }
+        )
+        let metrics = RealtimeLatencyMetrics(connectMs: 0, firstTextMs: 220, finishMs: 260, reusedConnection: true)
+        coord.recordLatencyMetrics(metrics)
+        #expect(coord.lastLatencyMetrics == metrics)
+    }
 }

@@ -1,0 +1,86 @@
+import Foundation
+import Observation
+
+public enum FeedbackTone: Sendable, Equatable {
+    case info
+    case warning
+    case error
+}
+
+public enum IslandPhase: Sendable, Equatable {
+    case hidden
+    case listeningCompact
+    case listeningExpanded
+    case refining
+    case committed
+    case feedback(message: String, tone: FeedbackTone)
+}
+
+@Observable
+@MainActor
+public final class IslandViewModel {
+    public var phase: IslandPhase = .hidden
+    public var isLatched = false
+    public var isConnecting = false
+    public var didCompletePulse = false
+    public var elapsedSeconds = 0
+    public var spectrum: AudioSpectrumFrame = .silence
+    public var preview = RealtimeTranscriptPreview()
+    public var geometry: IslandVisualGeometry?
+    public private(set) var mountGeneration: UInt64 = 0
+    public private(set) var toastGeneration: UInt64 = 0
+
+    public init() {}
+
+    @discardableResult
+    public func beginPresentation(phase: IslandPhase, geometry: IslandVisualGeometry?) -> UInt64 {
+        mountGeneration &+= 1
+        self.geometry = geometry
+        self.phase = phase
+        self.isLatched = false
+        self.isConnecting = false
+        self.didCompletePulse = false
+        self.elapsedSeconds = 0
+        self.preview = RealtimeTranscriptPreview()
+        self.spectrum = .silence
+        return mountGeneration
+    }
+
+    @discardableResult
+    public func showFeedback(message: String, tone: FeedbackTone, geometry: IslandVisualGeometry?) -> UInt64 {
+        mountGeneration &+= 1
+        toastGeneration &+= 1
+        self.geometry = geometry
+        self.phase = .feedback(message: message, tone: tone)
+        self.isLatched = false
+        self.isConnecting = false
+        return toastGeneration
+    }
+
+    public func beginCollapse() -> UInt64 {
+        phase = .committed
+        isConnecting = false
+        return mountGeneration
+    }
+
+    public func finalizeTeardownIfCurrent(generation: UInt64) -> Bool {
+        guard generation == mountGeneration, phase == .committed || phase == .hidden else {
+            return false
+        }
+        phase = .hidden
+        isLatched = false
+        isConnecting = false
+        didCompletePulse = false
+        spectrum = .silence
+        preview = RealtimeTranscriptPreview()
+        return true
+    }
+
+    public func finalizeToastIfCurrent(toastGeneration: UInt64) -> Bool {
+        guard toastGeneration == self.toastGeneration, case .feedback = phase else {
+            return false
+        }
+        phase = .hidden
+        return true
+    }
+}

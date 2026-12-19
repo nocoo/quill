@@ -8,6 +8,8 @@ public final class SettingsViewModel {
     public private(set) var permissions: PermissionsSnapshot
     public private(set) var larkyKeyStatus: String = "未配置"
     public private(set) var lastInsertionDiagnostic: String = "暂无插入记录"
+    public private(set) var warmStatusText: String = "待机"
+    public private(set) var lastLatencySummary: String = "暂无记录"
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
     public var statusMessage: String?
@@ -59,6 +61,11 @@ public final class SettingsViewModel {
         if let diagnosticProvider {
             lastInsertionDiagnostic = diagnosticProvider()
         }
+    }
+
+    public func updateTelemetry(warmStatus: String, latencySummary: String) {
+        warmStatusText = warmStatus
+        lastLatencySummary = latencySummary
     }
 
     public func refreshCredentialStatus() {

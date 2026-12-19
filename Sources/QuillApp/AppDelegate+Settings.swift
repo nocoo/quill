@@ -13,6 +13,10 @@ extension AppDelegate {
         let titleItem = NSMenuItem(title: statusMenuTitle(), action: nil, keyEquivalent: "")
         menu.addItem(titleItem)
         statusTitleItem = titleItem
+        let toggleItem = NSMenuItem(title: "开始语音听写", action: #selector(toggleDictationAction), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+        toggleDictationItem = toggleItem
         menu.addItem(.separator())
         let demoItem = NSMenuItem(title: "运行灵动岛演示自检", action: #selector(runDemoAction), keyEquivalent: "")
         demoItem.target = self
@@ -35,7 +39,76 @@ extension AppDelegate {
 
     func statusMenuTitle() -> String {
         let mode = (try? store.loadConfig().engineMode) ?? .demo
-        return mode == .demo ? "Quill 就绪（本地演示 M1）" : "Quill 就绪（MAI-2-RT M2）"
+        if mode == .demo {
+            return "Quill 就绪（本地演示 M1）"
+        }
+        return "MAI-2-RT · \(warmStatusLabel())"
+    }
+
+    func warmStatusLabel() -> String {
+        switch warmStatus {
+        case .ready: "已预热（0ms 直连）"
+        case .connecting: "预热中…"
+        case .reused: "连接已复用"
+        case .cold: "待机（冷启动）"
+        }
+    }
+
+    func refreshTelemetryUI() {
+        statusTitleItem?.title = statusMenuTitle()
+        let latency = coordinator.lastLatencyMetrics?.summaryText ?? "暂无记录"
+        activeSettingsVM?.updateTelemetry(warmStatus: warmStatusLabel(), latencySummary: latency)
+    }
+
+    func refreshMenuBarIcon() {
+        let active = coordinator.isRealtimeSessionActive || isAudioRunning
+        statusItem?.button?.image = Self.makeTemplateIcon(active: active)
+        toggleDictationItem?.title = active ? "停止听写并插入光标" : "开始语音听写"
+    }
+
+    @objc func toggleDictationAction() {
+        if coordinator.isRealtimeSessionActive || isAudioRunning {
+            handleShortcut(.uiStopTap)
+        } else {
+            let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1_000.0)
+            handleShortcut(.nonModifierPrimaryDown(nowMs: nowMs))
+        }
+    }
+
+    func startAudioAndElapsed() {
+        if !isAudioRunning {
+            isAudioRunning = true
+            audioAdapter.start(
+                onSpectrum: { [weak self] frame in
+                    Task { @MainActor in self?.coordinator.updateSpectrum(frame) }
+                },
+                onPCMChunk: { [weak self] chunk in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if self.coordinator.isRealtimeSessionActive {
+                            self.coordinator.appendRealtimePCM(chunk)
+                        } else if self.coordinator.activeEngineMode == nil,
+                                  self.pendingPCMFrames.count < AppDelegate.maxPendingGraceFrames {
+                            self.pendingPCMFrames.append(chunk)
+                        }
+                    }
+                },
+                onCommitSegment: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.coordinator.isRealtimeSessionActive else { return }
+                        self.coordinator.commitRealtimeSegment()
+                    }
+                }
+            )
+        }
+        guard elapsedTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.coordinator.islandVM.elapsedSeconds += 1 }
+        }
+        elapsedTimer = timer
+        timer.resume()
     }
 
     func startDemoPreviewTimer(initialDelayMs: Int) {
@@ -98,6 +171,7 @@ extension AppDelegate {
                 self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
             },
             onConfigChanged: { [weak self] in self?.updateStatusMenuTitle() },
+            onPrewarmTapped: { [weak self] in self?.prewarmRealtimeIfNeeded() },
             onRevealApp: { [weak self] in self?.permissionsAdapter.revealAppInFinder() },
             onOpenAccessibilitySettings: { [weak self] in
                 self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
@@ -155,11 +229,11 @@ extension AppDelegate {
         )
     }
 
-    static func makeTemplateIcon() -> NSImage {
+    static func makeTemplateIcon(active: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setFill()
-            let heights: [CGFloat] = [5, 10, 14, 9, 5]
+            let heights: [CGFloat] = active ? [8, 14, 16, 12, 7] : [5, 10, 14, 9, 5]
             let width: CGFloat = 2.0
             let gap: CGFloat = 1.6
             let totalW = CGFloat(heights.count) * width + CGFloat(heights.count - 1) * gap
@@ -169,9 +243,13 @@ extension AppDelegate {
                 let rect = NSRect(x: x, y: (size.height - height) * 0.5, width: width, height: height)
                 NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1).fill()
             }
+            if active {
+                NSColor(red: 0.96, green: 0.36, blue: 0.32, alpha: 1.0).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 13.0, y: 13.0, width: 4.5, height: 4.5)).fill()
+            }
             return true
         }
-        image.isTemplate = true
+        image.isTemplate = !active
         return image
     }
 }

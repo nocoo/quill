@@ -13,13 +13,13 @@ struct AudioCaptureFinishSummary: Sendable, Equatable {
 // AVAudioEngine is created lazily on listening start and destroyed immediately on stop
 // so Bluetooth headphones never remain stuck in low-bitrate HFP mode.
 final class AVAudioCaptureAdapter: @unchecked Sendable {
-    private static let chunkByteCount = 1_280 // 40ms @ 16kHz mono Int16LE
+    private static let chunkByteCount = 640 // 20ms @ 16kHz mono Int16LE
     private static let segmentSilenceMs = 850.0
     private static let segmentMinSpeechMs = 320.0
     private static let segmentMaxDurationMs = 15_000.0
     private static let speechRMSFloor: Float = 0.003
 
-    private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control")
+    private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control", qos: .userInteractive)
     private let consumerQueue = DispatchQueue(label: "com.nocoo.quill.audio.consumer", qos: .userInteractive)
     private let ring = AudioRingBuffer(capacity: 96, maxSamplesPerFrame: 4_096)
     private var analyzer = SpeechSpectrumAnalyzer()
@@ -150,7 +150,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private func startConsumerTimer() {
         stopConsumerTimer()
         let timer = DispatchSource.makeTimerSource(queue: consumerQueue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(30))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(20))
         timer.setEventHandler { [weak self] in
             self?.drainLiveFramesLocked()
         }
