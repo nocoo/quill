@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var elapsedTimer: DispatchSourceTimer?
     var chordTimer: DispatchSourceTimer?
     var permissionPollTimer: DispatchSourceTimer?
+    var activeFinishTask: Task<Void, Never>?
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
 
@@ -127,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeProvider: { [weak self] in
                 (try? self?.store.loadConfig().islandDisplayMode) ?? .followFocusedScreen
             },
-            onStopTapped: { [weak self] in self?.finishSession() },
+            onStopTapped: { [weak self] in self?.handleShortcut(.uiStopTap) },
             onCopyTapped: { [weak self] in
                 guard let self, let text = self.coordinator.islandVM.pendingCopyText else { return }
                 let pb = NSPasteboard.general
@@ -220,12 +221,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activateConnectedSession(initialDelayMs: 360, updatePassthrough: true)
         case .finishAndTranscribe:
             finishSession()
+        case .commitStreamingNow:
+            commitStreamingNow()
         case .rejectCommandBeforeNetwork:
             cancelChordTimer()
             pendingPCMFrames.removeAll(keepingCapacity: true)
             islandController.presentIfNeeded()
             islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
+            activeFinishTask?.cancel()
+            activeFinishTask = nil
             stopTimers()
             pendingPCMFrames.removeAll(keepingCapacity: true)
             hotkeyAdapter.setEscapeActive(false)
@@ -273,20 +278,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishSession() {
         stopTimers()
-        hotkeyAdapter.setEscapeActive(false)
+        activeFinishTask?.cancel()
+        activeFinishTask = nil
         let mode = coordinator.activeEngineMode
         let needsWAV = mode == .batchOnly || mode == .hybrid
         let summary = audioAdapter.finish(includeWAV: needsWAV)
         isAudioRunning = false
         pendingPCMFrames.removeAll(keepingCapacity: true)
         if coordinator.isCloudSessionActive {
-            Task { @MainActor in
+            islandController.updateMousePassthrough()
+            activeFinishTask = Task { @MainActor in
                 let outcome = await self.coordinator.finishActiveSession(
                     tailPCM: summary.tailChunk,
                     wavData: summary.wavData,
                     passesSpeechGate: summary.passesSpeechGate,
                     pcmByteCount: summary.pcmByteCount
                 )
+                guard !Task.isCancelled else { return }
+                self.activeFinishTask = nil
                 self.refreshTelemetryUI()
                 self.presentFinishOutcome(outcome)
                 self.prewarmRealtimeIfNeeded()
@@ -295,25 +304,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let outcome = coordinator.finishActiveDemo()
             presentFinishOutcome(outcome)
         }
-    }
-
-    private func presentFinishOutcome(_ outcome: InsertionOutcome) {
-        pasteboardAdapter.recordOutcomeDiagnostic(outcome)
-        activeSettingsVM?.refreshPermissions()
-        if case .feedback = coordinator.islandVM.phase {
-            islandController.presentIfNeeded()
-            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
-            return
-        }
-        if case .insertedAX = outcome {
-            islandController.scheduleCollapse(after: 0.24)
-        } else if case .pastedHID = outcome {
-            islandController.scheduleCollapse(after: 0.24)
-        } else {
-            islandController.presentIfNeeded()
-            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
-        }
-        refreshMenuBarIcon()
     }
 
     @objc func runDemoAction() {

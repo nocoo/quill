@@ -80,7 +80,8 @@ final class NotchIslandController {
             isCopyInteractive = false
         }
         let isStopInteractive = vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded)
-        let interactive = isStopInteractive || isCopyInteractive
+        let isSkipRefiningInteractive = vm.phase == .refining && !vm.preview.combined.isEmpty
+        let interactive = isStopInteractive || isCopyInteractive || isSkipRefiningInteractive
         panel.ignoresMouseEvents = !interactive
         if interactive {
             let notchW = vm.geometry?.notchWidth ?? 186
@@ -90,7 +91,7 @@ final class NotchIslandController {
             if isCopyInteractive {
                 hitW = 468
                 hitH = notchH + Double(NotchIslandView.feedbackCopyTrayHeight)
-            } else if vm.phase == .listeningExpanded {
+            } else if vm.phase == .listeningExpanded || isSkipRefiningInteractive {
                 hitW = min(520, max(420, notchW + 260))
                 hitH = notchH + Double(NotchIslandView.expandedMaxTrayHeight)
             } else {

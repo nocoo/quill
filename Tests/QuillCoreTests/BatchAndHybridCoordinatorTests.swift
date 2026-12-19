@@ -180,4 +180,39 @@ struct BatchAndHybridCoordinatorTests {
         let s3 = await noBatch.finishActiveSession(wavData: Data([1, 2]), passesSpeechGate: true, pcmByteCount: 8_000)
         #expect(s3 == .deniedNoWrite(.cancelled))
     }
+
+    @Test("pressing hotkey during refining immediately commits streaming preview and skips network wait")
+    @MainActor
+    func commitStreamingNowDuringRefining() async {
+        let baseSnap = Self.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let coord = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .hybrid, llmEnabled: true, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .usable(text: "慢速RT", completeness: .complete)) },
+            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "慢速Batch", completeness: .complete)) },
+            postProcessor: Self.proc,
+            credentialProvider: Self.okCreds
+        )
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = coord.handleShortcutEvent(.primaryUp(nowMs: 60, doubleTapEnabled: false))
+        backend.generation = coord.currentGeneration
+        backend.snapshot = Self.makeSnapshot(generation: coord.currentGeneration)
+        coord.islandVM.preview = RealtimeTranscriptPreview(confirmed: "“实时文字”", hypothesis: "")
+        _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 300))
+        _ = coord.handleShortcutEvent(.primaryUp(nowMs: 360, doubleTapEnabled: false))
+
+        let skipAction = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 500))
+        #expect(skipAction == .commitStreamingNow(generation: coord.currentGeneration))
+        let outcome = coord.commitStreamingPreviewNow()
+        #expect(outcome == .pastedHID && coord.lastInsertedText == "实时文字")
+        #expect(coord.lastLatencyMetrics?.summaryText.contains("RT即刻上屏") == true)
+        #expect(coord.currentShortcutState == .idle)
+
+        coord.islandVM.preview = RealtimeTranscriptPreview()
+        let emptySkip = coord.commitStreamingPreviewNow()
+        #expect(emptySkip == .deniedNoWrite(.cancelled))
+    }
 }

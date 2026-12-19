@@ -198,7 +198,8 @@ struct SettingsRootView: View {
                         get: { vm.config.llmModel },
                         set: { vm.applyConfig(key: "llmModel", value: $0) }
                     )) {
-                        Text("group/steering（实测 ~0.25–0.35s）").tag("group/steering")
+                        Text("group/fast（实测 ~0.25–0.35s）").tag("group/fast")
+                        Text("group/steering（同速备选）").tag("group/steering")
                         Text("auto/glm-5.3-flash（~1.0s）").tag("auto/glm-5.3-flash")
                         Text("auto/minimax-m3.1-flash（~1.1s）").tag("auto/minimax-m3.1-flash")
                         Text("auto/deepseek-v4-pro（~1.2s）").tag("auto/deepseek-v4-pro")

@@ -173,7 +173,7 @@ struct BatchAndMagpieTests {
             return (200, chatBody)
         }
         let client = MagpieCleanupClient(transport: transport)
-        let cfg = QuillConfig(llmBaseURL: "http://127.0.0.1:3425/v1", llmModel: "group/steering")
+        let cfg = QuillConfig(llmBaseURL: "http://127.0.0.1:3425/v1", llmModel: "group/fast")
         let merged = await client.cleanup(
             rtText: "拉奇",
             batchText: "嗯<tag>拉奇</tag>",

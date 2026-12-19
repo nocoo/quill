@@ -4,6 +4,37 @@ import QuillCore
 import QuillPlatform
 
 extension AppDelegate {
+    func commitStreamingNow() {
+        activeFinishTask?.cancel()
+        activeFinishTask = nil
+        stopTimers()
+        hotkeyAdapter.setEscapeActive(false)
+        let outcome = coordinator.commitStreamingPreviewNow()
+        refreshTelemetryUI()
+        presentFinishOutcome(outcome)
+        prewarmRealtimeIfNeeded()
+    }
+
+    func presentFinishOutcome(_ outcome: InsertionOutcome) {
+        hotkeyAdapter.setEscapeActive(false)
+        pasteboardAdapter.recordOutcomeDiagnostic(outcome)
+        activeSettingsVM?.refreshPermissions()
+        if case .feedback = coordinator.islandVM.phase {
+            islandController.presentIfNeeded()
+            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+            return
+        }
+        if case .insertedAX = outcome {
+            islandController.scheduleCollapse(after: 0.24)
+        } else if case .pastedHID = outcome {
+            islandController.scheduleCollapse(after: 0.24)
+        } else {
+            islandController.presentIfNeeded()
+            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+        }
+        refreshMenuBarIcon()
+    }
+
     func setupStatusBarItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = Self.makeTemplateIcon()

@@ -19,6 +19,7 @@ struct NotchIslandView: View {
         vm.geometry?.isNotched == false ? 0 : CGFloat(vm.geometry?.topShoulderRadius ?? 12)
     }
     private var contentHorizontalPadding: CGFloat { topShoulder + Self.innerHorizontalInset }
+    private var hasRefiningTranscript: Bool { vm.phase == .refining && !vm.preview.combined.isEmpty }
 
     private var islandWidth: CGFloat {
         switch vm.phase {
@@ -26,8 +27,10 @@ struct NotchIslandView: View {
             return notchWidth + topShoulder * 2
         case .committed:
             return vm.didCompletePulse ? notchWidth + 92 : notchWidth + topShoulder * 2
-        case .listeningCompact, .refining:
+        case .listeningCompact:
             return notchWidth + 152
+        case .refining:
+            return hasRefiningTranscript ? min(520, max(420, notchWidth + 260)) : notchWidth + 152
         case .listeningExpanded:
             return min(520, max(420, notchWidth + 260))
         case .feedback:
@@ -42,7 +45,7 @@ struct NotchIslandView: View {
         case .listeningExpanded:
             return notchHeight + transcriptTrayHeight
         case .refining:
-            return notchHeight + 6
+            return hasRefiningTranscript ? notchHeight + transcriptTrayHeight : notchHeight
         case .feedback:
             let tray = vm.pendingCopyText != nil ? Self.feedbackCopyTrayHeight : Self.feedbackCompactTrayHeight
             return notchHeight + tray
@@ -56,6 +59,7 @@ struct NotchIslandView: View {
     private var isTrayVisible: Bool {
         switch vm.phase {
         case .listeningExpanded, .feedback: return true
+        case .refining: return hasRefiningTranscript
         default: return false
         }
     }
@@ -127,6 +131,12 @@ struct NotchIslandView: View {
                 rimOverlay
                 refiningOverlay
             }
+            .contentShape(shape)
+            .onTapGesture {
+                if hasRefiningTranscript {
+                    onStopTapped()
+                }
+            }
             .frame(width: islandWidth, height: islandHeight, alignment: .top)
             .animation(widthAnimation, value: islandWidth)
             .animation(heightAnimation, value: islandHeight)
@@ -190,12 +200,14 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var refiningOverlay: some View {
         if case .refining = vm.phase {
-            AuroraBeamBorder(shape: shape, reduceMotion: reduceMotion)
+            RefiningShimmerBar(reduceMotion: reduceMotion)
+                .clipShape(shape)
                 .allowsHitTesting(false)
                 .transition(.opacity)
         } else if vm.isConnecting && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded) {
-            AuroraBeamBorder(shape: shape, reduceMotion: reduceMotion)
+            RefiningShimmerBar(reduceMotion: reduceMotion)
                 .opacity(0.45)
+                .clipShape(shape)
                 .allowsHitTesting(false)
                 .transition(.opacity)
         }
@@ -212,6 +224,7 @@ struct NotchIslandView: View {
                 Spacer(minLength: 0)
             } else if vm.phase != .hidden && vm.phase != .committed {
                 SpectrumBarsView(frame: vm.spectrum, isCompact: vm.phase == .listeningCompact)
+                    .opacity(vm.phase == .refining ? 0.42 : 1.0)
                     .transition(.opacity.combined(with: .scale(scale: 0.84)))
                 Spacer(minLength: max(40, notchWidth - 16))
                 rightWing
@@ -223,7 +236,9 @@ struct NotchIslandView: View {
 
     @ViewBuilder
     private var rightWing: some View {
-        if vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded) {
+        if vm.phase == .refining {
+            RefiningDotsView(reduceMotion: reduceMotion)
+        } else if vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded) {
             StopControlButton(action: onStopTapped)
         } else {
             Text(Self.formatElapsed(vm.elapsedSeconds))
@@ -236,13 +251,14 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var trayContent: some View {
         switch vm.phase {
-        case .listeningExpanded:
+        case .listeningExpanded, .refining:
             MultilineTranscriptView(
                 preview: vm.preview,
                 maxHeight: Self.expandedMaxTrayHeight
             ) { measured in
                 transcriptTrayHeight = measured
             }
+            .opacity(vm.phase == .refining ? 0.76 : 1.0)
         case .feedback(let message, let tone):
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {

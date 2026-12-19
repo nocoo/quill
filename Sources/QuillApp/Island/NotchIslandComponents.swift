@@ -221,47 +221,69 @@ struct IslandCopyButton: View {
     }
 }
 
-struct AuroraBeamBorder: View {
-    let shape: NotchIslandShape
+struct RefiningShimmerBar: View {
     let reduceMotion: Bool
 
     var body: some View {
         if reduceMotion {
-            shape.stroke(
-                LinearGradient(
-                    colors: [
-                        Color.clear,
-                        Color(red: 0.96, green: 0.86, blue: 0.66).opacity(0.68),
-                        Color.clear
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                ),
-                lineWidth: 1.3
-            )
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(0.26))
+                .frame(width: 96, height: 2)
+                .padding(.bottom, 5)
         } else {
             TimelineView(.animation) { context in
-                let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.25) / 1.25
-                let gradient = AngularGradient(
-                    gradient: Gradient(colors: [
-                        Color.clear,
-                        Color(red: 0.96, green: 0.86, blue: 0.64).opacity(0.92),
-                        Color.white.opacity(0.98),
-                        Color(red: 0.82, green: 0.74, blue: 0.56).opacity(0.42),
-                        Color.clear,
-                        Color.clear
-                    ]),
-                    center: .center,
-                    angle: .degrees(phase * 360.0)
-                )
-                ZStack {
-                    shape.stroke(gradient, lineWidth: 4.0)
-                        .blur(radius: 3.5)
-                        .opacity(0.62)
-                    shape.stroke(gradient, lineWidth: 1.2)
+                let time = context.date.timeIntervalSinceReferenceDate
+                let wave = sin(time * 3.4) // -1...1 smooth calm sweep
+                let sweepWidth: CGFloat = 112
+                GeometryReader { geo in
+                    let travel = max(0, (geo.size.width - sweepWidth) * 0.42)
+                    ZStack(alignment: .bottom) {
+                        Capsule(style: .continuous)
+                            .fill(Color.white.opacity(0.08))
+                            .frame(width: max(60, geo.size.width - 56), height: 2)
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.clear,
+                                        Color(red: 0.72, green: 0.86, blue: 1.00).opacity(0.52),
+                                        Color.white.opacity(0.72),
+                                        Color(red: 0.72, green: 0.86, blue: 1.00).opacity(0.52),
+                                        Color.clear
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: sweepWidth, height: 2)
+                            .offset(x: CGFloat(wave) * travel)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 4)
                 }
             }
         }
+    }
+}
+
+struct RefiningDotsView: View {
+    let reduceMotion: Bool
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { index in
+                    let pulse = reduceMotion ? 0.55 : (0.30 + 0.58 * max(0, sin(time * 5.0 - Double(index) * 0.85)))
+                    Circle()
+                        .fill(Color.white.opacity(pulse))
+                        .frame(width: 4.5, height: 4.5)
+                }
+            }
+        }
+        .frame(height: 20, alignment: .center)
+        .help("再按一次或点击即刻使用实时文本上屏")
+        .accessibilityLabel("Finalizing transcript, press hotkey again to insert immediately")
     }
 }
 

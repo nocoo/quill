@@ -210,7 +210,10 @@ private extension MagpieCleanupClient {
     }
 
     static func supportsReasoningNone(model: String) -> Bool {
-        model == "group/steering" || model == "auto/deepseek-v4-pro" || model == "auto/gpt-6-luna"
+        model == "group/fast"
+            || model == "group/steering"
+            || model == "auto/deepseek-v4-pro"
+            || model == "auto/gpt-6-luna"
     }
 
     static func buildUserMessage(rtText: String?, batchText: String?, vocabulary: [String]) -> String {

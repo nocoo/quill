@@ -150,6 +150,30 @@ extension DictationSessionCoordinator {
         return handleRealtimeResult(outcome.result)
     }
 
+    public func commitStreamingPreviewNow() -> InsertionOutcome {
+        let raw = islandVM.preview.combined
+        let text = TextNormalizer.cleanRealtimeOutput(raw)
+        let client = activeRealtimeClient
+        guard !text.isEmpty else {
+            resetActiveSessionState()
+            if let client { Task { await client.abort() } }
+            _ = islandVM.showFeedback(message: "已跳过等待 · 暂无实时文本", tone: .info, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        }
+        let outcome = performInsertion(text: text)
+        resetActiveSessionState()
+        if let client { Task { await client.abort() } }
+        recordLatencyMetrics(RealtimeLatencyMetrics(
+            connectMs: lastLatencyMetrics?.connectMs ?? 0,
+            firstTextMs: lastLatencyMetrics?.firstTextMs,
+            finishMs: 0,
+            reusedConnection: lastLatencyMetrics?.reusedConnection ?? false,
+            strategyLabel: "RT即刻上屏"
+        ))
+        presentInsertionFeedback(outcome: outcome, text: text, partialWarning: false)
+        return outcome
+    }
+
     func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
         Task { [weak self] in
             do {

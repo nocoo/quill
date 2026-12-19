@@ -150,7 +150,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public static let defaultDemoPhrase = "你好，这是 Quill 灵动岛的流畅实时演示。"
     public static let defaultLarkyBaseURL = "https://larky.hexly.ai/mai"
     public static let defaultLLMBaseURL = "http://127.0.0.1:3425/v1"
-    public static let defaultLLMModel = "group/steering"
+    public static let defaultLLMModel = "group/fast"
     public static let defaultLLMTimeoutMs = 5_000
 
     public var schemaVersion: Int

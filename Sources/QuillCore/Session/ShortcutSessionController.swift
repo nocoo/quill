@@ -35,6 +35,7 @@ public enum ShortcutAction: Sendable, Equatable {
     case latchToHandsFree(generation: UInt64)
     case discardAccidentalTap
     case finishAndTranscribe(isCommand: Bool, generation: UInt64)
+    case commitStreamingNow(generation: UInt64)
     case cancelImmediately(generation: UInt64)
 }
 
@@ -69,11 +70,24 @@ public struct ShortcutSessionController: Sendable {
             return handleAwaitDoubleTap(event)
         case .latchedListening:
             return handleLatched(event)
-        case .refining:
-            if case .sessionFinished = event {
-                state = .idle
-                networkStartedForCurrentHold = false
-            }
+        case .refining(let isCommand):
+            return handleRefining(event, isCommand: isCommand)
+        }
+    }
+
+    private mutating func handleRefining(_ event: ShortcutEvent, isCommand: Bool) -> ShortcutAction {
+        if case .sessionFinished = event {
+            state = .idle
+            networkStartedForCurrentHold = false
+            return .none
+        }
+        guard !isCommand else { return .none }
+        switch event {
+        case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStopTap:
+            state = .idle
+            networkStartedForCurrentHold = false
+            return .commitStreamingNow(generation: sessionGeneration)
+        default:
             return .none
         }
     }
