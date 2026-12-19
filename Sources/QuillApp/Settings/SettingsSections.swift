@@ -1,3 +1,4 @@
+import QuillCore
 import SwiftUI
 
 struct PageHeader<Actions: View>: View {
@@ -84,6 +85,28 @@ struct PreferenceRow<Control: View>: View {
         .frame(minHeight: 26)
         .padding(.vertical, 12)
         .accessibilityElement(children: .contain)
+    }
+}
+
+struct ProbeButton: View {
+    let vm: SettingsViewModel
+
+    var body: some View {
+        Button {
+            Task { await vm.runRealtimeProbe() }
+        } label: {
+            HStack(spacing: 6) {
+                if vm.isProbing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                }
+                Text(vm.isProbing ? "正在测试…" : "测试连接")
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(vm.isProbing)
+        .help("测试 Larky RT 连通性")
     }
 }
 

@@ -2,321 +2,228 @@ import QuillCore
 import SwiftUI
 
 struct SettingsEnginePage: View {
-    @Bindable var vm: SettingsViewModel
+    let vm: SettingsViewModel
     let onConfigChanged: () -> Void
     let onPrewarmTapped: () -> Void
-    @State private var baseURLDraft: String
-    @State private var apiKeyDraft = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let fastModels: [(id: String, label: String)] = [
-        ("group/fast", "group/fast · ~0.3s"),
-        ("group/steering", "group/steering · 同速"),
-        ("auto/glm-5.3-flash", "glm-5.3-flash · ~1.0s"),
-        ("auto/minimax-m3.1-flash", "minimax-m3.1 · ~1.1s"),
-        ("auto/deepseek-v4-pro", "deepseek-v4-pro · ~1.2s"),
+    private let models: [(id: String, name: String)] = [
+        ("group/fast", "group/fast · 约 0.3 s"),
+        ("group/steering", "group/steering · 约 0.3 s"),
+        ("auto/glm-5.3-flash", "glm-5.3-flash · 约 1.0 s"),
+        ("auto/minimax-m3.1-flash", "minimax-m3.1 · 约 1.1 s"),
+        ("auto/deepseek-v4-pro", "deepseek-v4-pro · 约 1.2 s"),
         ("group/coding", "group/coding · 较慢")
     ]
 
-    init(
-        vm: SettingsViewModel,
-        onConfigChanged: @escaping () -> Void,
-        onPrewarmTapped: @escaping () -> Void
-    ) {
-        self.vm = vm
-        self.onConfigChanged = onConfigChanged
-        self.onPrewarmTapped = onPrewarmTapped
-        _baseURLDraft = State(initialValue: vm.config.larkyBaseURL)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: SettingsTheme.gridGap) {
-            pageHeader
-            EngineSegmentedBar(selectedMode: vm.config.engineMode) { mode in
-                vm.applyConfig(key: "engineMode", value: mode.rawValue)
-                onConfigChanged()
+        VStack(alignment: .leading, spacing: 20) {
+            PageHeader("双擎与纠错") {
+                Label(vm.warmStatusState.title, systemImage: "bolt.horizontal.fill")
+                    .font(QuillTheme.label)
+                    .foregroundStyle(vm.warmStatusState.color)
+                    .help("Larky 实时连接")
+                ToolbarAction(title: "预热实时连接", symbol: "bolt", action: onPrewarmTapped)
             }
-            if vm.config.engineMode == .hybrid {
-                hybridStrategyCard
+            VStack(alignment: .leading, spacing: 10) {
+                EngineSelector(vm: vm, onChange: onConfigChanged)
+                Text(modeDetail)
+                    .font(QuillTheme.caption)
+                    .foregroundStyle(QuillTheme.detail)
+                    .padding(.leading, 5)
             }
             if vm.config.engineMode == .batchOnly || vm.config.engineMode == .hybrid {
-                magpieModelCard
+                processing.transition(.opacity)
             }
-            larkyCredentialsCard
-            probeCard
+            GatewaySettings(vm: vm, onConfigChanged: onConfigChanged)
+            connection
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.engineMode)
+    }
+
+    private var modeDetail: String {
+        switch vm.config.engineMode {
+        case .demo: "在本机模拟听写，使用“快捷键”页设定的演示短语。"
+        case .rtOnly: "MAI-2-RT 在说话时实时转写，停止后使用流式结果。"
+        case .batchOnly: "录音结束后，MAI-2.5 一次性转写整段语音。"
+        case .hybrid: "MAI-2-RT 提供实时草稿，MAI-2.5 在录音结束后转写整段语音。"
         }
     }
 
-    private var pageHeader: some View {
-        HStack {
-            Text("云端双擎与纠错")
-                .font(SettingsType.pageTitle)
-                .foregroundStyle(SettingsTheme.ink)
-            Spacer()
-            TagChip(
-                text: "Magpie 常驻",
-                tint: SettingsTheme.accent,
-                background: SettingsTheme.accentSoft
-            )
-        }
-        .padding(.bottom, 2)
-    }
-
-    private var hybridStrategyCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Label("双路融合策略", systemImage: "arrow.triangle.merge")
-                    .font(SettingsType.sectionTitle)
-                    .foregroundStyle(SettingsTheme.inkMuted)
-                    .frame(minHeight: SettingsTheme.cardHeaderHeight)
-                HStack(spacing: 12) {
-                    strategyCard(strategy: .llmMerge, title: "LLM 融合纠错", subtitle: "推荐 · 去口糊与提词")
-                    strategyCard(strategy: .decisionSelect, title: "Decision 逐句优选", subtitle: "gemini-decision-2")
-                    strategyCard(strategy: .preferBatch, title: "优先 Batch 2.5", subtitle: "直出高精定稿")
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
+    private var strategyDetail: String {
+        switch vm.config.hybridMergeStrategy {
+        case .llmMerge: "结合两份转写稿，修正错字与口误"
+        case .decisionSelect: "由 gemini-decision-2 逐句选择"
+        case .preferBatch: "优先使用高精度的 MAI-2.5 结果"
         }
     }
 
-    private var magpieModelCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("本机 Magpie 快速模型", systemImage: "sparkles")
-                        .font(SettingsType.sectionTitle)
-                        .foregroundStyle(SettingsTheme.inkMuted)
-                    Spacer()
-                    Text("\(vm.config.llmModel) + gemini-decision-2")
-                        .font(SettingsType.mono)
-                        .foregroundStyle(SettingsTheme.inkSubtle)
-                }
-                .frame(minHeight: SettingsTheme.cardHeaderHeight)
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                    spacing: 10
-                ) {
-                    ForEach(fastModels, id: \.id) { model in
-                        let selected = vm.config.llmModel == model.id
-                        Button {
-                            withAnimation(SettingsTheme.spring) {
-                                vm.applyConfig(key: "llmModel", value: model.id)
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(selected ? .white : SettingsTheme.inkSubtle.opacity(0.45))
-                                    .frame(width: 7, height: 7)
-                                Text(model.label)
-                                    .font(SettingsType.control)
-                                Spacer()
-                            }
-                            .foregroundStyle(selected ? .white : SettingsTheme.ink)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                                    .fill(selected ? SettingsTheme.accent : SettingsTheme.wellBg)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous))
+    private var processing: some View {
+        PreferenceGroup("本机精校") {
+            if vm.config.engineMode == .hybrid {
+                PreferenceRow("融合策略", detail: strategyDetail, symbol: "arrow.triangle.merge") {
+                    Picker("融合策略", selection: Binding(
+                        get: { vm.config.hybridMergeStrategy },
+                        set: { strategy in
+                            vm.applyConfig(key: "hybridMergeStrategy", value: strategy.rawValue)
+                            onConfigChanged()
                         }
-                        .buttonStyle(.plain)
+                    )) {
+                        ForEach(HybridMergeStrategy.allCases, id: \.self) { strategy in
+                            Text(strategy.title).tag(strategy)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 284)
+                }
+                Divider()
+            }
+            PreferenceRow("Magpie 快速模型", detail: modelDetail, symbol: "sparkles") {
+                Picker("Magpie 快速模型", selection: Binding(
+                    get: { vm.config.llmModel },
+                    set: { vm.applyConfig(key: "llmModel", value: $0) }
+                )) {
+                    if !models.contains(where: { $0.id == vm.config.llmModel }) {
+                        Text(vm.config.llmModel).tag(vm.config.llmModel)
+                    }
+                    ForEach(models, id: \.id) { model in
+                        Text(model.name).tag(model.id)
                     }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 230)
+                .help(vm.config.llmModel)
             }
         }
     }
 
-    private var larkyCredentialsCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("Larky 网关与 API Key", systemImage: "key.horizontal")
-                        .font(SettingsType.sectionTitle)
-                        .foregroundStyle(SettingsTheme.inkMuted)
-                    Spacer()
-                    StatusPill(
-                        text: vm.isCredentialConfigured ? vm.larkyKeyStatus : "未配置",
-                        color: vm.isCredentialConfigured ? SettingsTheme.emerald : SettingsTheme.amber,
-                        filled: false
-                    )
-                }
-                .frame(minHeight: SettingsTheme.cardHeaderHeight)
-                HStack(spacing: 10) {
-                    TextField("网关地址", text: $baseURLDraft)
-                        .textFieldStyle(.plain)
-                        .font(SettingsType.mono)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                                .fill(SettingsTheme.wellBg)
-                        )
-                    actionPill("保存地址") {
-                        vm.applyConfig(key: "larkyBaseURL", value: baseURLDraft)
-                        onConfigChanged()
-                    }
-                }
-                HStack(spacing: 10) {
-                    SecureField("输入 Larky API Key（lky_...）", text: $apiKeyDraft)
-                        .textFieldStyle(.plain)
-                        .font(SettingsType.mono)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                                .fill(SettingsTheme.wellBg)
-                        )
-                    primaryPill("存钥匙串") {
-                        vm.saveLarkyAPIKey(apiKeyDraft)
-                        apiKeyDraft = ""
-                        onConfigChanged()
-                    }
-                    actionPill("清除") {
-                        vm.deleteLarkyAPIKey()
-                        onConfigChanged()
-                    }
-                }
-                if let feedback = vm.keyFeedbackMessage {
-                    Text(feedback)
-                        .font(SettingsType.meta)
-                        .foregroundStyle(SettingsTheme.inkMuted)
-                }
-                if let statusMessage = vm.statusMessage {
-                    Text(statusMessage)
-                        .font(SettingsType.meta)
-                        .foregroundStyle(SettingsTheme.danger)
-                }
-                Text("仅存 macOS 钥匙串（com.nocoo.quill）或 0600 文件 ~/.config/larky/keys/quill.env。")
-                    .font(SettingsType.badge)
-                    .foregroundStyle(SettingsTheme.inkSubtle)
-            }
-        }
+    private var modelDetail: String {
+        let seconds = Double(vm.config.llmTimeoutMs) / 1_000
+        return vm.config.llmEnabled ? "热词筛选由 gemini-decision-2 完成 · 超时 \(seconds.formatted()) s" : "已停用精校"
     }
 
-    private var probeCard: some View {
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("连通性自检与热连接", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(SettingsType.sectionTitle)
-                        .foregroundStyle(SettingsTheme.inkMuted)
-                    Spacer()
-                    StatusPill(text: vm.warmStatusText, color: warmColor, filled: false)
-                }
-                .frame(minHeight: SettingsTheme.cardHeaderHeight)
+    private var connection: some View {
+        PreferenceGroup("连接诊断") {
+            PreferenceRow("Larky 实时转写", detail: vm.warmStatusText, symbol: "waveform") {
+                Button("立即预热", action: onPrewarmTapped).buttonStyle(.bordered)
+                ProbeButton(vm: vm)
+            }
+            if let report = vm.probeReport {
+                Divider()
+                probeSummary(report)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 5) {
+                Text("最近一次听写").font(QuillTheme.label)
                 Text(vm.lastLatencySummary)
-                    .font(SettingsType.mono)
-                    .foregroundStyle(SettingsTheme.inkMuted)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                            .fill(SettingsTheme.wellBg)
-                    )
-                HStack(spacing: 10) {
-                    primaryPill(vm.isProbing ? "正在探测…" : "测试连接") {
-                        Task { await vm.runRealtimeProbe() }
-                    }
-                    .disabled(vm.isProbing)
-                    actionPill("立即预热连接", action: onPrewarmTapped)
-                    Spacer()
-                    Text("超时 \(vm.config.llmTimeoutMs / 1000)s")
-                        .font(SettingsType.metaDigits)
-                        .foregroundStyle(SettingsTheme.inkSubtle)
-                }
-                if let report = vm.probeReport {
-                    probeSummary(report)
-                }
+                    .font(QuillTheme.caption.monospacedDigit())
+                    .foregroundStyle(QuillTheme.detail)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 12)
         }
     }
 
     private func probeSummary(_ report: LarkyProbeReport) -> some View {
+        let result = report.maiRealtime
+        let latency = result.latencyMs.map { " · \($0) ms" } ?? ""
+        let message = report.isRealtimeOK ? "连接成功" + latency : "连接失败 · \(result.errorCode ?? "error")"
+        return VStack(alignment: .leading, spacing: 7) {
+            Label(message, systemImage: report.isRealtimeOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(QuillTheme.label)
+                .foregroundStyle(report.isRealtimeOK ? QuillTheme.success : QuillTheme.danger)
+            if result.errorCode == "ip_not_allowed" {
+                Text("403 ip_not_allowed · 请检查 Larky 白名单是否包含当前 IPv4 和 IPv6 /64 前缀。")
+                    .foregroundStyle(QuillTheme.caution)
+            }
+            Text("MAI-Transcribe-2.5 · \(report.maiBatch25.status)    Magpie · \(report.fastLlm.status)")
+                .foregroundStyle(QuillTheme.detail)
+        }
+        .font(QuillTheme.caption)
+        .textSelection(.enabled)
+        .padding(.vertical, 12)
+    }
+}
+
+private struct GatewaySettings: View {
+    let vm: SettingsViewModel
+    let onConfigChanged: () -> Void
+    @State private var address = ""
+    @State private var apiKey = ""
+
+    private var editedURL: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var addressChanged: Bool { editedURL != vm.config.larkyBaseURL }
+
+    var body: some View {
+        PreferenceGroup("Larky 网关") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Text("网关地址").frame(width: 64, alignment: .leading)
+                    TextField("网关地址", text: $address)
+                        .onChange(of: vm.config.larkyBaseURL, initial: true) { previous, saved in
+                            if previous == saved || editedURL == previous { address = saved }
+                            if previous != saved { apiKey = "" }
+                        }
+                        .onSubmit(saveAddress)
+                    Button("保存地址", action: saveAddress)
+                        .disabled(!addressChanged)
+                }
+                HStack(spacing: 10) {
+                    Text("API Key").frame(width: 64, alignment: .leading)
+                    SecureField("输入 Larky API Key", text: $apiKey)
+                        .onSubmit(saveKey)
+                    Button("存入钥匙串", action: saveKey)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("清除", role: .destructive) {
+                        vm.deleteLarkyAPIKey()
+                        apiKey = ""
+                        onConfigChanged()
+                    }
+                    .help("清除当前网关保存在钥匙串中的密钥")
+                }
+                .disabled(addressChanged)
+                credentialStatus
+            }
+            .font(QuillTheme.label)
+            .textFieldStyle(.roundedBorder)
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private var credentialStatus: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("MAI-Transcribe-2-RT")
-                    .font(SettingsType.control)
-                Spacer()
-                Text(report.isRealtimeOK
-                     ? "OK · \(report.maiRealtime.latencyMs ?? 0) ms"
-                     : "失败 · \(report.maiRealtime.errorCode ?? "error")")
-                    .font(SettingsType.metaDigits)
-                    .foregroundStyle(report.isRealtimeOK ? SettingsTheme.emerald : SettingsTheme.danger)
+            Label("\(vm.gatewayHost) · \(vm.larkyKeyStatus)", systemImage: "key.horizontal")
+                .help("支持 macOS 钥匙串 com.nocoo.quill 或权限为 0600 的 ~/.config/larky/keys/quill.env")
+            if addressChanged {
+                Text("先保存网关地址，再管理对应的 API Key。")
+                    .foregroundStyle(QuillTheme.caution)
+            } else if let message = vm.keyFeedbackMessage {
+                Text(message)
             }
-            if report.maiRealtime.errorCode == "ip_not_allowed" {
-                Text("网关返回 403 ip_not_allowed：请确认 Larky 白名单包含当前 IPv4 与 IPv6 /64 前缀。")
-                    .font(SettingsType.meta)
-                    .foregroundStyle(SettingsTheme.amber)
-            }
-            HStack {
-                Text("MAI-Transcribe-2.5 · \(report.maiBatch25.status)")
-                Spacer()
-                Text("Magpie · \(report.fastLlm.status)")
-            }
-            .font(SettingsType.badge)
-            .foregroundStyle(SettingsTheme.inkSubtle)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                .fill(SettingsTheme.wellBg)
-        )
+        .font(QuillTheme.caption)
+        .foregroundStyle(QuillTheme.detail)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func strategyCard(strategy: HybridMergeStrategy, title: String, subtitle: String) -> some View {
-        let selected = vm.config.hybridMergeStrategy == strategy
-        return Button {
-            withAnimation(SettingsTheme.spring) {
-                vm.applyConfig(key: "hybridMergeStrategy", value: strategy.rawValue)
-                onConfigChanged()
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(SettingsType.rowTitle)
-                    .foregroundStyle(selected ? .white : SettingsTheme.ink)
-                Text(subtitle)
-                    .font(SettingsType.meta)
-                    .foregroundStyle(selected ? .white.opacity(0.86) : SettingsTheme.inkSubtle)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous)
-                    .fill(selected ? SettingsTheme.accent : SettingsTheme.wellBg)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: SettingsTheme.innerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
+    private func saveAddress() {
+        guard addressChanged else { return }
+        vm.applyConfig(key: "larkyBaseURL", value: editedURL)
+        guard vm.statusMessage == nil else { return }
+        address = vm.config.larkyBaseURL
+        onConfigChanged()
     }
 
-    private func primaryPill(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(SettingsType.control)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 15)
-            .padding(.vertical, 8.5)
-            .background(Capsule().fill(SettingsTheme.accent))
-            .contentShape(Capsule())
-            .buttonStyle(.plain)
-    }
-
-    private func actionPill(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(SettingsType.control)
-            .foregroundStyle(SettingsTheme.ink)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8.5)
-            .background(Capsule().fill(SettingsTheme.wellBg))
-            .contentShape(Capsule())
-            .buttonStyle(.plain)
-    }
-
-    private var warmColor: Color {
-        switch vm.warmStatusState {
-        case .ready, .reused: SettingsTheme.emerald
-        case .connecting: SettingsTheme.amber
-        case .cold: SettingsTheme.inkMuted
-        }
+    private func saveKey() {
+        guard !addressChanged else { return }
+        vm.saveLarkyAPIKey(apiKey)
+        apiKey = ""
+        onConfigChanged()
     }
 }
