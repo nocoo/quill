@@ -104,10 +104,18 @@ struct NotchIslandView: View {
         )
         .coordinateSpace(name: "islandCanvas")
         .environment(\.colorScheme, .dark)
-        .task {
-            // Present the folded outline for one turn without overwriting a live session event.
-            await Task.yield()
-            mounted = true
+        .onAppear {
+            // Defer expansion past the initial CoreAnimation commit so frame 0 renders the folded ears cleanly.
+            guard !mounted else { return }
+            DispatchQueue.main.async {
+                guard !mounted, vm.phase != .hidden, vm.phase != .committed else { return }
+                let expandAnimation: Animation? = reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.14)
+                if let expandAnimation {
+                    withAnimation(expandAnimation) { mounted = true }
+                } else {
+                    mounted = true
+                }
+            }
         }
     }
 

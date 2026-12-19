@@ -56,7 +56,10 @@ final class NotchIslandController {
     }
 
     func updateMousePassthrough() {
-        panel?.ignoresMouseEvents = vm.islandAction == nil || hostingView?.hitPath == nil
+        let shouldIgnore = vm.islandAction == nil || hostingView?.hitPath == nil
+        if panel?.ignoresMouseEvents != shouldIgnore {
+            panel?.ignoresMouseEvents = shouldIgnore
+        }
     }
 
     func scheduleCollapse(after delaySeconds: Double = 0.04) {

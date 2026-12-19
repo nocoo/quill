@@ -110,18 +110,18 @@ struct IslandSurface: View {
     var body: some View {
         ZStack {
             outline.fill(.black)
-                .shadow(color: .black.opacity(open ? 0.32 : 0), radius: 14, y: 8)
-            if open {
-                lowerLight
-                    .mask {
-                        VStack(spacing: 0) {
-                            if outline.topRadius > 0 {
-                                Color.clear.frame(height: vm.geometry?.notchHeight ?? 36)
-                            }
-                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .shadow(color: .black.opacity(open ? 0.28 : 0), radius: 10, y: 5)
+            lowerLight
+                .mask {
+                    VStack(spacing: 0) {
+                        if outline.topRadius > 0 {
+                            Color.clear.frame(height: vm.geometry?.notchHeight ?? 36)
                         }
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                     }
-            }
+                }
+                .compositingGroup()
+                .opacity(open ? 1 : 0)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -134,10 +134,9 @@ struct IslandSurface: View {
                 outline.fill(light)
                     .opacity(0.055 + 0.10 * intensity)
             }
-            outline.stroke(light, lineWidth: 1)
-                .shadow(color: IslandPalette.sky.opacity(0.52), radius: 4, y: -2)
-                .opacity(contrast == .increased ? 1 : intensity * 0.76)
-            if !reduceMotion && (vm.phase == .refining || vm.isConnecting) {
+            outline.stroke(light, lineWidth: 1.2)
+                .opacity(contrast == .increased ? 1 : intensity * 0.82)
+            if open && !reduceMotion && (vm.phase == .refining || vm.isConnecting) {
                 sweep
             }
         }
@@ -146,7 +145,7 @@ struct IslandSurface: View {
     }
 
     private var sweep: some View {
-        TimelineView(.animation) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let center = 0.5 + 0.42 * sin(time * 3.8)
             let beam = LinearGradient(
@@ -154,8 +153,8 @@ struct IslandSurface: View {
                 startPoint: UnitPoint(x: center - 0.24, y: 0.5),
                 endPoint: UnitPoint(x: center + 0.24, y: 0.5)
             )
-            outline.stroke(beam, lineWidth: 1.6)
-                .shadow(color: IslandPalette.ice.opacity(0.8), radius: 4, y: -2)
+            outline.stroke(beam, lineWidth: 2.0)
+                .opacity(0.92)
         }
     }
 }
