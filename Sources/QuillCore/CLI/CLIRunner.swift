@@ -32,15 +32,18 @@ private struct DoctorPayload: Encodable {
 public struct CLIRunner: Sendable {
     private let configStore: any QuillConfigStoreProviding
     private let permissionsProvider: @Sendable () -> PermissionsSnapshot
+    private let probeHandler: (@Sendable (QuillConfig) -> LarkyProbeReport)?
     private let isTestMode: Bool
 
     public init(
         configStore: any QuillConfigStoreProviding,
         permissionsProvider: @escaping @Sendable () -> PermissionsSnapshot,
+        probeHandler: (@Sendable (QuillConfig) -> LarkyProbeReport)? = nil,
         isTestMode: Bool = false
     ) {
         self.configStore = configStore
         self.permissionsProvider = permissionsProvider
+        self.probeHandler = probeHandler
         self.isTestMode = isTestMode
     }
 
@@ -63,9 +66,38 @@ public struct CLIRunner: Sendable {
             return runConfig(args: Array(parsed.args.dropFirst()), json: parsed.json)
         case "doctor":
             return runDoctor(strict: parsed.strict, json: parsed.json)
+        case "probe":
+            return runProbe(json: parsed.json)
         default:
             return usageError(command: first, message: "Unknown command: \(first)", json: parsed.json)
         }
+    }
+
+    private func runProbe(json: Bool) -> CLIExecutionResult {
+        guard let probeHandler else {
+            return errorResult(
+                command: "probe",
+                exitCode: .configOrAuthError,
+                code: "CONFIG_ERROR",
+                message: "Probe handler not configured",
+                json: json
+            )
+        }
+        let config = (try? configStore.loadConfig()) ?? QuillConfig()
+        let report = probeHandler(config)
+        let exitCode = CLIExitCode(rawValue: report.exitCodeValue) ?? .upstreamOrNetworkError
+        if json {
+            let errorBody = exitCode == .ok ? nil : JSONErrorBody(
+                code: report.maiRealtime.errorCode ?? "PROBE_ERROR",
+                message: report.maiRealtime.message ?? "Probe failed"
+            )
+            let env = JSONEnvelope(ok: exitCode == .ok, command: "probe", data: report, error: errorBody)
+            return CLIExecutionResult(exitCode: exitCode, stdout: encode(env, with: makeEncoder()) + "\n")
+        }
+        let status = report.maiRealtime.status
+        let latency = report.maiRealtime.latencyMs.map { "\($0)ms" } ?? "-"
+        let line = "probe: origin=\(report.gatewayOrigin) key=\(report.maskedKey) rt=\(status) (\(latency))\n"
+        return CLIExecutionResult(exitCode: exitCode, stdout: line)
     }
 
     private func runDemo(json: Bool) -> CLIExecutionResult {

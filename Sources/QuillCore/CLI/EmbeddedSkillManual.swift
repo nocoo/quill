@@ -11,6 +11,7 @@ public enum EmbeddedSkillManual {
     - `quill config show [--json] [--config-dir <path>]` — Display configuration JSON.
     - `quill config set <key> <value> [--json] [--config-dir <path>]` — Atomically update a config key.
     - `quill doctor [--strict] [--json] [--config-dir <path>]` — Report environment and host-terminal TCC status.
+    - `quill probe [--json] [--config-dir <path>]` — Probe Larky MAI-Transcribe-2-RT WebSocket handshake.
 
     ## Exit Codes
     - 0: OK

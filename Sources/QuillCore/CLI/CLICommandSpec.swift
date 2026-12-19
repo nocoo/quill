@@ -46,7 +46,8 @@ public enum CLICommandSpec {
         "quill demo [--json] [--config-dir <path>]",
         "quill config show [--json] [--config-dir <path>]",
         "quill config set <key> <value> [--json] [--config-dir <path>]",
-        "quill doctor [--strict] [--json] [--config-dir <path>]"
+        "quill doctor [--strict] [--json] [--config-dir <path>]",
+        "quill probe [--json] [--config-dir <path>]"
     ]
 
     public static func stripGlobalFlags(_ rawArgs: [String]) -> ParsedCLIArgs {
