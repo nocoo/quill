@@ -62,9 +62,11 @@ public extension MagpieCleanupClient {
         guard config.llmEnabled, !input.selectedText.isEmpty, hasInstruction else {
             return CleanupResult(text: "", outcome: .skipped)
         }
-        guard !CommandSelectionLimits.exceedsLimit(input.selectedText),
-              let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/chat/completions") else {
-            return CleanupResult(text: "", outcome: .rawFallback)
+        guard !CommandSelectionLimits.exceedsLimit(input.selectedText) else {
+            return CleanupResult(text: "", outcome: .rawFallback, failureReason: "选区超限")
+        }
+        guard let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/chat/completions") else {
+            return CleanupResult(text: "", outcome: .rawFallback, failureReason: "精校地址无效")
         }
         let normalized = CommandCleanupInput(
             instructionRT: rt.isEmpty ? nil : rt,
@@ -90,20 +92,49 @@ public extension MagpieCleanupClient {
                 body: body,
                 timeoutSeconds: timeout
               ),
-              !Task.isCancelled,
-              response.statusCode == 200,
-              let content = Self.parseChatContent(from: response.body) else {
-            return CleanupResult(text: "", outcome: .rawFallback, latencyMs: elapsedMs(since: start))
+              !Task.isCancelled else {
+            return CleanupResult(
+                text: "",
+                outcome: .rawFallback,
+                latencyMs: elapsedMs(since: start),
+                failureReason: "请求超时或失败"
+            )
         }
-        let candidate = Self.parseCleanupPayload(from: content).text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let safeText = Self.applyCommandSafetyGuard(candidate: candidate, selectedText: input.selectedText) else {
-            return CleanupResult(text: "", outcome: .rawFallback, latencyMs: elapsedMs(since: start))
+        return Self.parseCommandResponse(
+            response,
+            selectedText: input.selectedText,
+            model: config.llmModel,
+            latencyMs: elapsedMs(since: start)
+        )
+    }
+
+    private static func parseCommandResponse(
+        _ response: (statusCode: Int, body: Data),
+        selectedText: String,
+        model: String,
+        latencyMs: Int
+    ) -> CleanupResult {
+        guard response.statusCode == 200 else {
+            return CleanupResult(
+                text: "",
+                outcome: .rawFallback,
+                latencyMs: latencyMs,
+                failureReason: "HTTP \(response.statusCode)"
+            )
+        }
+        guard let content = parseChatContent(from: response.body) else {
+            return CleanupResult(text: "", outcome: .rawFallback, latencyMs: latencyMs, failureReason: "响应解析失败")
+        }
+        let candidate = parseCleanupPayload(from: content).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let safeText = applyCommandSafetyGuard(candidate: candidate, selectedText: selectedText) else {
+            let reason = candidate.isEmpty ? "结果为空" : "安全守卫拦截"
+            return CleanupResult(text: "", outcome: .rawFallback, latencyMs: latencyMs, failureReason: reason)
         }
         return CleanupResult(
             text: safeText,
             outcome: .cleaned,
-            latencyMs: elapsedMs(since: start),
-            model: config.llmModel,
+            latencyMs: latencyMs,
+            model: model,
             candidateTerms: []
         )
     }

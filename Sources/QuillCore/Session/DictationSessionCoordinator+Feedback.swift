@@ -32,6 +32,8 @@ extension DictationSessionCoordinator {
             return ("安全输入已锁定 · 未自动写入", .warning)
         case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
             return ("焦点已切换 · 点击复制识别结果", .info)
+        case .deniedNoWrite(.commandReplacementUnprovable):
+            return ("未能验证原选区 · 可直接复制", .warning)
         case .deniedNoWrite(.permissionMissing):
             return ("缺少辅助功能/发键权限 · 可直接复制", .warning)
         case .deniedNoWrite(.unknownTarget):

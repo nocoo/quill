@@ -73,8 +73,9 @@ extension DictationSessionCoordinator {
         recordCommandMetrics(startedAt: startedAt, batchMs: batchMs, llmMs: res.latencyMs, label: label)
         guard res.outcome == .cleaned, !res.text.isEmpty else {
             resetActiveSessionState(reason: .cancelled)
+            let msg = res.failureReason.map { "指令执行失败（\($0)）· 已保留原选区" } ?? "指令执行失败 · 已保留原选区"
             _ = islandVM.showFeedback(
-                message: "指令执行失败 · 已保留原选区",
+                message: msg,
                 tone: .error,
                 geometry: geometryProvider()
             )
@@ -102,10 +103,10 @@ extension DictationSessionCoordinator {
         token: UInt64
     ) async -> InsertionOutcome {
         let mode: InsertionMode
-        if context.isDirectAXWritable {
-            mode = .command(expectedSelectedText: context.selectedText)
-        } else if context.allowsVerifiedPasteReplace {
+        if context.allowsVerifiedPasteReplace {
             mode = .commandVerifiedSelectionPaste(expectedSelectedText: context.selectedText)
+        } else if context.isDirectAXWritable {
+            mode = .command(expectedSelectedText: context.selectedText)
         } else {
             resetActiveSessionState()
             lastTranscript = resultText

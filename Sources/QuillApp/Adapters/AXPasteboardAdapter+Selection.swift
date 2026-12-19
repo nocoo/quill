@@ -50,14 +50,6 @@ extension AXPasteboardAdapter {
                 rejectionMessage: "选区超过 8000 字上限 · 请分段选择"
             )
         }
-        if let verified = Self.buildVerifiedEditableProbe(
-            element: element,
-            selected: selected,
-            snap: snap,
-            isExplicitCommand: isExplicitCommand
-        ) {
-            return verified
-        }
         let editable = Self.isEditableCommandTarget(element: element)
         return CommandSelectionProbe(
             snapshot: .verifiedReadOnly(text: selected),
@@ -127,55 +119,6 @@ extension AXPasteboardAdapter {
         return .opaqueUnsupported
     }
 
-    static func buildVerifiedEditableProbe(
-        element: AXUIElement,
-        selected: String,
-        snap: TargetIdentitySnapshot,
-        isExplicitCommand: Bool = true
-    ) -> CommandSelectionProbe? {
-        let role = stringAttribute(element, kAXRoleAttribute as CFString) ?? ""
-        guard role != "AXWebArea", role != "AXSecureTextField" else { return nil }
-        var settable = DarwinBoolean(false)
-        guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
-              settable.boolValue,
-              let fullValue = stringAttribute(element, kAXValueAttribute as CFString) else {
-            return nil
-        }
-        var rangeRef: CFTypeRef?
-        var cfRange = CFRange(location: kCFNotFound, length: 0)
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let axVal = rangeRef.flatMap({ CFGetTypeID($0) == AXValueGetTypeID() ? $0 : nil }),
-              AXValueGetValue(unsafeDowncast(axVal, to: AXValue.self), .cfRange, &cfRange) else {
-            return nil
-        }
-        let units = Array(fullValue.utf16)
-        guard let checked = UTF16RangeValidator.validate(
-            location: cfRange.location,
-            length: cfRange.length,
-            units: units,
-            requireNonEmpty: true
-        ),
-              UTF16RangeValidator.sliceEquals(units: units, range: checked, expected: selected) else {
-            return nil
-        }
-        let writableSnap = TargetIdentitySnapshot(
-            capturedGeneration: snap.capturedGeneration,
-            pid: snap.pid,
-            windowToken: snap.windowToken,
-            elementToken: snap.elementToken,
-            securityBlocked: false,
-            accessibilityTrusted: snap.accessibilityTrusted,
-            postEventAccess: snap.postEventAccess,
-            axObservation: .observedText(fullUnits: units, checkedRange: checked, supportsDirectAXWrite: true)
-        )
-        return CommandSelectionProbe(
-            snapshot: .verifiedEditable(fullUnits: units, text: selected, checkedRange: checked),
-            capturedSnapshot: writableSnap,
-            isEditablePasteCandidate: false,
-            isExplicitCommand: isExplicitCommand
-        )
-    }
-
     static func isEditableCommandTarget(element: AXUIElement) -> Bool {
         let role = stringAttribute(element, kAXRoleAttribute as CFString) ?? ""
         if role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" {
@@ -183,6 +126,11 @@ extension AXPasteboardAdapter {
         }
         var settable = DarwinBoolean(false)
         if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success,
+           settable.boolValue {
+            return true
+        }
+        if role != "AXWebArea", role != "AXSecureTextField",
+           AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
            settable.boolValue {
             return true
         }

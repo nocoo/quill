@@ -283,13 +283,13 @@ struct MicAndCommandModeTests {
             ),
             config: QuillConfig(llmEnabled: true)
         )
-        #expect(tooBig.outcome == .rawFallback)
+        #expect(tooBig.outcome == .rawFallback && tooBig.failureReason == "选区超限")
         await http.setReply("{}", status: 500)
         let errRes = await proc.executeCommand(
             CommandCleanupInput(instructionRT: nil, instructionBatch: "翻译", selectedText: "你好"),
             config: QuillConfig(llmEnabled: true)
         )
-        #expect(errRes.outcome == .rawFallback)
+        #expect(errRes.outcome == .rawFallback && errRes.failureReason == "HTTP 500")
     }
 
     @Test("command coordinator handles AX replacement, verified paste, and LLM failure")

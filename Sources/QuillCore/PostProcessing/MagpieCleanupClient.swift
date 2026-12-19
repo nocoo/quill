@@ -13,19 +13,22 @@ public struct CleanupResult: Sendable, Equatable {
     public let latencyMs: Int
     public let model: String?
     public let candidateTerms: [String]
+    public let failureReason: String?
 
     public init(
         text: String,
         outcome: CleanupOutcome,
         latencyMs: Int = 0,
         model: String? = nil,
-        candidateTerms: [String] = []
+        candidateTerms: [String] = [],
+        failureReason: String? = nil
     ) {
         self.text = text
         self.outcome = outcome
         self.latencyMs = latencyMs
         self.model = model
         self.candidateTerms = candidateTerms
+        self.failureReason = failureReason
     }
 }
 
