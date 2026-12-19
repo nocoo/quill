@@ -100,64 +100,123 @@ struct SpectrumBarsView: View {
     }
 }
 
-struct KineticTokenView: View {
-    let token: TranscriptToken
-    @State private var appeared = false
+struct MultilineTranscriptView: View {
+    let preview: RealtimeTranscriptPreview
+    let maxHeight: CGFloat
+    let onHeightMeasured: (CGFloat) -> Void
+
+    private var attributedText: AttributedString {
+        var result = AttributedString()
+        if !preview.confirmed.isEmpty {
+            var confirmed = AttributedString(preview.confirmed)
+            confirmed.font = .system(size: 13.5, weight: .medium)
+            confirmed.foregroundColor = Color.white.opacity(0.95)
+            result.append(confirmed)
+        }
+        if !preview.hypothesis.isEmpty {
+            var hypothesis = AttributedString(preview.hypothesis)
+            hypothesis.font = .system(size: 13.5, weight: .regular)
+            hypothesis.foregroundColor = Color(red: 0.90, green: 0.85, blue: 0.76).opacity(0.66)
+            result.append(hypothesis)
+        }
+        return result
+    }
 
     var body: some View {
-        Text(token.text)
-            .font(.system(size: 13.5, weight: token.isConfirmed ? .medium : .regular))
-            .foregroundStyle(
-                token.isConfirmed
-                    ? Color.white.opacity(0.95)
-                    : Color(red: 0.88, green: 0.84, blue: 0.76).opacity(0.62)
-            )
-            .opacity(appeared ? 1 : 0)
-            .blur(radius: appeared ? 0 : 2.0)
-            .offset(y: appeared ? 0 : 3.5)
-            .scaleEffect(appeared ? 1 : 0.94)
-            .onAppear {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
-                    appeared = true
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(attributedText)
+                        .lineSpacing(4)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(key: TranscriptHeightKey.self, value: geo.size.height)
+                            }
+                        )
+                    Color.clear
+                        .frame(height: 1)
+                        .id("transcriptTail")
                 }
             }
-            .animation(.easeOut(duration: 0.14), value: token.isConfirmed)
+            .frame(height: min(maxHeight, max(36, measuredPlaceholder)))
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: measuredPlaceholder > maxHeight ? .clear : .black, location: 0.0),
+                        .init(color: .black, location: 0.10),
+                        .init(color: .black, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .onPreferenceChange(TranscriptHeightKey.self) { height in
+                let clamped = min(maxHeight, max(36, ceil(height)))
+                measuredPlaceholder = ceil(height)
+                onHeightMeasured(clamped)
+            }
+            .onChange(of: preview.combined) { _, _ in
+                withAnimation(.easeOut(duration: 0.14)) {
+                    proxy.scrollTo("transcriptTail", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    @State private var measuredPlaceholder: CGFloat = 36
+}
+
+private struct TranscriptHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 36
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
-struct KineticTranscriptLine: View {
-    let preview: RealtimeTranscriptPreview
-
-    private var tokens: [TranscriptToken] {
-        StreamingTokenSegmenter.tokens(from: preview)
-    }
+struct IslandCopyButton: View {
+    let action: () -> Void
+    @State private var copied = false
+    @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                ForEach(tokens) { token in
-                    KineticTokenView(token: token)
-                }
+        Button {
+            action()
+            withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+                copied = true
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .animation(.smooth(duration: 0.16), value: preview.combined)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .frame(height: 32)
-        .padding(.horizontal, 14)
-        .clipped()
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .black, location: 0.14),
-                    .init(color: .black, location: 1.0)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(copied ? "已复制" : "复制")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(copied ? Color(red: 0.24, green: 0.88, blue: 0.56) : Color.white.opacity(0.95))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(
+                        copied
+                            ? Color(red: 0.24, green: 0.88, blue: 0.56).opacity(0.18)
+                            : Color.white.opacity(hovered ? 0.24 : 0.14)
+                    )
             )
-        )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.white.opacity(copied ? 0.0 : 0.22), lineWidth: 0.6)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { hovered = hovering }
+        }
+        .accessibilityLabel("复制识别结果")
     }
 }
 

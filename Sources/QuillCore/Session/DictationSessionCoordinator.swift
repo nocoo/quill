@@ -394,20 +394,33 @@ extension DictationSessionCoordinator {
                 islandVM.didCompletePulse = true
                 _ = islandVM.beginCollapse()
             }
-        case .deniedNoWrite(.securityBlocked):
-            _ = islandVM.showFeedback(message: "安全输入已锁定 · 未自动写入", tone: .warning, geometry: geometryProvider())
-        case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
-            _ = islandVM.showFeedback(message: "焦点已切换 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
-        case .deniedNoWrite(.permissionMissing):
-            _ = islandVM.showFeedback(message: "缺少辅助功能/发键权限 · 已暂存", tone: .warning, geometry: geometryProvider())
-        case .deniedNoWrite(.unknownTarget):
-            _ = islandVM.showFeedback(message: "未检测到活跃输入框 · 已暂存", tone: .warning, geometry: geometryProvider())
-        case .abortedModifiersHeld:
-            _ = islandVM.showFeedback(message: "请先松开快捷键修饰键 · 已暂存", tone: .warning, geometry: geometryProvider())
-        case .heldOnClipboardUnverified:
-            _ = islandVM.showFeedback(message: "输入框未确认写入 · 按 ⌥⌘V 粘贴", tone: .info, geometry: geometryProvider())
         default:
-            _ = islandVM.showFeedback(message: "未能自动写入 · 结果已暂存", tone: .warning, geometry: geometryProvider())
+            let detail = Self.denialFeedback(for: outcome)
+            _ = islandVM.showFeedback(
+                message: detail.message,
+                tone: detail.tone,
+                geometry: geometryProvider(),
+                copyableText: text
+            )
+        }
+    }
+
+    private static func denialFeedback(for outcome: InsertionOutcome) -> (message: String, tone: FeedbackTone) {
+        switch outcome {
+        case .deniedNoWrite(.securityBlocked):
+            return ("安全输入已锁定 · 未自动写入", .warning)
+        case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
+            return ("焦点已切换 · 点击复制或按 ⌥⌘V", .info)
+        case .deniedNoWrite(.permissionMissing):
+            return ("缺少辅助功能/发键权限 · 可直接复制", .warning)
+        case .deniedNoWrite(.unknownTarget):
+            return ("未检测到活跃输入框 · 可直接复制", .warning)
+        case .abortedModifiersHeld:
+            return ("修饰键未松开 · 可直接复制", .warning)
+        case .heldOnClipboardUnverified:
+            return ("输入框未确认写入 · 可直接复制", .info)
+        default:
+            return ("未能自动写入 · 可直接复制", .warning)
         }
     }
 

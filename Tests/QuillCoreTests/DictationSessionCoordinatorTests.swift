@@ -72,8 +72,10 @@ struct DictationSessionCoordinatorTests {
         #expect(vm.finalizeTeardownIfCurrent(generation: gen2))
         #expect(vm.phase == .hidden)
 
-        let toast1 = vm.showFeedback(message: "one", tone: .info, geometry: nil)
+        let toast1 = vm.showFeedback(message: "one", tone: .info, geometry: nil, copyableText: "暂存文字")
+        #expect(vm.pendingCopyText == "暂存文字")
         let toast2 = vm.showFeedback(message: "two", tone: .warning, geometry: nil)
+        #expect(vm.pendingCopyText == nil)
         #expect(!vm.finalizeToastIfCurrent(toastGeneration: toast1))
         #expect(vm.finalizeToastIfCurrent(toastGeneration: toast2))
         #expect(vm.phase == .hidden)

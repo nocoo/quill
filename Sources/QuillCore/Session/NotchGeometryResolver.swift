@@ -1,8 +1,8 @@
 import Foundation
 
 public enum NotchGeometryResolver {
-    public static let panelWidth = 520.0
-    public static let panelHeight = 168.0
+    public static let panelWidth = 580.0
+    public static let panelHeight = 264.0
     public static let shadowPaddingX = 24.0
     public static let shadowPaddingBottom = 28.0
     public static let defaultTopShoulderRadius = 10.0

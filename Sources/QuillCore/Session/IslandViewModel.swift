@@ -23,6 +23,7 @@ public final class IslandViewModel {
     public var isLatched = false
     public var isConnecting = false
     public var didCompletePulse = false
+    public var pendingCopyText: String?
     public var elapsedSeconds = 0
     public var spectrum: AudioSpectrumFrame = .silence
     public var preview = RealtimeTranscriptPreview()
@@ -40,6 +41,7 @@ public final class IslandViewModel {
         self.isLatched = false
         self.isConnecting = false
         self.didCompletePulse = false
+        self.pendingCopyText = nil
         self.elapsedSeconds = 0
         self.preview = RealtimeTranscriptPreview()
         self.spectrum = .silence
@@ -47,13 +49,19 @@ public final class IslandViewModel {
     }
 
     @discardableResult
-    public func showFeedback(message: String, tone: FeedbackTone, geometry: IslandVisualGeometry?) -> UInt64 {
+    public func showFeedback(
+        message: String,
+        tone: FeedbackTone,
+        geometry: IslandVisualGeometry?,
+        copyableText: String? = nil
+    ) -> UInt64 {
         mountGeneration &+= 1
         toastGeneration &+= 1
         self.geometry = geometry
         self.phase = .feedback(message: message, tone: tone)
         self.isLatched = false
         self.isConnecting = false
+        self.pendingCopyText = copyableText.flatMap { $0.isEmpty ? nil : $0 }
         return toastGeneration
     }
 
@@ -71,6 +79,7 @@ public final class IslandViewModel {
         isLatched = false
         isConnecting = false
         didCompletePulse = false
+        pendingCopyText = nil
         spectrum = .silence
         preview = RealtimeTranscriptPreview()
         return true
@@ -81,6 +90,7 @@ public final class IslandViewModel {
             return false
         }
         phase = .hidden
+        pendingCopyText = nil
         return true
     }
 }

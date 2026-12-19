@@ -4,7 +4,11 @@ import SwiftUI
 struct NotchIslandView: View {
     let vm: IslandViewModel
     let onStopTapped: () -> Void
+    let onCopyTapped: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var transcriptTrayHeight: CGFloat = 38
+
+    static let expandedMaxTrayHeight: CGFloat = 156
 
     private var notchWidth: CGFloat { CGFloat(vm.geometry?.notchWidth ?? 186) }
     private var notchHeight: CGFloat { CGFloat(vm.geometry?.notchHeight ?? 36) }
@@ -21,11 +25,11 @@ struct NotchIslandView: View {
         case .listeningCompact:
             return notchWidth + 152
         case .listeningExpanded:
-            return min(476, max(372, notchWidth + 228))
+            return min(520, max(420, notchWidth + 260))
         case .refining:
             return notchWidth + 104
         case .feedback:
-            return 376
+            return vm.pendingCopyText != nil ? 468 : 376
         }
     }
 
@@ -38,11 +42,11 @@ struct NotchIslandView: View {
         case .listeningCompact:
             return notchHeight + 2
         case .listeningExpanded:
-            return notchHeight + 44
+            return notchHeight + transcriptTrayHeight + 10
         case .refining:
             return notchHeight + 8
         case .feedback:
-            return notchHeight + 38
+            return notchHeight + (vm.pendingCopyText != nil ? 86 : 38)
         }
     }
 
@@ -71,7 +75,7 @@ struct NotchIslandView: View {
     private var heightAnimation: Animation {
         if reduceMotion { return .easeInOut(duration: 0.12) }
         switch vm.phase {
-        case .listeningExpanded: return .spring(response: 0.30, dampingFraction: 0.84)
+        case .listeningExpanded: return .spring(response: 0.26, dampingFraction: 0.86)
         case .feedback: return .spring(response: 0.28, dampingFraction: 0.84)
         case .committed, .hidden: return .smooth(duration: 0.15)
         default: return .spring(response: 0.24, dampingFraction: 0.84)
@@ -110,8 +114,8 @@ struct NotchIslandView: View {
                             .transition(
                                 .asymmetric(
                                     insertion: .opacity
-                                        .combined(with: .scale(scale: 0.94, anchor: .top))
-                                        .combined(with: .offset(y: -4)),
+                                        .combined(with: .scale(scale: 0.96, anchor: .top))
+                                        .combined(with: .offset(y: -3)),
                                     removal: .opacity
                                 )
                             )
@@ -134,6 +138,11 @@ struct NotchIslandView: View {
             alignment: .top
         )
         .animation(heightAnimation, value: vm.phase)
+        .onChange(of: vm.phase) { _, nextPhase in
+            if nextPhase == .hidden || nextPhase == .listeningCompact {
+                transcriptTrayHeight = 38
+            }
+        }
     }
 
     @ViewBuilder
@@ -226,19 +235,39 @@ struct NotchIslandView: View {
     private var trayContent: some View {
         switch vm.phase {
         case .listeningExpanded:
-            KineticTranscriptLine(preview: vm.preview).padding(.top, 2)
-        case .feedback(let message, let tone):
-            HStack(spacing: 6) {
-                Image(systemName: iconName(for: tone))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(iconColor(for: tone))
-                Text(message)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .lineLimit(1)
+            MultilineTranscriptView(
+                preview: vm.preview,
+                maxHeight: Self.expandedMaxTrayHeight
+            ) { measured in
+                transcriptTrayHeight = measured
             }
-            .frame(maxWidth: .infinity, alignment: .center)
-            .frame(height: 30)
+            .padding(.top, 2)
+        case .feedback(let message, let tone):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: iconName(for: tone))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(iconColor(for: tone))
+                    Text(message)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if vm.pendingCopyText != nil {
+                        IslandCopyButton(action: onCopyTapped)
+                    }
+                }
+                if let copyText = vm.pendingCopyText {
+                    Text(copyText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         default:
             EmptyView()
         }

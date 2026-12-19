@@ -6,6 +6,7 @@ import SwiftUI
 final class NotchIslandController {
     private let vm: IslandViewModel
     private let onStopTapped: () -> Void
+    private let onCopyTapped: () -> Void
     private var panel: NotchIslandPanel?
     private var hostingView: PassThroughHostingView<NotchIslandView>?
     private var observers: [NSObjectProtocol] = []
@@ -14,11 +15,13 @@ final class NotchIslandController {
     init(
         vm: IslandViewModel,
         modeProvider: @escaping () -> IslandDisplayMode,
-        onStopTapped: @escaping () -> Void
+        onStopTapped: @escaping () -> Void,
+        onCopyTapped: @escaping () -> Void
     ) {
         self.vm = vm
         self.modeProvider = modeProvider
         self.onStopTapped = onStopTapped
+        self.onCopyTapped = onCopyTapped
     }
 
     func presentIfNeeded() {
@@ -47,7 +50,9 @@ final class NotchIslandController {
         vm.phase = .hidden
 
         let newPanel = NotchIslandPanel(contentRect: frame)
-        let host = PassThroughHostingView(rootView: NotchIslandView(vm: vm, onStopTapped: onStopTapped))
+        let host = PassThroughHostingView(
+            rootView: NotchIslandView(vm: vm, onStopTapped: onStopTapped, onCopyTapped: onCopyTapped)
+        )
         host.frame = NSRect(origin: .zero, size: frame.size)
         newPanel.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -68,13 +73,30 @@ final class NotchIslandController {
 
     func updateMousePassthrough() {
         guard let panel, let hostingView else { return }
-        let interactive = vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded)
+        let isCopyInteractive: Bool
+        if case .feedback = vm.phase, vm.pendingCopyText != nil {
+            isCopyInteractive = true
+        } else {
+            isCopyInteractive = false
+        }
+        let isStopInteractive = vm.isLatched && (vm.phase == .listeningCompact || vm.phase == .listeningExpanded)
+        let interactive = isStopInteractive || isCopyInteractive
         panel.ignoresMouseEvents = !interactive
         if interactive {
             let notchW = vm.geometry?.notchWidth ?? 186
-            let hitW = vm.phase == .listeningExpanded ? min(476, max(372, notchW + 228)) : notchW + 152
             let notchH = vm.geometry?.notchHeight ?? 36
-            let hitH = vm.phase == .listeningExpanded ? notchH + 44 : notchH + 2
+            let hitW: Double
+            let hitH: Double
+            if isCopyInteractive {
+                hitW = 468
+                hitH = notchH + 86
+            } else if vm.phase == .listeningExpanded {
+                hitW = min(520, max(420, notchW + 260))
+                hitH = notchH + Double(NotchIslandView.expandedMaxTrayHeight) + 10
+            } else {
+                hitW = notchW + 152
+                hitH = notchH + 2
+            }
             let x = (NotchGeometryResolver.panelWidth - hitW) * 0.5
             let y = NotchGeometryResolver.panelHeight - hitH
             hostingView.activeHitRect = CGRect(x: x, y: y, width: hitW, height: hitH)
@@ -94,8 +116,9 @@ final class NotchIslandController {
         }
     }
 
-    func scheduleToastDismiss(toastGeneration: UInt64, after delaySeconds: Double = 2.6) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
+    func scheduleToastDismiss(toastGeneration: UInt64, after delaySeconds: Double? = nil) {
+        let effectiveDelay = delaySeconds ?? (vm.pendingCopyText != nil ? 8.0 : 2.6)
+        DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.vm.finalizeToastIfCurrent(toastGeneration: toastGeneration) else { return }
                 let mountGen = self.vm.mountGeneration

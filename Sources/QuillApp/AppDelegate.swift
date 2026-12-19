@@ -123,7 +123,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeProvider: { [weak self] in
                 (try? self?.store.loadConfig().islandDisplayMode) ?? .followFocusedScreen
             },
-            onStopTapped: { [weak self] in self?.finishSession() }
+            onStopTapped: { [weak self] in self?.finishSession() },
+            onCopyTapped: { [weak self] in
+                guard let self, let text = self.coordinator.islandVM.pendingCopyText else { return }
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+                let toastGen = self.coordinator.islandVM.toastGeneration
+                self.islandController.scheduleToastDismiss(toastGeneration: toastGen, after: 0.65)
+            }
         )
     }
 

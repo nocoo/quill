@@ -113,7 +113,8 @@ struct PermissionsAndGeometryTests {
         )
         let notchGeo = NotchGeometryResolver.resolveGeometry(for: primary)
         #expect(notchGeo.isNotched && notchGeo.notchWidth == 192 && notchGeo.notchHeight == 38)
-        #expect(notchGeo.panelFrame.width == 520 && notchGeo.panelFrame.height == 168)
+        #expect(notchGeo.panelFrame.width == NotchGeometryResolver.panelWidth
+            && notchGeo.panelFrame.height == NotchGeometryResolver.panelHeight)
         #expect(notchGeo.topShoulderRadius == 10)
 
         let extGeo = NotchGeometryResolver.resolveGeometry(for: external)
