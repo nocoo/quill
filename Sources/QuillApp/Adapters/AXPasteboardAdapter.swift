@@ -108,12 +108,21 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         guard let observed = Self.stringAttribute(element, kAXValueAttribute as CFString) else {
             return .unverified
         }
-        if Array(observed.utf16) == expectedUnits {
+        let observedUnits = Array(observed.utf16)
+        if observedUnits == expectedUnits {
             var newLoc = CFRange(location: range.location + replacementUnits.count, length: 0)
             if let axRange = AXValueCreate(.cfRange, &newLoc) {
                 AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange)
             }
             return .inserted
+        }
+        if observedUnits == originalUnits {
+            usleep(15_000)
+            if let recheck = Self.stringAttribute(element, kAXValueAttribute as CFString) {
+                let recheckUnits = Array(recheck.utf16)
+                if recheckUnits == expectedUnits { return .inserted }
+                if recheckUnits == originalUnits { return .notInserted }
+            }
         }
         return .unverified
     }
@@ -254,8 +263,11 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
                 // Electron and web inputs frequently expose bogus sentinel ranges; treat as opaque for Cmd+V dictation.
                 return .opaqueUnsupported
             }
-            let directWrite = isSettable && role != "AXWebArea" && role != "AXSecureTextField"
-            return .observedText(fullUnits: units, checkedRange: checked, supportsDirectAXWrite: directWrite)
+            // Dictation always prefers Channel B Cmd+V on macOS so Electron/Chromium AXTextArea inputs
+            // (which ignore AXSetValue or skip React state updates) receive text reliably with Undo support.
+            _ = isSettable
+            _ = role
+            return .observedText(fullUnits: units, checkedRange: checked, supportsDirectAXWrite: false)
         }
         if hasRange {
             guard let checked = UTF16RangeValidator.validateRangeOnly(
