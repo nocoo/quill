@@ -10,8 +10,7 @@ final class NotchIslandController {
     private let onCopyTapped: () -> Void
     private var panel: NotchIslandPanel?
     private weak var hostingView: PassThroughHostingView<NotchIslandView>?
-    private var screenObserver: NSObjectProtocol?
-    private var spaceObserver: NSObjectProtocol?
+    private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
     init(
         vm: IslandViewModel,
@@ -26,6 +25,7 @@ final class NotchIslandController {
     }
 
     func prewarmIfNeeded() {
+        installObserversIfNeeded()
         guard panel == nil else { return }
         if vm.geometry == nil {
             vm.geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider())
@@ -36,29 +36,58 @@ final class NotchIslandController {
     }
 
     func presentIfNeeded() {
-        if vm.geometry == nil {
-            vm.geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider())
+        installObserversIfNeeded()
+        let wasHidden = panel?.isVisible != true
+        if wasHidden || vm.geometry == nil {
+            if let fresh = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) {
+                vm.geometry = fresh
+            }
         }
         let origin = vm.geometry.map { NSPoint(x: $0.panelFrame.x, y: $0.panelFrame.y) } ?? .zero
-        if let panel {
-            if panel.frame.origin != origin {
-                panel.setFrameOrigin(origin)
+        if let existing = panel, existing.windowNumber > 0 {
+            if existing.frame.origin != origin {
+                existing.setFrameOrigin(origin)
             }
         } else {
+            teardownPanel()
             mount(at: origin)
         }
+        guard let panel else { return }
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        panel.alphaValue = 1
         updateMousePassthrough()
-        if panel?.isVisible != true {
-            panel?.orderFrontRegardless()
+        // Always re-assert front ordering; cached isVisible can lie after Space/fullscreen/wake transitions.
+        panel.orderFrontRegardless()
+        if wasHidden {
+            hostingView?.needsDisplay = true
         }
     }
 
     func shutdown() {
         removeObservers()
+        teardownPanel()
+    }
+
+    private func teardownPanel() {
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel?.close()
         panel = nil
+        hostingView = nil
+    }
+
+    private func rebuildWarmPanelIfIdle() {
+        guard vm.phase == .hidden else {
+            repositionForCurrentScreen(forceFront: true)
+            return
+        }
+        teardownPanel()
+        guard let fresh = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) else {
+            vm.geometry = nil
+            return
+        }
+        vm.geometry = fresh
+        prewarmIfNeeded()
     }
 
     private func mount(at origin: NSPoint) {
@@ -74,7 +103,6 @@ final class NotchIslandController {
         hostingView = host
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        installObservers()
     }
 
     func updateMousePassthrough() {
@@ -112,40 +140,49 @@ final class NotchIslandController {
         }
     }
 
-    private func installObservers() {
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.repositionForCurrentScreen() }
+    private func installObserversIfNeeded() {
+        guard observers.isEmpty else { return }
+        let defaultCenter = NotificationCenter.default
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let rebuildEvents: [(NotificationCenter, Notification.Name)] = [
+            (defaultCenter, NSApplication.didChangeScreenParametersNotification),
+            (wsCenter, NSWorkspace.didWakeNotification),
+            (wsCenter, NSWorkspace.screensDidWakeNotification),
+            (wsCenter, NSWorkspace.sessionDidBecomeActiveNotification)
+        ]
+        for (center, name) in rebuildEvents {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.rebuildWarmPanelIfIdle() }
+            }
+            observers.append((center, token))
         }
-        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let spaceToken = wsCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.repositionForCurrentScreen() }
+            MainActor.assumeIsolated { self?.repositionForCurrentScreen(forceFront: true) }
         }
+        observers.append((wsCenter, spaceToken))
     }
 
     private func removeObservers() {
-        if let screenObserver {
-            NotificationCenter.default.removeObserver(screenObserver)
-            self.screenObserver = nil
+        for entry in observers {
+            entry.center.removeObserver(entry.token)
         }
-        if let spaceObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
-            self.spaceObserver = nil
-        }
+        observers.removeAll()
     }
 
-    private func repositionForCurrentScreen() {
-        guard let panel, panel.isVisible,
+    private func repositionForCurrentScreen(forceFront: Bool = false) {
+        guard let panel, panel.isVisible || vm.phase != .hidden,
               let geometry = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) else {
             return
         }
         vm.geometry = geometry
         panel.setFrameOrigin(NSPoint(x: geometry.panelFrame.x, y: geometry.panelFrame.y))
+        if forceFront {
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            panel.orderFrontRegardless()
+        }
     }
 }
