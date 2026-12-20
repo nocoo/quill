@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let audioAdapter = AVAudioCaptureAdapter()
     lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
     lazy var audioCueAdapter = AudioCueAdapter(isTestMode: paths.isTestMode)
+    lazy var remoteControlManager = RemoteControlManager(isTestMode: paths.isTestMode)
     var deferredMuteTask: Task<Void, Never>?
     let hotkeyAdapter = CGEventTapAdapter()
     let snapshotCache = AppSnapshotCache()
@@ -79,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setupStatusBarItem()
         startHotkeyMonitor()
+        startRemoteControlManager()
         syncPermissionPollTimer()
         startConfigDirectoryWatcher()
         startInputDeviceWatcher()
@@ -132,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if configChanged {
                 self.refreshTelemetryUI()
                 self.prewarmRealtimeIfNeeded()
+                self.syncRemoteControlConfiguration()
             }
         }
         watcher?.start()
@@ -195,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
+        remoteControlManager.stop()
         hotkeyAdapter.stop()
         let pool = warmPool
         Task { await pool.invalidate() }

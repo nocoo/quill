@@ -8,6 +8,7 @@ final class CGEventTapAdapter: @unchecked Sendable {
     private var runLoopSource: CFRunLoopSource?
     private var primarySpec: ShortcutSpec = .defaultPrimary
     private var commandSpec: ShortcutSpec = .defaultCommand
+    private var remoteTriggerKeyCode: Int?
     private var pendingBindings: (primary: ShortcutSpec, command: ShortcutSpec)?
     private var isModifierPressed = false
     private var isCommandModifierPressed = false
@@ -86,6 +87,14 @@ final class CGEventTapAdapter: @unchecked Sendable {
         isCommandModifierPressed = false
         pressedPrimaryKeyCode = nil
         pressedCommandKeyCode = nil
+    }
+
+    func updateRemoteTriggerKeyCode(_ keyCode: Int?) {
+        guard remoteTriggerKeyCode != keyCode else { return }
+        if let current = remoteTriggerKeyCode, pressedPrimaryKeyCode == current {
+            pressedPrimaryKeyCode = nil
+        }
+        remoteTriggerKeyCode = keyCode
     }
 
     func setEscapeActive(_ active: Bool) {
@@ -224,6 +233,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
             onEvent?(.primaryUp(nowMs: nowMs, doubleTapEnabled: true))
             return nil
         }
+        if let remoteCode = remoteTriggerKeyCode, keyCode == remoteCode {
+            return handleRemoteTriggerKey(type: type, keyCode: keyCode, nowMs: nowMs, event: event)
+        }
         if type == .keyDown && matchesKeyCombo(spec: primarySpec, keyCode: keyCode, maskedFlags: masked) {
             let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             if !isRepeat {
@@ -241,6 +253,25 @@ final class CGEventTapAdapter: @unchecked Sendable {
             onEvent?(.otherKeyOrMouse(nowMs: nowMs))
         }
         return Unmanaged.passUnretained(event)
+    }
+
+    private func handleRemoteTriggerKey(
+        type: CGEventType,
+        keyCode: Int,
+        nowMs: Int64,
+        event: CGEvent
+    ) -> Unmanaged<CGEvent>? {
+        if type == .keyDown {
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !isRepeat {
+                pressedPrimaryKeyCode = keyCode
+                onEvent?(.nonModifierPrimaryDown(nowMs: nowMs))
+            }
+            return nil
+        }
+        pressedPrimaryKeyCode = nil
+        onEvent?(.primaryUp(nowMs: nowMs, doubleTapEnabled: true))
+        return nil
     }
 
     private func matchesKeyCombo(spec: ShortcutSpec, keyCode: Int, maskedFlags: UInt64) -> Bool {

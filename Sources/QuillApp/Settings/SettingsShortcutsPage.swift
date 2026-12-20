@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsShortcutsPage: View {
     let vm: SettingsViewModel
     let sessionActive: Bool
+    let onConfigChanged: () -> Void
     let onRecordingChanged: (Bool) -> Void
 
     @State private var recorder = ShortcutRecorder()
@@ -14,6 +15,8 @@ struct SettingsShortcutsPage: View {
         VStack(alignment: .leading, spacing: 20) {
             PageHeader("快捷键") { EmptyView() }
             shortcuts
+                .disabled(sessionActive)
+            RemoteControlSection(vm: vm, onConfigChanged: onConfigChanged)
                 .disabled(sessionActive)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in

@@ -22,6 +22,7 @@ public final class SettingsViewModel {
     public internal(set) var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
     public internal(set) var magpieReachable: Bool?
     public internal(set) var isCheckingMagpie = false
+    public internal(set) var remoteStatus: RemoteConnectionStatus = .disconnected
     public var selectedTab: SettingsTab = .overview
     public var statusMessage: String?
     public var keyFeedbackMessage: String?
@@ -29,6 +30,8 @@ public final class SettingsViewModel {
     public var launchAtLoginReader: (@Sendable () -> LaunchAtLoginStatus)?
     public var launchAtLoginSetter: (@Sendable (Bool) throws -> LaunchAtLoginStatus)?
     public var magpieChecker: (@Sendable (QuillConfig) async -> Bool)?
+    public var remoteStatusRefresher: (@Sendable () -> RemoteConnectionStatus)?
+    public var remoteInputMonitoringRequester: (@Sendable () -> Void)?
     var magpieCheckGeneration: UInt64 = 0
 
     private let store: any QuillConfigStoreProviding

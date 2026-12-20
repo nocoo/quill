@@ -47,4 +47,25 @@ extension SettingsViewModel {
         magpieReachable = nil
         isCheckingMagpie = false
     }
+
+    public var resolvedRemoteVoiceMapping: ResolvedRemoteVoiceMapping? {
+        RemoteVoiceMappingResolver.resolve(
+            enabled: config.remoteControlEnabled,
+            target: config.remoteVoiceKeyTarget,
+            primaryShortcut: config.primaryShortcut
+        )
+    }
+
+    public func applyRemoteStatus(_ status: RemoteConnectionStatus) {
+        remoteStatus = status
+    }
+
+    public func refreshRemoteStatus() {
+        guard let remoteStatusRefresher else { return }
+        remoteStatus = remoteStatusRefresher()
+    }
+
+    public func requestRemoteInputMonitoring() {
+        remoteInputMonitoringRequester?()
+    }
 }

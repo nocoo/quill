@@ -25,6 +25,7 @@ extension AppDelegate {
         refreshSnapshotCache()
         refreshTelemetryUI()
         prewarmRealtimeIfNeeded()
+        syncRemoteControlConfiguration()
     }
 
     func refreshSnapshotCache() {
@@ -61,9 +62,51 @@ extension AppDelegate {
         ) { [weak self] event in
             Task { @MainActor in self?.handleShortcut(event) }
         }
+        let resolvedRemote = RemoteVoiceMappingResolver.resolve(
+            enabled: cfg.remoteControlEnabled,
+            target: cfg.remoteVoiceKeyTarget,
+            primaryShortcut: cfg.primaryShortcut
+        )
+        hotkeyAdapter.updateRemoteTriggerKeyCode(resolvedRemote?.directTriggerKeyCode)
         permissionsAdapter.updateHotkeyBackend(status)
         if refreshUI {
             activeSettingsVM?.refreshPermissions()
+        }
+    }
+
+    func startRemoteControlManager() {
+        remoteControlManager.isSessionActive = { [weak self] in
+            guard let self else { return false }
+            return self.isAudioRunning || self.coordinator.currentShortcutState != .idle
+        }
+        remoteControlManager.onStatusChanged = { [weak self] status in
+            self?.activeSettingsVM?.applyRemoteStatus(status)
+        }
+        remoteControlManager.onFallbackDictationEvent = { [weak self] event in
+            self?.handleShortcut(event)
+        }
+        let cfg = snapshotCache.config()
+        remoteControlManager.start(config: cfg)
+        syncRemoteControlConfiguration()
+    }
+
+    func syncRemoteControlConfiguration() {
+        let cfg = snapshotCache.config()
+        let resolved = RemoteVoiceMappingResolver.resolve(
+            enabled: cfg.remoteControlEnabled,
+            target: cfg.remoteVoiceKeyTarget,
+            primaryShortcut: cfg.primaryShortcut
+        )
+        hotkeyAdapter.updateRemoteTriggerKeyCode(resolved?.directTriggerKeyCode)
+        remoteControlManager.updateConfiguration(cfg)
+    }
+
+    func attachRemoteHooks(to vm: SettingsViewModel) {
+        vm.remoteStatusRefresher = { [weak self] in
+            MainActor.assumeIsolated { self?.remoteControlManager.refreshStatus() ?? .disconnected }
+        }
+        vm.remoteInputMonitoringRequester = { [weak self] in
+            Task { @MainActor in self?.remoteControlManager.requestInputMonitoringPermission() }
         }
     }
 

@@ -63,6 +63,7 @@ struct SettingsRootView: View {
             SettingsShortcutsPage(
                 vm: vm,
                 sessionActive: island.phase.isListening || island.phase == .refining,
+                onConfigChanged: onConfigChanged,
                 onRecordingChanged: onRecordingChanged
             )
         case .engine:

@@ -283,9 +283,8 @@ extension AppDelegate {
     func handleAppBecameActive() {
         refreshPermissionsAndReattach()
         activeSettingsVM?.refreshLaunchAtLogin()
-        if settingsWindow != nil {
-            activeSettingsVM?.refreshMagpieStatus()
-        }
+        activeSettingsVM?.refreshRemoteStatus()
+        if settingsWindow != nil { activeSettingsVM?.refreshMagpieStatus() }
     }
 
     func refreshPermissionsAndReattach() {
@@ -382,6 +381,7 @@ extension AppDelegate {
                 guard let self else { return }
                 self.refreshPermissionsAndReattach()
                 self.activeSettingsVM?.refreshLaunchAtLogin()
+                self.activeSettingsVM?.refreshRemoteStatus()
                 self.activeSettingsVM?.refreshMagpieStatus()
             },
             onClose: { [weak self] in
@@ -393,6 +393,7 @@ extension AppDelegate {
         settingsWindow = controller
         controller.show()
         vm.refreshLaunchAtLogin()
+        vm.refreshRemoteStatus()
         vm.refreshMagpieStatus()
         syncPermissionPollTimer()
     }
@@ -450,6 +451,7 @@ extension AppDelegate {
             credentialProvider: capturedCreds,
             onShortcutChanged: { [weak self] primary, command in
                 self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
+                self?.syncRemoteControlConfiguration()
             },
             hotwordStore: store,
             onConfigUpdated: { [weak self] cfg in self?.snapshotCache.setConfig(cfg) },
@@ -475,6 +477,7 @@ extension AppDelegate {
             guard !isTestMode, config.llmEnabled else { return true }
             return await Self.checkMagpieReachable(baseURL: config.llmBaseURL)
         }
+        attachRemoteHooks(to: vm)
     }
 
     private static func checkMagpieReachable(baseURL: String) async -> Bool {
