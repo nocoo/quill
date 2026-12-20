@@ -16,7 +16,12 @@ struct SettingsShortcutsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             PageHeader("快捷键与权限") {
-                ToolbarAction(title: "刷新权限", symbol: "arrow.clockwise") { vm.refreshPermissions() }
+                ToolbarAction(
+                    title: "刷新权限",
+                    symbol: "arrow.clockwise",
+                    feedback: { refreshToolbarFeedback(for: vm) },
+                    action: { vm.refreshPermissions() }
+                )
             }
             shortcuts
                 .disabled(sessionActive)

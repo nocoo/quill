@@ -10,8 +10,19 @@ struct SettingsOverviewPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader("概览") {
-                ToolbarAction(title: "刷新系统权限", symbol: "arrow.clockwise") { vm.refreshPermissions() }
-                ToolbarAction(title: "预热实时连接", symbol: "bolt", action: onPrewarmTapped)
+                ToolbarAction(
+                    title: "刷新系统权限",
+                    symbol: "arrow.clockwise",
+                    feedback: { refreshToolbarFeedback(for: vm) },
+                    action: { vm.refreshPermissions() }
+                )
+                ToolbarAction(
+                    title: "预热实时连接",
+                    symbol: "bolt",
+                    tint: vm.warmStatusState == .connecting ? QuillTheme.caution : nil,
+                    feedback: { prewarmToolbarFeedback(for: vm) },
+                    action: onPrewarmTapped
+                )
             }
             ListeningSummary(vm: vm, island: island, onPrewarmTapped: onPrewarmTapped)
             EngineSelector(vm: vm, onChange: onConfigChanged)

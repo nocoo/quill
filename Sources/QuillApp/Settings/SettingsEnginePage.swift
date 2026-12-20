@@ -30,7 +30,13 @@ struct SettingsEnginePage: View {
                     .font(QuillTheme.label)
                     .foregroundStyle(vm.warmStatusState.color)
                     .help("Larky 实时连接")
-                ToolbarAction(title: "预热实时连接", symbol: "bolt", action: onPrewarmTapped)
+                ToolbarAction(
+                    title: "预热实时连接",
+                    symbol: "bolt",
+                    tint: vm.warmStatusState == .connecting ? QuillTheme.caution : nil,
+                    feedback: { prewarmToolbarFeedback(for: vm) },
+                    action: onPrewarmTapped
+                )
             }
             VStack(alignment: .leading, spacing: 10) {
                 EngineSelector(vm: vm, onChange: onConfigChanged)

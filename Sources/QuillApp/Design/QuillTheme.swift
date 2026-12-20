@@ -114,36 +114,79 @@ struct PressFeedback: ButtonStyle {
     }
 }
 
+struct ToolbarFeedback: Equatable {
+    let symbol: String
+    let color: Color
+    var spins = false
+}
+
 struct ToolbarAction: View {
     let title: String
     let symbol: String
     var fill: Color = QuillTheme.surface.opacity(0.76)
+    var tint: Color?
+    var feedback: (() -> ToolbarFeedback)?
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activeFeedback: ToolbarFeedback?
+    @State private var spinDegrees = 0.0
+    @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
+        let currentSymbol = activeFeedback?.symbol ?? symbol
+        let currentColor = activeFeedback?.color ?? tint ?? QuillTheme.detail
+        let ringColor = activeFeedback.map { $0.color.opacity(0.55) } ?? QuillTheme.edge
+        Button {
+            action()
+            triggerFeedback()
+        } label: {
+            Label(title, systemImage: currentSymbol)
                 .labelStyle(.iconOnly)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(QuillTheme.detail)
+                .foregroundStyle(currentColor)
+                .rotationEffect(.degrees(spinDegrees))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 36, height: 36)
                 .background {
-                    Circle().fill(reduceTransparency ? QuillTheme.surface : fill)
-                    #if compiler(>=6.2)
-                    if #available(macOS 26, *), !reduceTransparency {
-                        Color.clear.glassEffect(.regular.interactive(!reduceMotion), in: .circle)
+                    Group {
+                        Circle().fill(reduceTransparency ? QuillTheme.surface : fill)
+                        #if compiler(>=6.2)
+                        if #available(macOS 26, *), !reduceTransparency {
+                            Color.clear.glassEffect(.regular.interactive(!reduceMotion), in: .circle)
+                        }
+                        #endif
                     }
-                    #endif
+                    .allowsHitTesting(false)
                 }
                 .overlay {
-                    Circle().strokeBorder(QuillTheme.edge, lineWidth: 0.7)
+                    Circle()
+                        .strokeBorder(ringColor, lineWidth: activeFeedback == nil ? 0.7 : 1.0)
+                        .allowsHitTesting(false)
                 }
                 .contentShape(Circle())
         }
         .buttonStyle(PressFeedback())
         .help(title)
+        .onDisappear { resetTask?.cancel() }
+    }
+
+    private func triggerFeedback() {
+        guard let next = feedback?() else { return }
+        resetTask?.cancel()
+        if next.spins && !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.42)) { spinDegrees += 360 }
+        }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.16)) {
+            activeFeedback = next
+        }
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) {
+                activeFeedback = nil
+            }
+        }
     }
 }
 

@@ -111,6 +111,29 @@ struct ProbeButton: View {
     }
 }
 
+@MainActor
+func refreshToolbarFeedback(for vm: SettingsViewModel) -> ToolbarFeedback {
+    ToolbarFeedback(
+        symbol: "arrow.clockwise",
+        color: vm.permissions.isFullyReady ? QuillTheme.success : QuillTheme.caution,
+        spins: true
+    )
+}
+
+@MainActor
+func prewarmToolbarFeedback(for vm: SettingsViewModel) -> ToolbarFeedback {
+    if vm.config.engineMode == .batchOnly {
+        return ToolbarFeedback(symbol: "bolt.slash", color: QuillTheme.detail)
+    }
+    if !vm.isCredentialConfigured {
+        return ToolbarFeedback(symbol: "key.horizontal", color: QuillTheme.caution)
+    }
+    if vm.warmStatusState == .ready || vm.warmStatusState == .reused {
+        return ToolbarFeedback(symbol: "checkmark", color: QuillTheme.success)
+    }
+    return ToolbarFeedback(symbol: "bolt.fill", color: QuillTheme.caution)
+}
+
 extension View {
     func preferenceSurface() -> some View {
         modifier(PreferenceSurface())

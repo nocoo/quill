@@ -19,7 +19,7 @@ struct SettingsRootView: View {
             ScrollView {
                 page
                     .padding(.horizontal, 30)
-                    .padding(.top, 36)
+                    .padding(.top, 56)
                     .padding(.bottom, 30)
                     .frame(maxWidth: 940, alignment: .topLeading)
                     .frame(maxWidth: .infinity)

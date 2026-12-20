@@ -34,10 +34,10 @@ struct MenuBarPopoverView: View {
         .frame(width: Self.width)
         .background {
             if reduceTransparency {
-                QuillTheme.surface
+                QuillTheme.canvas
             } else {
-                WindowMaterial(material: .hudWindow, radius: 28, alwaysActive: true)
-                QuillTheme.surface.opacity(0.24)
+                WindowMaterial(material: .underWindowBackground, radius: 28, alwaysActive: true)
+                QuillTheme.canvas.opacity(0.46)
             }
         }
         .overlay {
@@ -45,7 +45,7 @@ struct MenuBarPopoverView: View {
                 .strokeBorder(QuillTheme.edge.opacity(0.8), lineWidth: 0.8)
         }
         .clipShape(.rect(cornerRadius: 28, style: .continuous))
-        .tint(QuillTheme.accent)
+        .tint(QuillTheme.action)
         .scaleEffect(presented || reduceMotion ? 1 : 0.97, anchor: .topTrailing)
         .opacity(presented || reduceMotion ? 1 : 0)
         .onAppear {
@@ -60,7 +60,12 @@ struct MenuBarPopoverView: View {
                 Text("Quill").font(.system(size: 18, weight: .bold))
                 Text(readiness).font(QuillTheme.caption).foregroundStyle(QuillTheme.detail)
                 Spacer()
-                ToolbarAction(title: "复制上次结果", symbol: "doc.on.doc") { perform(.copyLast) }
+                ToolbarAction(
+                    title: "复制上次结果",
+                    symbol: "doc.on.doc",
+                    feedback: { ToolbarFeedback(symbol: "checkmark", color: QuillTheme.success) },
+                    action: { perform(.copyLast) }
+                )
                     .disabled(!hasResult())
                 ToolbarAction(title: "偏好设置", symbol: "gearshape") { perform(.settings(.overview)) }
                     .keyboardShortcut(",")
