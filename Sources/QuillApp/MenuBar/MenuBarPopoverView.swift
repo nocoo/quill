@@ -23,7 +23,9 @@ struct MenuBarPopoverView: View {
         if island.phase.isListening { return "正在录音" }
         if island.phase == .refining { return "正在定稿" }
         if !vm.permissions.isFullyReady { return "权限待设置" }
-        return vm.isCredentialConfigured ? "听写就绪" : "待配置 API Key"
+        if !vm.isCredentialConfigured { return "待配置 API Key" }
+        if vm.config.llmEnabled && vm.magpieReachable == false { return "Magpie 未连接" }
+        return "听写就绪"
     }
 
     var body: some View {

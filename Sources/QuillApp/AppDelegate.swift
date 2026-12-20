@@ -163,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshSnapshotCache()
-        refreshPermissionsAndReattach()
+        handleAppBecameActive()
         prewarmRealtimeIfNeeded()
     }
 

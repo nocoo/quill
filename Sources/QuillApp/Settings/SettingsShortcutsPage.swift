@@ -26,6 +26,7 @@ struct SettingsShortcutsPage: View {
             shortcuts
                 .disabled(sessionActive)
             permissions
+            startup
             island
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
@@ -213,6 +214,38 @@ struct SettingsShortcutsPage: View {
         case .hidTap: "通过 HID 监听按键"
         case .sessionTapFallback: "通过当前会话监听按键"
         case .unavailable: "授予辅助功能权限后会自动重连"
+        }
+    }
+
+    private var startup: some View {
+        PreferenceGroup("启动") {
+            PreferenceRow("开机自动启动", detail: launchAtLoginDetail, symbol: "power") {
+                HStack(spacing: 10) {
+                    if vm.launchAtLoginStatus == .requiresApproval {
+                        Button("打开登录项设置") { LaunchAtLoginAdapter.openLoginItemsSettings() }
+                            .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+                    }
+                    Toggle(
+                        "开机自动启动",
+                        isOn: Binding(
+                            get: { vm.launchAtLoginStatus.isEnabled },
+                            set: { vm.setLaunchAtLogin($0) }
+                        )
+                    )
+                    .toggleStyle(QuillToggleStyle())
+                    .labelsHidden()
+                    .disabled(vm.launchAtLoginStatus == .unavailable)
+                }
+            }
+        }
+    }
+
+    private var launchAtLoginDetail: String {
+        switch vm.launchAtLoginStatus {
+        case .disabled: "默认关闭，登录 macOS 后不会自动启动"
+        case .enabled: "登录 macOS 后在菜单栏静默就绪"
+        case .requiresApproval: "需在「系统设置 → 通用 → 登录项」允许 Quill"
+        case .unavailable: "请先将 Quill.app 移入应用程序目录后重试"
         }
     }
 

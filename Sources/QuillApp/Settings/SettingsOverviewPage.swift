@@ -25,6 +25,9 @@ struct SettingsOverviewPage: View {
                 )
             }
             ListeningSummary(vm: vm, island: island, onPrewarmTapped: onPrewarmTapped)
+            if !vm.isCredentialConfigured || (vm.config.llmEnabled && vm.magpieReachable == false) {
+                SetupGuideCard(vm: vm)
+            }
             EngineSelector(vm: vm, onChange: onConfigChanged)
             quickSettings
             LatencyTrends(vm: vm)

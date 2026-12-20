@@ -52,8 +52,7 @@ struct OverviewServices: View {
     }
 
     private var services: some View {
-        let enabled = vm.config.llmEnabled
-        return HStack(spacing: 12) {
+        HStack(spacing: 12) {
             service("RT 流式", detail: realtime, color: realtimeColor)
             service(
                 "Batch 2.5",
@@ -62,14 +61,28 @@ struct OverviewServices: View {
             )
             service(
                 "Magpie",
-                detail: vm.config.llmModel,
-                color: enabled ? QuillTheme.success : QuillTheme.detail
+                detail: magpieDetail,
+                color: magpieColor
             )
             service(
                 "Decision",
                 detail: "gemini-decision-2",
-                color: enabled ? QuillTheme.success : QuillTheme.detail
+                color: magpieColor
             )
+        }
+    }
+
+    private var magpieDetail: String {
+        guard vm.config.llmEnabled else { return "已停用" }
+        return vm.magpieReachable == false ? "未连接" : vm.config.llmModel
+    }
+
+    private var magpieColor: Color {
+        guard vm.config.llmEnabled else { return QuillTheme.detail }
+        return switch vm.magpieReachable {
+        case true: QuillTheme.success
+        case false: QuillTheme.caution
+        case nil: QuillTheme.detail
         }
     }
 

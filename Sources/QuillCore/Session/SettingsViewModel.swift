@@ -19,9 +19,17 @@ public final class SettingsViewModel {
     public private(set) var vocabularyMappings: [VocabularyMapping] = []
     public private(set) var hotwordStatusText: String = "暂无提取记录"
     public private(set) var availableMicrophones: [AudioInputDeviceInfo] = []
+    public internal(set) var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
+    public internal(set) var magpieReachable: Bool?
+    public internal(set) var isCheckingMagpie = false
     public var selectedTab: SettingsTab = .overview
     public var statusMessage: String?
     public var keyFeedbackMessage: String?
+    public var permissionsRefresher: (@Sendable () -> Void)?
+    public var launchAtLoginReader: (@Sendable () -> LaunchAtLoginStatus)?
+    public var launchAtLoginSetter: (@Sendable (Bool) throws -> LaunchAtLoginStatus)?
+    public var magpieChecker: (@Sendable (QuillConfig) async -> Bool)?
+    var magpieCheckGeneration: UInt64 = 0
 
     private let store: any QuillConfigStoreProviding
     private let hotwordStore: (any HotwordStoreProviding)?
@@ -83,6 +91,7 @@ public final class SettingsViewModel {
         refreshPermissions()
         refreshHotwords()
         refreshMicrophones()
+        refreshLaunchAtLogin()
     }
 
     public func refreshMicrophones() {
@@ -155,6 +164,10 @@ public final class SettingsViewModel {
     }
 
     public func refreshPermissions() {
+        if let permissionsRefresher {
+            permissionsRefresher()
+            return
+        }
         applyPermissionsSnapshot(permissionsReader())
     }
 
@@ -253,6 +266,9 @@ public final class SettingsViewModel {
         onConfigUpdated?(updated)
         let gatewayChanged = previous.larkyBaseURL != updated.larkyBaseURL
         if gatewayChanged || previous.engineMode != updated.engineMode { invalidateProbe() }
+        if previous.llmBaseURL != updated.llmBaseURL || previous.llmEnabled != updated.llmEnabled {
+            invalidateMagpieStatus()
+        }
         if gatewayChanged { keyFeedbackMessage = nil }
         if gatewayChanged || reloading { refreshCredentialStatus() }
         if previous.primaryShortcut != updated.primaryShortcut || previous.commandShortcut != updated.commandShortcut {

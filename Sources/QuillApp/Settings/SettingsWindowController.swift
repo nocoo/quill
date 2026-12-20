@@ -4,9 +4,15 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
+    private let onBecomeKey: () -> Void
     private let onClose: () -> Void
 
-    init(content: SettingsRootView, onClose: @escaping () -> Void) {
+    init(
+        content: SettingsRootView,
+        onBecomeKey: @escaping () -> Void = {},
+        onClose: @escaping () -> Void
+    ) {
+        self.onBecomeKey = onBecomeKey
         self.onClose = onClose
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []
@@ -38,6 +44,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if NSApp.mainMenu == nil { NSApp.mainMenu = Self.settingsMenu() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        onBecomeKey()
     }
 
     func windowWillClose(_ notification: Notification) {

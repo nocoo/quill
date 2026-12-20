@@ -47,6 +47,9 @@ struct SettingsEnginePage: View {
             }
             processing
             microphone
+            if !vm.isCredentialConfigured || (vm.config.llmEnabled && vm.magpieReachable == false) {
+                SetupGuideCard(vm: vm, showConfigureButton: false)
+            }
             GatewaySettings(vm: vm, onConfigChanged: onConfigChanged)
             connection
         }
@@ -300,7 +303,7 @@ private struct GatewaySettings: View {
         HStack(spacing: 12) {
             Label("\(vm.gatewayHost) · \(vm.larkyKeyStatus)", systemImage: "key.horizontal")
                 .lineLimit(1)
-                .help("支持 macOS 钥匙串 com.nocoo.quill 或权限为 0600 的 ~/.config/larky/keys/quill.env")
+                .help("读取顺序：钥匙串 com.nocoo.quill → 环境变量 LARKY_API_KEY → 0600 文件 ~/.config/larky/keys/quill.env")
             Spacer(minLength: 8)
             if addressChanged {
                 Text("先保存网关地址，再管理对应的 API Key。")

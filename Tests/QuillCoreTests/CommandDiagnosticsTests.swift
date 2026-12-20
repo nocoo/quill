@@ -296,6 +296,56 @@ struct CommandDiagnosticsTests {
         #expect(triggered == 1 && coord.endpointDetector.hasCalibratedVoice)
     }
 
+    @Test("SettingsViewModel wires permissions refresher, launch at login, and Magpie check")
+    @MainActor
+    func settingsSystemHooksAndMagpieStatus() async throws {
+        final class HookState: @unchecked Sendable {
+            var refreshedCount = 0
+            var loginState = LaunchAtLoginStatus.disabled
+            var failNextSet = false
+        }
+        let store = InMemoryConfigStore()
+        let state = HookState()
+        let vm = SettingsViewModel(
+            store: store,
+            permissionsReader: {
+                PermissionsSnapshot(
+                    microphone: .authorized,
+                    accessibilityTrusted: false,
+                    postEventAccess: false,
+                    hotkeyBackend: .unavailable
+                )
+            },
+            micRequester: {},
+            axPrompter: {},
+            openSettings: { _ in }
+        )
+        #expect(vm.launchAtLoginStatus == .disabled && !LaunchAtLoginStatus.disabled.isEnabled)
+        #expect(LaunchAtLoginStatus.requiresApproval.isEnabled)
+        vm.permissionsRefresher = { state.refreshedCount += 1 }
+        vm.refreshPermissions()
+        #expect(state.refreshedCount == 1)
+
+        vm.launchAtLoginReader = { state.loginState }
+        vm.launchAtLoginSetter = { enabled in
+            if state.failNextSet { throw ConfigError.invalidValue(key: "login", value: "denied") }
+            state.loginState = enabled ? .enabled : .disabled
+            return state.loginState
+        }
+        vm.setLaunchAtLogin(true)
+        #expect(vm.launchAtLoginStatus == .enabled && vm.statusMessage == nil)
+        state.failNextSet = true
+        vm.setLaunchAtLogin(false)
+        #expect(vm.launchAtLoginStatus == .enabled && vm.statusMessage != nil)
+
+        vm.magpieChecker = { _ in false }
+        vm.refreshMagpieStatus()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(vm.magpieReachable == false && !vm.isCheckingMagpie)
+        vm.applyConfig(key: "llmBaseURL", value: "http://127.0.0.1:4321/v1")
+        #expect(vm.magpieReachable == nil)
+    }
+
     private func makeSnap(units: [UInt16], range: CheckedRange, directAX: Bool) -> TargetIdentitySnapshot {
         TargetIdentitySnapshot(
             capturedGeneration: 1,

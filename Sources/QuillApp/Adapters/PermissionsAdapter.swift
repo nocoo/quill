@@ -19,10 +19,15 @@ final class PermissionsAdapter {
         case .restricted: .restricted
         default: .notDetermined
         }
+        let promptKey = "AXTrustedCheckOptionPrompt" as CFString
+        let trusted = AXIsProcessTrustedWithOptions([promptKey: false] as CFDictionary)
+        // WindowServer can cache a negative CGPreflightPostEventAccess() per process until restart;
+        // a live default CGEventTap proves Accessibility/PostEvent permission is already active.
+        let postEventAccess = CGPreflightPostEventAccess() || (trusted && lastHotkeyBackend != .unavailable)
         return PermissionsSnapshot(
             microphone: micStatus,
-            accessibilityTrusted: AXIsProcessTrusted(),
-            postEventAccess: CGPreflightPostEventAccess(),
+            accessibilityTrusted: trusted,
+            postEventAccess: postEventAccess,
             hotkeyBackend: lastHotkeyBackend,
             attribution: .appGUI
         )

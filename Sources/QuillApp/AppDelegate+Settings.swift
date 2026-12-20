@@ -244,6 +244,14 @@ extension AppDelegate {
         timer.resume()
     }
 
+    func handleAppBecameActive() {
+        refreshPermissionsAndReattach()
+        activeSettingsVM?.refreshLaunchAtLogin()
+        if settingsWindow != nil {
+            activeSettingsVM?.refreshMagpieStatus()
+        }
+    }
+
     func refreshPermissionsAndReattach() {
         var snap = permissionsAdapter.snapshot()
         if snap.accessibilityTrusted && snap.hotkeyBackend == .unavailable {
@@ -332,13 +340,24 @@ extension AppDelegate {
                 self?.hotkeyAdapter.setRecordingShortcut(active)
             }
         )
-        let controller = SettingsWindowController(content: content) { [weak self] in
-            self?.hotkeyAdapter.setRecordingShortcut(false)
-            self?.settingsWindow = nil
-            self?.syncPermissionPollTimer()
-        }
+        let controller = SettingsWindowController(
+            content: content,
+            onBecomeKey: { [weak self] in
+                guard let self else { return }
+                self.refreshPermissionsAndReattach()
+                self.activeSettingsVM?.refreshLaunchAtLogin()
+                self.activeSettingsVM?.refreshMagpieStatus()
+            },
+            onClose: { [weak self] in
+                self?.hotkeyAdapter.setRecordingShortcut(false)
+                self?.settingsWindow = nil
+                self?.syncPermissionPollTimer()
+            }
+        )
         settingsWindow = controller
         controller.show()
+        vm.refreshLaunchAtLogin()
+        vm.refreshMagpieStatus()
         syncPermissionPollTimer()
     }
 
@@ -359,7 +378,7 @@ extension AppDelegate {
         let capturedCreds = credentialStore
         let capturedNetwork = networkAdapter
         let capturedAdapter = pasteboardAdapter
-        return SettingsViewModel(
+        let vm = SettingsViewModel(
             store: store,
             permissionsReader: { [weak self] in
                 MainActor.assumeIsolated {
@@ -401,5 +420,37 @@ extension AppDelegate {
             onVocabularyUpdated: { [weak self] vocab in self?.snapshotCache.setVocabulary(vocab) },
             microphonesReader: { AudioInputDeviceManager.listInputDevices() }
         )
+        attachSystemHooks(to: vm)
+        return vm
+    }
+
+    private func attachSystemHooks(to vm: SettingsViewModel) {
+        let isTestMode = paths.isTestMode
+        vm.permissionsRefresher = { [weak self] in
+            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
+        }
+        vm.launchAtLoginReader = {
+            MainActor.assumeIsolated { LaunchAtLoginAdapter.status(isTestMode: isTestMode) }
+        }
+        vm.launchAtLoginSetter = { enabled in
+            try MainActor.assumeIsolated { try LaunchAtLoginAdapter.setEnabled(enabled, isTestMode: isTestMode) }
+        }
+        vm.magpieChecker = { config in
+            guard !isTestMode, config.llmEnabled else { return true }
+            return await Self.checkMagpieReachable(baseURL: config.llmBaseURL)
+        }
+    }
+
+    private static func checkMagpieReachable(baseURL: String) async -> Bool {
+        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(trimmed)/models") else { return false }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 1.5)
+        request.httpMethod = "GET"
+        do {
+            let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            return response is HTTPURLResponse
+        } catch {
+            return false
+        }
     }
 }
