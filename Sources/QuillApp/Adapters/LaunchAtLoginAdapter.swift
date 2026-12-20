@@ -4,35 +4,44 @@ import ServiceManagement
 
 @MainActor
 enum LaunchAtLoginAdapter {
+    static var isInApplicationsFolder: Bool {
+        let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        let homeApps = (NSHomeDirectory() as NSString).appendingPathComponent("Applications") + "/"
+        return path.hasPrefix("/Applications/") || path.hasPrefix(homeApps)
+    }
+
+    static var abbreviatedBundlePath: String {
+        (Bundle.main.bundleURL.resolvingSymlinksInPath().path as NSString).abbreviatingWithTildeInPath
+    }
+
     static func status(isTestMode: Bool) -> LaunchAtLoginStatus {
         guard !isTestMode else { return .disabled }
-        return mapStatus(SMAppService.mainApp.status)
+        return mapStatus(SMAppService.mainApp.status, inApplications: isInApplicationsFolder)
     }
 
     static func setEnabled(_ enabled: Bool, isTestMode: Bool) throws -> LaunchAtLoginStatus {
         guard !isTestMode else { return .disabled }
+        let current = SMAppService.mainApp.status
         if enabled {
-            if SMAppService.mainApp.status != .enabled {
+            if current != .enabled {
                 try SMAppService.mainApp.register()
             }
-        } else {
-            if SMAppService.mainApp.status != .notRegistered {
-                try SMAppService.mainApp.unregister()
-            }
+        } else if current == .enabled || current == .requiresApproval {
+            try SMAppService.mainApp.unregister()
         }
-        return mapStatus(SMAppService.mainApp.status)
+        return mapStatus(SMAppService.mainApp.status, inApplications: isInApplicationsFolder)
     }
 
     static func openLoginItemsSettings() {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    private static func mapStatus(_ raw: SMAppService.Status) -> LaunchAtLoginStatus {
+    private static func mapStatus(_ raw: SMAppService.Status, inApplications: Bool) -> LaunchAtLoginStatus {
         switch raw {
         case .enabled: .enabled
         case .requiresApproval: .requiresApproval
         case .notRegistered: .disabled
-        case .notFound: .unavailable
+        case .notFound: inApplications ? .disabled : .unavailable
         @unknown default: .disabled
         }
     }

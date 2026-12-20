@@ -106,13 +106,13 @@ struct MenuBarPopoverView: View {
                 name: "麦克风",
                 value: vm.permissions.canCaptureRealAudio ? vm.resolvedMicrophoneName : "待授权",
                 color: vm.permissions.canCaptureRealAudio ? QuillTheme.detail : QuillTheme.caution
-            ) { perform(.settings(vm.permissions.canCaptureRealAudio ? .engine : .shortcuts)) }
+            ) { perform(.settings(vm.permissions.canCaptureRealAudio ? .engine : .general)) }
             MenuDetail(
                 symbol: "accessibility",
                 name: "辅助功能与文字插入",
                 value: vm.permissions.canInsertAtCursor ? "已就绪" : "待授权",
                 color: vm.permissions.canInsertAtCursor ? QuillTheme.success : QuillTheme.caution
-            ) { perform(.settings(.shortcuts)) }
+            ) { perform(.settings(.general)) }
             MenuDetail(
                 symbol: "bolt.horizontal",
                 name: "Larky 长连接",

@@ -2,6 +2,7 @@ import Foundation
 
 public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
     case overview
+    case general
     case shortcuts
     case engine
     case vocabulary
@@ -14,6 +15,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
     public var title: String {
         switch self {
         case .overview: "概览"
+        case .general: "通用"
         case .shortcuts: "快捷键"
         case .engine: "双擎"
         case .vocabulary: "热词"
@@ -26,6 +28,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
     public var symbolName: String {
         switch self {
         case .overview: "square.grid.2x2.fill"
+        case .general: "gearshape"
         case .shortcuts: "command"
         case .engine: "waveform.path.ecg"
         case .vocabulary: "character.book.closed"

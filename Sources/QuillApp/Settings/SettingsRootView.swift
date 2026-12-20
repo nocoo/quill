@@ -52,13 +52,17 @@ struct SettingsRootView: View {
                 onConfigChanged: onConfigChanged,
                 onPrewarmTapped: onPrewarmTapped
             )
+        case .general:
+            SettingsGeneralPage(
+                vm: vm,
+                onRevealApp: onRevealApp,
+                onOpenAccessibilitySettings: onOpenAccessibilitySettings,
+                onPreviewCue: onPreviewCue
+            )
         case .shortcuts:
             SettingsShortcutsPage(
                 vm: vm,
                 sessionActive: island.phase.isListening || island.phase == .refining,
-                onRevealApp: onRevealApp,
-                onOpenAccessibilitySettings: onOpenAccessibilitySettings,
-                onPreviewCue: onPreviewCue,
                 onRecordingChanged: onRecordingChanged
             )
         case .engine:
@@ -194,7 +198,7 @@ private struct SettingsSidebar: View {
     private var permissionsButton: some View {
         let ready = vm.permissions.isFullyReady
         return Button {
-            vm.selectedTab = .shortcuts
+            vm.selectedTab = .general
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: ready ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")

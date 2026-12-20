@@ -166,10 +166,10 @@ private struct ListeningSummary: View {
                 .buttonStyle(PressFeedback())
                 .disabled(sessionActive)
                 Button {
-                    vm.selectedTab = .shortcuts
+                    vm.selectedTab = .general
                 } label: {
                     HStack(spacing: 5) {
-                        Text("快捷键与权限")
+                        Text("通用与权限")
                         Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold))
                     }
                     .font(QuillTheme.label)
