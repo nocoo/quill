@@ -22,6 +22,28 @@ echo "[G1] gitleaks staged scan"
 command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks not installed" >&2; exit 1; }
 gitleaks protect --staged --no-banner --redact
 
+staged_files="$(git diff --cached --name-only)"
+docs_only=1
+if [ -z "$staged_files" ]; then
+    docs_only=0
+else
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        case "$file" in
+            *.md|*.txt|LICENSE)
+                ;;
+            *)
+                docs_only=0
+                break
+                ;;
+        esac
+    done <<< "$staged_files"
+fi
+if [ "$docs_only" -eq 1 ]; then
+    echo "Pre-commit passed (docs-only fast path): G1"
+    exit 0
+fi
+
 snapshot="$(mktemp -d /tmp/quill-idx-XXXXXX)"
 git checkout-index --all --prefix="$snapshot/"
 repo="$(git rev-parse --show-toplevel)"

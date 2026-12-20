@@ -366,6 +366,8 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "14.0"
           mic_desc="$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$PLIST")"
           test -n "$mic_desc"
+          test "$(lipo -archs "${APP}/Contents/MacOS/QuillApp")" = "arm64"
+          test "$(lipo -archs "${APP}/Contents/MacOS/quill")" = "arm64"
           bundle_bytes=$(find "$APP" -type f -exec stat -f%z {} + | awk '{sum+=$1} END {print sum+0}')
           test "$bundle_bytes" -lt 20000000
           QUILL_TEST_MODE=1 "${APP}/Contents/MacOS/quill" --version

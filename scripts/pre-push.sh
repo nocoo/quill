@@ -7,11 +7,20 @@ ZERO_OID="0000000000000000000000000000000000000000"
 repo="$(git rev-parse --show-toplevel)"
 
 oids=()
+seen_commits=" "
 while read -r _local_ref local_oid _remote_ref _remote_oid; do
     if [ -z "${local_oid:-}" ] || [ "$local_oid" = "$ZERO_OID" ]; then
         continue
     fi
-    oids+=("$local_oid")
+    commit_oid="$(git -C "$repo" rev-parse "${local_oid}^{commit}")"
+    case "$seen_commits" in
+        *" $commit_oid "*)
+            echo "Pre-push: skipping duplicate commit $commit_oid (already queued in this push)."
+            continue
+            ;;
+    esac
+    seen_commits="${seen_commits}${commit_oid} "
+    oids+=("$commit_oid")
 done
 
 if [ ${#oids[@]} -eq 0 ]; then
@@ -19,10 +28,18 @@ if [ ${#oids[@]} -eq 0 ]; then
     exit 0
 fi
 
+snapshot=""
+cleanup() {
+    if [ -n "${snapshot:-}" ]; then
+        rm -rf "$snapshot"
+        snapshot=""
+    fi
+}
+trap cleanup EXIT
+
 for oid in "${oids[@]}"; do
-    echo "=== Pre-push: OID $oid ==="
+    echo "=== Pre-push: commit $oid ==="
     snapshot="$(mktemp -d /tmp/quill-push-XXXXXX)"
-    trap 'rm -rf "$snapshot"' EXIT
     git -C "$repo" archive "$oid" | tar -x -C "$snapshot"
 
     pushd "$snapshot" >/dev/null
@@ -46,7 +63,7 @@ for oid in "${oids[@]}"; do
     echo "[L4] black-box E2E against B1 binary"
     QUILL_TEST_MODE=1 bash "$snapshot/scripts/test-e2e.sh" "${snapshot}/b1-bins/quill"
 
-    echo "[P1] package Quill.app + plist + size check"
+    echo "[P1] package Quill.app + plist + arch + size check"
     bash "$snapshot/scripts/build.sh" --prebuilt-dir "${snapshot}/b1-bins" --no-sign
     APP="build/release/Quill.app"
     PLIST="${APP}/Contents/Info.plist"
@@ -55,12 +72,13 @@ for oid in "${oids[@]}"; do
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "com.nocoo.quill"
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "14.0"
     test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$PLIST")"
+    test "$(lipo -archs "${APP}/Contents/MacOS/QuillApp")" = "arm64"
+    test "$(lipo -archs "${APP}/Contents/MacOS/quill")" = "arm64"
     bundle_bytes="$(find "$APP" -type f -exec stat -f%z {} + | awk '{sum+=$1} END {print sum+0}')"
     test "$bundle_bytes" -lt 20000000
     QUILL_TEST_MODE=1 "${APP}/Contents/MacOS/quill" --version >/dev/null
     popd >/dev/null
-    rm -rf "$snapshot"
-    trap - EXIT
+    cleanup
 done
 
 echo "Pre-push passed: B1 L3 L4 P1 G1"
