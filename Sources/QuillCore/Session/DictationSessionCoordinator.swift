@@ -229,7 +229,8 @@ extension DictationSessionCoordinator {
         } else {
             effectiveEvent = event
         }
-        let hasPreview = !TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined).isEmpty
+        let hasPreview = activeCommandContext == nil
+            && !TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined).isEmpty
         if shouldIgnoreSkipWait(event: effectiveEvent, hasPreview: hasPreview) {
             return .none
         }
@@ -248,11 +249,13 @@ extension DictationSessionCoordinator {
 
     private func shouldIgnoreSkipWait(event: ShortcutEvent, hasPreview: Bool) -> Bool {
         guard case .refining(let isCommand) = shortcutController.state,
-              !isCommand, hasPreview,
               Self.isSkipWaitEvent(event) else {
             return false
         }
-        return claimedInsertTokens.contains(realtimeSessionToken)
+        if activeCommandContext != nil || isCommand {
+            return true
+        }
+        return hasPreview && claimedInsertTokens.contains(realtimeSessionToken)
     }
 
     private func applyShortcutAction(_ action: ShortcutAction, config cfg: QuillConfig) {

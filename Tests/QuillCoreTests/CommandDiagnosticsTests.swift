@@ -186,6 +186,29 @@ struct CommandDiagnosticsTests {
         }
     }
 
+    @Test("auto selection-aware refining ignores skip-wait so raw instruction never overwrites selection")
+    @MainActor
+    func autoSelectionBlocksSkipWait() async {
+        let snap = makeSnap(units: Array("今天天气真好".utf16), range: CheckedRange(location: 0, length: 6), directAX: false)
+        let http = DiagnosticMockHTTP()
+        await http.setReply(#"{"text":"Hoy hace buen tiempo.","terms":[]}"#, status: 200)
+        let backend = DiagnosticBackend(snapshot: snap, selectedText: "今天天气真好")
+        let coord = makeCoordinator(backend: backend, http: http)
+        coord.setPendingCommandProbe(CommandSelectionProbe(
+            snapshot: .verifiedReadOnly(text: "今天天气真好"),
+            capturedSnapshot: snap,
+            isEditablePasteCandidate: true,
+            isExplicitCommand: false
+        ))
+        coord.handleShortcutEvent(.uiStartTap)
+        coord.islandVM.preview = RealtimeTranscriptPreview(confirmed: "改成西班牙语")
+        coord.handleShortcutEvent(.uiStopTap)
+        let skipAction = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 500))
+        #expect(skipAction == .none)
+        let out = await coord.finishActiveSession(passesSpeechGate: true, pcmByteCount: 16_000)
+        #expect(out == .pastedHID && coord.lastTranscript == "Hoy hace buen tiempo.")
+    }
+
     private func makeSnap(units: [UInt16], range: CheckedRange, directAX: Bool) -> TargetIdentitySnapshot {
         TargetIdentitySnapshot(
             capturedGeneration: 1,

@@ -8,17 +8,18 @@ extension AXPasteboardAdapter {
     func readSelectedText() -> String? {
         guard !IsSecureEventInputEnabled(),
               AXIsProcessTrusted(),
-              let element = Self.currentFocusedAXElement(),
-              Self.stringAttribute(element, kAXSubroleAttribute as CFString) != "AXSecureTextField" else {
+              let ctx = Self.currentFocusedContext(),
+              Self.stringAttribute(ctx.element, kAXSubroleAttribute as CFString) != "AXSecureTextField" else {
             return nil
         }
-        return Self.extractSelectedText(from: element)
+        return Self.extractSelectedText(from: ctx.element, appElement: ctx.app)?.text
     }
 
     func probeCommandSelection(generation: UInt64, isExplicitCommand: Bool = true) -> CommandSelectionProbe {
         let baseSnap = liveSnapshot()
         let snap = baseSnap.withGeneration(generation)
         if snap.securityBlocked {
+            lastSelectionDiagnostic = "sel=blocked"
             return CommandSelectionProbe(
                 snapshot: .none,
                 capturedSnapshot: snap,
@@ -27,21 +28,26 @@ extension AXPasteboardAdapter {
             )
         }
         guard snap.accessibilityTrusted,
-              let element = Self.currentFocusedAXElement() else {
+              let ctx = Self.currentFocusedContext() else {
+            lastSelectionDiagnostic = "sel=noAX"
             return CommandSelectionProbe(
                 snapshot: .unsupportedByAX,
                 capturedSnapshot: snap,
                 isExplicitCommand: isExplicitCommand
             )
         }
-        let selected = Self.extractSelectedText(from: element) ?? ""
+        let extracted = Self.extractSelectedText(from: ctx.element, appElement: ctx.app)
+        let selected = extracted?.text ?? ""
         guard !selected.isEmpty else {
+            lastSelectionDiagnostic = "sel=0 src=none"
             return CommandSelectionProbe(
                 snapshot: .none,
                 capturedSnapshot: snap,
                 isExplicitCommand: isExplicitCommand
             )
         }
+        let src = extracted?.source ?? "unknown"
+        lastSelectionDiagnostic = "sel=\(selected.count) src=\(src)"
         if CommandSelectionLimits.exceedsLimit(selected) {
             return CommandSelectionProbe(
                 snapshot: .none,
@@ -50,7 +56,7 @@ extension AXPasteboardAdapter {
                 rejectionMessage: "选区超过 8000 字上限 · 请分段选择"
             )
         }
-        let editable = Self.isEditableCommandTarget(element: element)
+        let editable = Self.isEditableCommandTarget(element: ctx.element)
         return CommandSelectionProbe(
             snapshot: .verifiedReadOnly(text: selected),
             capturedSnapshot: snap,
@@ -59,22 +65,70 @@ extension AXPasteboardAdapter {
         )
     }
 
-    private static func extractSelectedText(from element: AXUIElement) -> String? {
+    private static func extractSelectedText(
+        from element: AXUIElement,
+        appElement: AXUIElement
+    ) -> (text: String, source: String)? {
         if let direct = stringAttribute(element, kAXSelectedTextAttribute as CFString), !direct.isEmpty {
-            return direct
+            return (direct, "axSel")
         }
-        guard let fullValue = stringAttribute(element, kAXValueAttribute as CFString) else { return nil }
+        if let range = selectedCFRange(from: element), range.length > 0 {
+            if let param = stringForRange(element: element, range: range), !param.isEmpty {
+                return (param, "rangeParam")
+            }
+            if let sliced = sliceValue(element: element, range: range), !sliced.isEmpty {
+                return (sliced, "valSlice")
+            }
+        }
+        if let appDirect = stringAttribute(appElement, kAXSelectedTextAttribute as CFString), !appDirect.isEmpty {
+            return (appDirect, "appSel")
+        }
+        return nil
+    }
+
+    private static func selectedCFRange(from element: AXUIElement) -> CFRange? {
         var rangeRef: CFTypeRef?
         var cfRange = CFRange(location: kCFNotFound, length: 0)
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let axVal = rangeRef.flatMap({ CFGetTypeID($0) == AXValueGetTypeID() ? $0 : nil }),
-              AXValueGetValue(unsafeDowncast(axVal, to: AXValue.self), .cfRange, &cfRange) else {
-            return nil
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+           let axVal = rangeRef.flatMap({ CFGetTypeID($0) == AXValueGetTypeID() ? $0 : nil }),
+           AXValueGetValue(unsafeDowncast(axVal, to: AXValue.self), .cfRange, &cfRange),
+           cfRange.length > 0 {
+            return cfRange
         }
+        var rangesRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangesAttribute as CFString, &rangesRef) == .success,
+           let array = rangesRef as? [AnyObject] {
+            for item in array where CFGetTypeID(item) == AXValueGetTypeID() {
+                var candidate = CFRange(location: kCFNotFound, length: 0)
+                if AXValueGetValue(unsafeDowncast(item, to: AXValue.self), .cfRange, &candidate),
+                   candidate.length > 0 {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func stringForRange(element: AXUIElement, range: CFRange) -> String? {
+        var copy = range
+        guard let axRange = AXValueCreate(.cfRange, &copy) else { return nil }
+        var outRef: CFTypeRef?
+        let err = AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXStringForRangeParameterizedAttribute as CFString,
+            axRange,
+            &outRef
+        )
+        guard err == .success else { return nil }
+        return outRef as? String
+    }
+
+    private static func sliceValue(element: AXUIElement, range: CFRange) -> String? {
+        guard let fullValue = stringAttribute(element, kAXValueAttribute as CFString) else { return nil }
         let units = Array(fullValue.utf16)
         guard let checked = UTF16RangeValidator.validate(
-            location: cfRange.location,
-            length: cfRange.length,
+            location: range.location,
+            length: range.length,
             units: units,
             requireNonEmpty: true
         ) else {

@@ -334,6 +334,7 @@ extension DictationSessionCoordinator {
     }
 
     func captureSkipWaitCommitSynchronously() -> PendingSkipWaitCommit? {
+        guard activeCommandContext == nil else { return nil }
         let text = TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined)
         let token = realtimeSessionToken
         guard !text.isEmpty else {

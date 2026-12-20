@@ -13,6 +13,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     private let generationProvider: @Sendable () -> UInt64
     private var lastHeldText: String?
     private(set) var lastDiagnostic: String = "暂无插入记录"
+    var lastSelectionDiagnostic: String = "sel=-"
     private var lastObservedRole: String = "-"
 
     init(generationProvider: @escaping @Sendable () -> UInt64) {
@@ -25,7 +26,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         let snap = liveSnapshot(includeText: false)
         let winFlag = snap.windowToken != nil ? "y" : "n"
         let elemFlag = snap.elementToken != nil ? "y" : "n"
-        lastDiagnostic = "\(outcome) pid=\(snap.pid) role=\(lastObservedRole)"
+        lastDiagnostic = "\(outcome) \(lastSelectionDiagnostic) pid=\(snap.pid) role=\(lastObservedRole)"
             + " win=\(winFlag) elem=\(elemFlag)"
             + " ax=\(snap.accessibilityTrusted) post=\(snap.postEventAccess)"
     }
@@ -311,7 +312,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 }
 
 extension AXPasteboardAdapter {
-    static func currentFocusedAXElement() -> AXUIElement? {
+    static func currentFocusedContext() -> (app: AXUIElement, element: AXUIElement)? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else { return nil }
         let appElement = AXUIElementCreateApplication(pid)
         var focusedRef: CFTypeRef?
@@ -319,7 +320,11 @@ extension AXPasteboardAdapter {
         guard err == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
             return nil
         }
-        return unsafeDowncast(focused, to: AXUIElement.self)
+        return (appElement, unsafeDowncast(focused, to: AXUIElement.self))
+    }
+
+    static func currentFocusedAXElement() -> AXUIElement? {
+        currentFocusedContext()?.element
     }
 
     static func windowToken(appElement: AXUIElement) -> String? {
