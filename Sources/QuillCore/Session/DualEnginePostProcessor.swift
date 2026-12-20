@@ -7,6 +7,10 @@ public struct DualEngineOutcome: Sendable, Equatable {
     public let strategyLabel: String
     public let candidateTerms: [String]
     public let didAttemptLLM: Bool
+    public let realtimeText: String?
+    public let batchText: String?
+    public let llmTrace: HistoryLLMTrace?
+    public let decisionMergeText: String?
 
     public init(
         result: RealtimeTranscriptResult,
@@ -14,7 +18,11 @@ public struct DualEngineOutcome: Sendable, Equatable {
         llmMs: Int?,
         strategyLabel: String,
         candidateTerms: [String] = [],
-        didAttemptLLM: Bool = false
+        didAttemptLLM: Bool = false,
+        realtimeText: String? = nil,
+        batchText: String? = nil,
+        llmTrace: HistoryLLMTrace? = nil,
+        decisionMergeText: String? = nil
     ) {
         self.result = result
         self.batchMs = batchMs
@@ -22,6 +30,10 @@ public struct DualEngineOutcome: Sendable, Equatable {
         self.strategyLabel = strategyLabel
         self.candidateTerms = candidateTerms
         self.didAttemptLLM = didAttemptLLM
+        self.realtimeText = realtimeText
+        self.batchText = batchText
+        self.llmTrace = llmTrace
+        self.decisionMergeText = decisionMergeText
     }
 }
 
@@ -75,7 +87,9 @@ public enum DualEnginePostProcessor {
             llmMs: llmMs,
             strategyLabel: label,
             candidateTerms: cleaned.candidateTerms,
-            didAttemptLLM: attempted
+            didAttemptLLM: attempted,
+            batchText: TextNormalizer.cleanRealtimeOutput(rawText),
+            llmTrace: makeLLMTrace(from: cleaned, fallbackModel: config.llmModel)
         )
     }
 
@@ -128,7 +142,10 @@ public enum DualEnginePostProcessor {
             llmMs: llmMs,
             strategyLabel: label,
             candidateTerms: cleaned.candidateTerms,
-            didAttemptLLM: attempted
+            didAttemptLLM: attempted,
+            realtimeText: rtText,
+            batchText: batchText,
+            llmTrace: makeLLMTrace(from: cleaned, fallbackModel: config.llmModel)
         )
     }
 
@@ -141,7 +158,10 @@ public enum DualEnginePostProcessor {
                 result: .usable(text: req.batch, completeness: req.completeness),
                 batchMs: req.batchMs,
                 llmMs: nil,
-                strategyLabel: "Hybrid(Batch)"
+                strategyLabel: "Hybrid(Batch)",
+                realtimeText: req.rt,
+                batchText: req.batch,
+                llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil)
             )
         }
         let hasExplicitLangCue = MagpieCleanupClient.detectExplicitLanguageDirective(req.batch) != nil
@@ -176,7 +196,8 @@ public enum DualEnginePostProcessor {
             llmMs: res.latencyMs,
             label: label,
             terms: res.candidateTerms,
-            didAttemptLLM: res.outcome != .skipped
+            didAttemptLLM: res.outcome != .skipped,
+            llmTrace: makeLLMTrace(from: res, fallbackModel: req.config.llmModel)
         )
     }
 
@@ -191,7 +212,15 @@ public enum DualEnginePostProcessor {
             vocabulary: req.vocabulary
         )
         let label = res.outcome == .decisionSelected ? "Hybrid+Decision" : "Hybrid(回退)"
-        return wrap(req, text: res.text, llmMs: res.latencyMs, label: label)
+        let decisionText = res.outcome == .decisionSelected ? res.text : nil
+        return wrap(
+            req,
+            text: res.text,
+            llmMs: res.latencyMs,
+            label: label,
+            llmTrace: makeLLMTrace(from: res, fallbackModel: MagpieCleanupClient.decisionModelID),
+            decisionMergeText: decisionText
+        )
     }
 
     private static func executeBatchPreferredMerge(
@@ -214,7 +243,8 @@ public enum DualEnginePostProcessor {
             llmMs: llmMs,
             label: label,
             terms: res.candidateTerms,
-            didAttemptLLM: res.outcome != .skipped
+            didAttemptLLM: res.outcome != .skipped,
+            llmTrace: makeLLMTrace(from: res, fallbackModel: req.config.llmModel)
         )
     }
 
@@ -224,7 +254,9 @@ public enum DualEnginePostProcessor {
         llmMs: Int?,
         label: String,
         terms: [String] = [],
-        didAttemptLLM: Bool = false
+        didAttemptLLM: Bool = false,
+        llmTrace: HistoryLLMTrace? = nil,
+        decisionMergeText: String? = nil
     ) -> DualEngineOutcome {
         DualEngineOutcome(
             result: .usable(text: text, completeness: req.completeness),
@@ -232,7 +264,26 @@ public enum DualEnginePostProcessor {
             llmMs: llmMs,
             strategyLabel: label,
             candidateTerms: terms,
-            didAttemptLLM: didAttemptLLM
+            didAttemptLLM: didAttemptLLM,
+            realtimeText: req.rt,
+            batchText: req.batch,
+            llmTrace: llmTrace,
+            decisionMergeText: decisionMergeText
+        )
+    }
+
+    static func makeLLMTrace(from result: CleanupResult, fallbackModel: String?) -> HistoryLLMTrace {
+        let cleanedText: String? = switch result.outcome {
+        case .cleaned, .decisionSelected:
+            result.text.isEmpty ? nil : result.text
+        case .rawFallback, .skipped:
+            nil
+        }
+        return HistoryLLMTrace(
+            model: result.model ?? (result.outcome == .skipped ? nil : fallbackModel),
+            outcome: result.outcome.rawValue,
+            cleanedText: cleanedText,
+            latencyMs: result.outcome == .skipped ? nil : result.latencyMs
         )
     }
 

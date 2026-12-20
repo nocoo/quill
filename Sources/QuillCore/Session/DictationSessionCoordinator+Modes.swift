@@ -1,24 +1,6 @@
 import Foundation
 
 extension DictationSessionCoordinator {
-    public func recordLatencyMetrics(_ metrics: RealtimeLatencyMetrics) {
-        lastLatencyMetrics = metrics
-        recentLatencyMetrics.append(metrics)
-        if recentLatencyMetrics.count > Self.maxRecentLatencySamples {
-            recentLatencyMetrics.removeFirst(recentLatencyMetrics.count - Self.maxRecentLatencySamples)
-        }
-    }
-
-    public func recordRealtimeMetrics(_ metrics: RealtimeLatencyMetrics, forToken token: UInt64) {
-        guard let info = activeMetricsSession, info.token == token else { return }
-        if info.mode == .hybrid {
-            pendingRealtimeMetrics = metrics
-            return
-        }
-        activeMetricsSession = nil
-        recordLatencyMetrics(metrics)
-    }
-
     func beginBatchOnlySession(config: QuillConfig, isLatched: Bool) {
         teardownSession(reason: .superseded, clearSnapshot: false, shortcutDisposition: .none)
         let base = capturedSnapshot ?? snapshotProvider()
@@ -93,7 +75,7 @@ extension DictationSessionCoordinator {
         let config = configProvider()
         guard case .usable(let rawText, let completeness) = result,
               let postProcessor, config.llmEnabled else {
-            return await handleRealtimeResult(result, token: token)
+            return await handleUnrefinedRealtimeResult(result, token: token, config: config)
         }
         let cleanedInput = TextNormalizer.cleanRealtimeOutput(rawText)
         guard !cleanedInput.isEmpty else {
@@ -102,6 +84,42 @@ extension DictationSessionCoordinator {
         guard claimToken(&fastClaimedTokens, token) else {
             return .deniedNoWrite(.cancelled)
         }
+        return await runRealtimeCleanup(
+            cleanedInput: cleanedInput,
+            completeness: completeness,
+            postProcessor: postProcessor,
+            config: config,
+            token: token
+        )
+    }
+
+    private func handleUnrefinedRealtimeResult(
+        _ result: RealtimeTranscriptResult,
+        token: UInt64,
+        config: QuillConfig
+    ) async -> InsertionOutcome {
+        let rtText: String? = if case .usable(let text, _) = result {
+            TextNormalizer.cleanRealtimeOutput(text)
+        } else {
+            nil
+        }
+        let trace = SessionHistoryTrace(
+            engineMode: .rtOnly,
+            strategyLabel: "RT",
+            realtimeText: rtText,
+            llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
+            willRunHotwordDecision: config.llmEnabled
+        )
+        return await handleRealtimeResult(result, token: token, historyTrace: trace)
+    }
+
+    private func runRealtimeCleanup(
+        cleanedInput: String,
+        completeness: RealtimeCompleteness,
+        postProcessor: any TranscriptPostProcessor,
+        config: QuillConfig,
+        token: UInt64
+    ) async -> InsertionOutcome {
         let cleaned = await postProcessor.cleanup(
             rtText: cleanedInput,
             batchText: nil,
@@ -122,11 +140,19 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         guard !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
+        let trace = SessionHistoryTrace(
+            engineMode: .rtOnly,
+            strategyLabel: cleaned.outcome == .cleaned ? "RT+LLM" : "RT",
+            realtimeText: cleanedInput,
+            llmTrace: DualEnginePostProcessor.makeLLMTrace(from: cleaned, fallbackModel: config.llmModel),
+            willRunHotwordDecision: config.llmEnabled
+        )
         return await handleRealtimeResult(
             .usable(text: finalText, completeness: completeness),
             proposedTerms: cleaned.candidateTerms,
             needsFastPass: false,
-            token: token
+            token: token,
+            historyTrace: trace
         )
     }
 
@@ -325,114 +351,33 @@ extension DictationSessionCoordinator {
             llmMs: outcome.llmMs,
             strategyLabel: outcome.strategyLabel
         ))
+        let trace = SessionHistoryTrace(
+            engineMode: isHybrid ? .hybrid : .batchOnly,
+            strategyLabel: outcome.strategyLabel,
+            realtimeText: outcome.realtimeText,
+            batchText: outcome.batchText,
+            llmTrace: outcome.llmTrace,
+            decisionMergeText: outcome.decisionMergeText,
+            willRunHotwordDecision: config.llmEnabled
+        )
         return await handleRealtimeResult(
             outcome.result,
             proposedTerms: outcome.candidateTerms,
             needsFastPass: !ranFast,
-            token: token
-        )
-    }
-
-    func captureSkipWaitCommitSynchronously() -> PendingSkipWaitCommit? {
-        guard activeCommandContext == nil else { return nil }
-        let text = TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined)
-        let token = realtimeSessionToken
-        guard !text.isEmpty else {
-            resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: "已跳过等待 · 暂无实时文本", tone: .info, geometry: geometryProvider())
-            return nil
-        }
-        guard claimToken(&claimedInsertTokens, token) else {
-            return nil
-        }
-        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
-        let rtMetrics = pendingRealtimeMetrics
-        let ownsFast = claimToken(&fastClaimedTokens, token)
-        teardownSession(reason: .committedPreview, clearSnapshot: true, shortcutDisposition: .finish)
-        return PendingSkipWaitCommit(
             token: token,
-            text: text,
-            captured: captured,
-            rtMetrics: rtMetrics,
-            ownsFast: ownsFast,
-            insertID: activeInsertID
+            historyTrace: trace
         )
-    }
-
-    public func executeSkipWaitCommit(_ pending: PendingSkipWaitCommit) async -> InsertionOutcome {
-        guard pending.insertID == activeInsertID else {
-            return .deniedNoWrite(.cancelled)
-        }
-        let outcome = await performInsertion(
-            text: pending.text,
-            capturedOverride: pending.captured,
-            ownerInsertID: pending.insertID
-        )
-        if pending.insertID == activeInsertID {
-            recordLatencyMetrics(RealtimeLatencyMetrics(
-                connectMs: pending.rtMetrics?.connectMs ?? 0,
-                firstTextMs: pending.rtMetrics?.firstTextMs,
-                finishMs: 0,
-                reusedConnection: pending.rtMetrics?.reusedConnection ?? false,
-                strategyLabel: "RT即刻上屏"
-            ))
-            presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
-        }
-        if pending.ownsFast && configProvider().llmEnabled {
-            scheduleHotwordExtraction(from: pending.text, proposedTerms: [], needsFastPass: true, token: pending.token)
-        }
-        return outcome
-    }
-
-    public func commitStreamingPreviewNow() async -> InsertionOutcome {
-        if let pending = takePendingSkipWaitCommit() {
-            return await executeSkipWaitCommit(pending)
-        }
-        guard let captured = captureSkipWaitCommitSynchronously() else {
-            return .deniedNoWrite(.cancelled)
-        }
-        return await executeSkipWaitCommit(captured)
-    }
-
-    func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
-        Task { [weak self] in
-            do {
-                try await client.start()
-                await MainActor.run {
-                    guard let self, token == self.realtimeSessionToken else { return }
-                    self.islandVM.isConnecting = false
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self, token == self.realtimeSessionToken else { return }
-                    self.islandVM.isConnecting = false
-                    if self.activeEngineMode == .hybrid && self.batchClientFactory != nil {
-                        self.islandVM.isBatchFallback = true
-                        Task { await client.abort() }
-                        return
-                    }
-                    let msg = Self.formatRealtimeError("\(error)", apiKey: self.activeSessionAPIKey)
-                    if case .refining = self.currentShortcutState {
-                        self.realtimeStartError = msg
-                        Task { await client.abort() }
-                        return
-                    }
-                    self.abortToIdle()
-                    self.realtimeStartError = msg
-                    _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
-                    self.onPhaseChanged?()
-                }
-            }
-        }
     }
 
     func handleRealtimeResult(
         _ result: RealtimeTranscriptResult,
         proposedTerms: [String] = [],
         needsFastPass: Bool = true,
-        token: UInt64? = nil
+        token: UInt64? = nil,
+        historyTrace: SessionHistoryTrace? = nil
     ) async -> InsertionOutcome {
         let resolvedToken = token ?? realtimeSessionToken
+        let fallbackMode = activeEngineMode ?? configProvider().engineMode
         switch result {
         case .usable(let rawText, let completeness):
             let text = TextNormalizer.cleanRealtimeOutput(rawText)
@@ -441,7 +386,13 @@ extension DictationSessionCoordinator {
                 _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
                 return .deniedNoWrite(.cancelled)
             }
-            if tryDispatchTriggerWord(text: text) {
+            let effectiveTrace = historyTrace ?? SessionHistoryTrace(
+                engineMode: fallbackMode,
+                strategyLabel: fallbackMode.rawValue,
+                realtimeText: text,
+                willRunHotwordDecision: configProvider().llmEnabled
+            )
+            if tryDispatchTriggerWord(text: text, trace: effectiveTrace) {
                 return .deniedNoWrite(.cancelled)
             }
             guard claimToken(&claimedInsertTokens, resolvedToken) else {
@@ -454,12 +405,14 @@ extension DictationSessionCoordinator {
                 return .deniedNoWrite(.cancelled)
             }
             resetActiveSessionState()
+            let entryID = recordSessionHistory(finalText: text, outcome: outcome, trace: effectiveTrace)
             presentInsertionFeedback(outcome: outcome, text: text, partialWarning: completeness == .partial)
             scheduleHotwordExtraction(
                 from: text,
                 proposedTerms: proposedTerms,
                 needsFastPass: needsFastPass,
-                token: resolvedToken
+                token: resolvedToken,
+                historyEntryID: entryID
             )
             return outcome
         case .empty:
@@ -472,25 +425,5 @@ extension DictationSessionCoordinator {
             _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         }
-    }
-
-    private func makeBatchClient(config: QuillConfig) -> (any BatchTranscriptionClient)? {
-        guard let credentialProvider, let batchClientFactory else { return nil }
-        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
-        guard let apiKey = creds.apiKey, !apiKey.isEmpty else { return nil }
-        let phrases = vocabularyProvider?() ?? []
-        return batchClientFactory(MaiBatchConfig(baseURL: creds.baseURL, apiKey: apiKey, phrases: phrases))
-    }
-
-    private func runOptionalBatch(
-        wavData: Data?,
-        client: (any BatchTranscriptionClient)?
-    ) async -> (RealtimeTranscriptResult, Int?) {
-        guard let wavData, !wavData.isEmpty, let client else {
-            return (.empty, nil)
-        }
-        let start = Date()
-        let result = await client.transcribe(wavData: wavData)
-        return (result, max(0, Int(Date().timeIntervalSince(start) * 1_000.0)))
     }
 }

@@ -19,6 +19,7 @@ public final class SettingsViewModel {
     public private(set) var vocabularyMappings: [VocabularyMapping] = []
     public private(set) var hotwordStatusText: String = "暂无提取记录"
     public private(set) var availableMicrophones: [AudioInputDeviceInfo] = []
+    public internal(set) var historyEntries: [DictationHistoryEntry] = []
     public internal(set) var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
     public internal(set) var magpieReachable: Bool?
     public internal(set) var isCheckingMagpie = false
@@ -36,13 +37,14 @@ public final class SettingsViewModel {
 
     private let store: any QuillConfigStoreProviding
     private let hotwordStore: (any HotwordStoreProviding)?
+    let historyStore: (any HistoryStoreProviding)?
     private let onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)?
     private let onConfigUpdated: ((QuillConfig) -> Void)?
     private let onVocabularyUpdated: ((HotwordVocabulary) -> Void)?
     private let permissionsReader: @Sendable () -> PermissionsSnapshot
-    private let micRequester: @Sendable () -> Void
-    private let axPrompter: @Sendable () -> Void
-    private let openSettings: @Sendable (PermissionAction) -> Void
+    let micRequester: @Sendable () -> Void
+    let axPrompter: @Sendable () -> Void
+    let openSettings: @Sendable (PermissionAction) -> Void
     private let credentialProvider: (any LarkyCredentialProviding)?
     private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
     private let diagnosticProvider: (@Sendable () -> String)?
@@ -60,12 +62,14 @@ public final class SettingsViewModel {
         credentialProvider: (any LarkyCredentialProviding)? = nil,
         onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)? = nil,
         hotwordStore: (any HotwordStoreProviding)? = nil,
+        historyStore: (any HistoryStoreProviding)? = nil,
         onConfigUpdated: ((QuillConfig) -> Void)? = nil,
         onVocabularyUpdated: ((HotwordVocabulary) -> Void)? = nil,
         microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])? = nil
     ) {
         self.store = store
         self.hotwordStore = hotwordStore
+        self.historyStore = historyStore
         self.onShortcutChanged = onShortcutChanged
         self.onConfigUpdated = onConfigUpdated
         self.onVocabularyUpdated = onVocabularyUpdated
@@ -86,6 +90,7 @@ public final class SettingsViewModel {
         if let savedConfig { onShortcutChanged?(savedConfig.primaryShortcut, savedConfig.commandShortcut) }
         refreshCredentialStatus()
         refreshHotwords()
+        refreshHistory()
         refreshMicrophones()
     }
 
@@ -93,6 +98,7 @@ public final class SettingsViewModel {
         applyStoredConfig((try? store.loadConfig()) ?? config, reloading: true)
         refreshPermissions()
         refreshHotwords()
+        refreshHistory()
         refreshMicrophones()
         refreshLaunchAtLogin()
     }
@@ -277,6 +283,9 @@ public final class SettingsViewModel {
         if previous.primaryShortcut != updated.primaryShortcut || previous.commandShortcut != updated.commandShortcut {
             onShortcutChanged?(updated.primaryShortcut, updated.commandShortcut)
         }
+        if previous.historyLimit != updated.historyLimit {
+            refreshHistory()
+        }
     }
 
     public func saveLarkyAPIKey(_ rawKey: String) {
@@ -328,29 +337,5 @@ public final class SettingsViewModel {
     private func invalidateProbe() {
         probeGeneration &+= 1
         probeReport = nil
-    }
-
-    public func handleMicrophoneButton() {
-        let machine = PermissionsStateMachine(initial: permissions)
-        switch machine.actionForMicrophoneButton() {
-        case .requestMicrophoneAccess:
-            micRequester()
-        case .openMicrophoneSettings:
-            openSettings(.openMicrophoneSettings)
-        default:
-            break
-        }
-        refreshPermissions()
-    }
-
-    public func handleAccessibilityButton() {
-        let machine = PermissionsStateMachine(initial: permissions)
-        switch machine.actionForAccessibilityButton() {
-        case .promptAccessibilityTrust:
-            axPrompter()
-        default:
-            break
-        }
-        refreshPermissions()
     }
 }

@@ -15,7 +15,7 @@ struct QuillModelsTests {
         #expect(cfg.primaryShortcut == .defaultPrimary)
         #expect(cfg.commandShortcut == .defaultCommand)
         #expect(cfg.doubleTapLatchEnabled == true)
-        #expect(cfg.historyLimit == 50)
+        #expect(cfg.historyLimit == 100)
         try cfg.validate()
     }
 

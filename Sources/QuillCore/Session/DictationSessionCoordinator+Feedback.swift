@@ -21,7 +21,8 @@ extension DictationSessionCoordinator {
                 message: detail.message,
                 tone: detail.tone,
                 geometry: geometryProvider(),
-                copyableText: text
+                copyableText: text,
+                persistent: true
             )
         }
     }
@@ -63,64 +64,109 @@ extension DictationSessionCoordinator {
         return "实时识别失败 · \(ErrorSanitizer.redact(raw, apiKey: apiKey).prefix(40))"
     }
 
+    private struct HotwordExtractionRequest: Sendable {
+        let text: String
+        let proposedTerms: [String]
+        let needsFastPass: Bool
+        let postProcessor: any TranscriptPostProcessor
+        let config: QuillConfig
+        let existing: [String]
+        let mappings: [VocabularyMapping]
+        let historyEntryID: UUID?
+        let hotwordCB: (@MainActor ([String]) -> Void)?
+        let statusCB: (@MainActor (String) -> Void)?
+        let historyDecisionCB: (@MainActor (UUID, [String], [String], String) -> Void)?
+    }
+
     func scheduleHotwordExtraction(
         from text: String,
         proposedTerms: [String],
         needsFastPass: Bool,
-        token: UInt64
+        token: UInt64,
+        historyEntryID: UUID? = nil
     ) {
         let config = configProvider()
-        guard config.llmEnabled, let postProcessor, let onHotwordsExtracted else { return }
+        let hotwordCB = onHotwordsExtracted
+        let historyDecisionCB = onHistoryDecisionUpdated
+        let hasSink = hotwordCB != nil || historyDecisionCB != nil
+        guard config.llmEnabled, let postProcessor, hasSink else { return }
         guard claimToken(&shadowOwnerTokens, token) else { return }
-        let existing = vocabularyProvider?() ?? []
-        let mappings = vocabularyMappingsProvider?() ?? []
-        let statusCB = onHotwordStatus
+        let request = HotwordExtractionRequest(
+            text: text,
+            proposedTerms: proposedTerms,
+            needsFastPass: needsFastPass,
+            postProcessor: postProcessor,
+            config: config,
+            existing: vocabularyProvider?() ?? [],
+            mappings: vocabularyMappingsProvider?() ?? [],
+            historyEntryID: historyEntryID,
+            hotwordCB: hotwordCB,
+            statusCB: onHotwordStatus,
+            historyDecisionCB: historyDecisionCB
+        )
         Task.detached(priority: .utility) {
-            guard !Task.isCancelled else { return }
-            var workingText = text
-            var terms = proposedTerms
-            if needsFastPass {
-                let fast = await postProcessor.cleanup(
-                    rtText: nil,
-                    batchText: text,
-                    config: config,
-                    vocabulary: existing,
-                    mappings: mappings
-                )
-                guard !Task.isCancelled else { return }
-                if !fast.text.isEmpty { workingText = fast.text }
-                terms.append(contentsOf: fast.candidateTerms)
-            }
-            let candidates = MagpieCleanupClient.mergeHotwordCandidates(
-                proposed: terms,
-                transcript: workingText,
-                existing: existing
-            )
-            guard !candidates.isEmpty else {
-                await MainActor.run { statusCB?("上次提取：未发现新候选热词") }
-                return
-            }
-            let extracted = await postProcessor.extractHotwords(
-                from: workingText,
-                candidates: candidates,
-                config: config
+            await Self.runHotwordExtraction(request)
+        }
+    }
+
+    private static func runHotwordExtraction(_ req: HotwordExtractionRequest) async {
+        guard !Task.isCancelled else { return }
+        var workingText = req.text
+        var terms = req.proposedTerms
+        if req.needsFastPass {
+            let fast = await req.postProcessor.cleanup(
+                rtText: nil,
+                batchText: req.text,
+                config: req.config,
+                vocabulary: req.existing,
+                mappings: req.mappings
             )
             guard !Task.isCancelled else { return }
+            if !fast.text.isEmpty { workingText = fast.text }
+            terms.append(contentsOf: fast.candidateTerms)
+        }
+        let candidates = MagpieCleanupClient.mergeHotwordCandidates(
+            proposed: terms,
+            transcript: workingText,
+            existing: req.existing
+        )
+        guard !candidates.isEmpty else {
             await MainActor.run {
-                if !extracted.isEmpty {
-                    onHotwordsExtracted(extracted)
+                req.statusCB?("上次提取：未发现新候选热词")
+                if let entryID = req.historyEntryID {
+                    req.historyDecisionCB?(entryID, [], [], "未发现候选热词")
                 }
-                let detail = extracted.isEmpty ? "Decision 未保留" : extracted.joined(separator: ", ")
-                statusCB?("上次提取：候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）")
+            }
+            return
+        }
+        let extracted = await req.postProcessor.extractHotwords(
+            from: workingText,
+            candidates: candidates,
+            config: req.config
+        )
+        guard !Task.isCancelled else { return }
+        await MainActor.run {
+            if !extracted.isEmpty { req.hotwordCB?(extracted) }
+            let detail = extracted.isEmpty ? "Decision 未保留" : extracted.joined(separator: ", ")
+            let summary = "候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）"
+            req.statusCB?("上次提取：\(summary)")
+            if let entryID = req.historyEntryID {
+                req.historyDecisionCB?(entryID, candidates, extracted, summary)
             }
         }
     }
 
-    func tryDispatchTriggerWord(text: String) -> Bool {
+    func tryDispatchTriggerWord(text: String, trace: SessionHistoryTrace? = nil) -> Bool {
         guard let executor = triggerCommandExecutor,
               let match = TriggerWordMatcher.match(transcript: text, rules: configProvider().triggerWords) else {
             return false
         }
+        let effectiveTrace = trace ?? SessionHistoryTrace(
+            engineMode: activeEngineMode ?? configProvider().engineMode,
+            kind: .trigger,
+            strategyLabel: "触发词「\(match.rule.phrase)」",
+            realtimeText: text
+        )
         lastTranscript = match.payload
         resetActiveSessionState()
         let phrase = match.rule.phrase
@@ -134,6 +180,13 @@ extension DictationSessionCoordinator {
         Task { @MainActor [weak self] in
             let result = await executor.execute(rule: match.rule, payload: match.payload)
             guard let self else { return }
+            self.recordTriggerHistory(
+                phrase: phrase,
+                payload: match.payload,
+                trace: effectiveTrace,
+                succeeded: result.succeeded,
+                detail: result.detail
+            )
             if result.succeeded {
                 _ = self.islandVM.showFeedback(
                     message: "已发送至「\(phrase)」",
@@ -147,11 +200,64 @@ extension DictationSessionCoordinator {
                     message: "触发「\(phrase)」失败 · \(reason)",
                     tone: .error,
                     geometry: self.geometryProvider(),
-                    copyableText: match.payload
+                    copyableText: match.payload,
+                    persistent: true
                 )
             }
             onCompleted?()
         }
         return true
+    }
+
+    func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
+        Task { [weak self] in
+            do {
+                try await client.start()
+                await MainActor.run {
+                    guard let self, token == self.realtimeSessionToken else { return }
+                    self.islandVM.isConnecting = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self, token == self.realtimeSessionToken else { return }
+                    self.islandVM.isConnecting = false
+                    if self.activeEngineMode == .hybrid && self.batchClientFactory != nil {
+                        self.islandVM.isBatchFallback = true
+                        Task { await client.abort() }
+                        return
+                    }
+                    let msg = Self.formatRealtimeError("\(error)", apiKey: self.activeSessionAPIKey)
+                    if case .refining = self.currentShortcutState {
+                        self.realtimeStartError = msg
+                        Task { await client.abort() }
+                        return
+                    }
+                    self.abortToIdle()
+                    self.realtimeStartError = msg
+                    _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
+                    self.onPhaseChanged?()
+                }
+            }
+        }
+    }
+
+    func makeBatchClient(config: QuillConfig) -> (any BatchTranscriptionClient)? {
+        guard let credentialProvider, let batchClientFactory else { return nil }
+        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
+        guard let apiKey = creds.apiKey, !apiKey.isEmpty else { return nil }
+        let phrases = vocabularyProvider?() ?? []
+        return batchClientFactory(MaiBatchConfig(baseURL: creds.baseURL, apiKey: apiKey, phrases: phrases))
+    }
+
+    func runOptionalBatch(
+        wavData: Data?,
+        client: (any BatchTranscriptionClient)?
+    ) async -> (RealtimeTranscriptResult, Int?) {
+        guard let wavData, !wavData.isEmpty, let client else {
+            return (.empty, nil)
+        }
+        let start = Date()
+        let result = await client.transcribe(wavData: wavData)
+        return (result, max(0, Int(Date().timeIntervalSince(start) * 1_000.0)))
     }
 }

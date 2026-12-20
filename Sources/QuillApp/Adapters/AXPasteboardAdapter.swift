@@ -26,8 +26,9 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         let snap = liveSnapshot(includeText: false)
         let winFlag = snap.windowToken != nil ? "y" : "n"
         let elemFlag = snap.elementToken != nil ? "y" : "n"
+        let neFlag = snap.isConfirmedNonEditable ? "y" : "n"
         lastDiagnostic = "\(outcome) \(lastSelectionDiagnostic) pid=\(snap.pid) role=\(lastObservedRole)"
-            + " win=\(winFlag) elem=\(elemFlag)"
+            + " win=\(winFlag) elem=\(elemFlag) ne=\(neFlag)"
             + " ax=\(snap.accessibilityTrusted) post=\(snap.postEventAccess)"
     }
 
@@ -43,7 +44,10 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         let gen = generationProvider()
         let trusted = AXIsProcessTrusted()
         let postEvent = CGPreflightPostEventAccess()
-        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let pid = frontmost?.processIdentifier ?? 0
+        let bundleID = frontmost?.bundleIdentifier ?? ""
+        let isSelfApp = pid == ProcessInfo.processInfo.processIdentifier
         if IsSecureEventInputEnabled() {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: true, trusted: trusted, postEvent: postEvent)
         }
@@ -52,47 +56,57 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
         }
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
+        let winToken = Self.windowToken(appElement: appElement)
+        let base = Self.emptySnapshot(
+            gen: gen,
+            pid: pid,
+            windowToken: winToken,
+            blocked: false,
+            trusted: trusted,
+            postEvent: postEvent
+        )
         var focusedRef: CFTypeRef?
         let focusErr = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
         guard focusErr == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
             lastObservedRole = "none(\(focusErr.rawValue))"
-            return Self.emptySnapshot(gen: gen, pid: pid, blocked: false, trusted: trusted, postEvent: postEvent)
+            let nonEditable = winToken == nil || isSelfApp || bundleID == "com.apple.finder"
+            return Self.withNonEditable(base, nonEditable)
         }
         let element = unsafeDowncast(focused, to: AXUIElement.self)
         AXUIElementSetMessagingTimeout(element, 0.5)
-        lastObservedRole = Self.stringAttribute(element, kAXRoleAttribute as CFString) ?? "unknown"
+        let role = Self.stringAttribute(element, kAXRoleAttribute as CFString) ?? "unknown"
+        lastObservedRole = role
         if Self.stringAttribute(element, kAXSubroleAttribute as CFString) == "AXSecureTextField" {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: true, trusted: trusted, postEvent: postEvent)
         }
-        let obs = includeText ? Self.readObservation(element: element) : .opaqueUnsupported
-        return TargetIdentitySnapshot(
-            capturedGeneration: gen,
-            pid: pid,
-            windowToken: Self.windowToken(appElement: appElement),
-            elementToken: "\(CFHash(element))",
-            securityBlocked: false,
-            accessibilityTrusted: trusted,
-            postEventAccess: postEvent,
-            axObservation: obs
+        return Self.makeFocusedSnapshot(
+            element: element,
+            role: role,
+            bundleID: bundleID,
+            base: base,
+            includeText: includeText
         )
     }
 
     private static func emptySnapshot(
         gen: UInt64,
         pid: Int32,
+        windowToken: String? = nil,
         blocked: Bool,
         trusted: Bool,
-        postEvent: Bool
+        postEvent: Bool,
+        isConfirmedNonEditable: Bool = false
     ) -> TargetIdentitySnapshot {
         TargetIdentitySnapshot(
             capturedGeneration: gen,
             pid: pid,
-            windowToken: nil,
+            windowToken: windowToken,
             elementToken: nil,
             securityBlocked: blocked,
             accessibilityTrusted: trusted,
             postEventAccess: postEvent,
-            axObservation: .opaqueUnsupported
+            axObservation: .opaqueUnsupported,
+            isConfirmedNonEditable: isConfirmedNonEditable
         )
     }
 
@@ -367,5 +381,77 @@ extension AXPasteboardAdapter {
         var valueRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &valueRef) == .success else { return nil }
         return valueRef as? String
+    }
+
+    static func withNonEditable(_ base: TargetIdentitySnapshot, _ nonEditable: Bool) -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: base.capturedGeneration,
+            pid: base.pid,
+            windowToken: base.windowToken,
+            elementToken: base.elementToken,
+            securityBlocked: base.securityBlocked,
+            accessibilityTrusted: base.accessibilityTrusted,
+            postEventAccess: base.postEventAccess,
+            axObservation: base.axObservation,
+            isConfirmedNonEditable: nonEditable
+        )
+    }
+
+    static func makeFocusedSnapshot(
+        element: AXUIElement,
+        role: String,
+        bundleID: String,
+        base: TargetIdentitySnapshot,
+        includeText: Bool
+    ) -> TargetIdentitySnapshot {
+        let isSelfApp = base.pid == ProcessInfo.processInfo.processIdentifier
+        let nonEditable = isConfirmedNonEditable(
+            element: element,
+            role: role,
+            isSelfApp: isSelfApp,
+            bundleID: bundleID
+        )
+        return TargetIdentitySnapshot(
+            capturedGeneration: base.capturedGeneration,
+            pid: base.pid,
+            windowToken: base.windowToken,
+            elementToken: "\(CFHash(element))",
+            securityBlocked: false,
+            accessibilityTrusted: base.accessibilityTrusted,
+            postEventAccess: base.postEventAccess,
+            axObservation: includeText ? readObservation(element: element) : .opaqueUnsupported,
+            isConfirmedNonEditable: nonEditable
+        )
+    }
+
+    private static let confirmedNonEditableRoles: Set<String> = [
+        "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+        "AXSlider", "AXSegmentedControl", "AXToolbar", "AXTabGroup", "AXImage",
+        "AXStaticText", "AXLink", "AXMenu", "AXMenuBar", "AXMenuItem",
+        "AXDisclosureTriangle", "AXOutline", "AXTable", "AXList", "AXRow",
+        "AXBrowser", "AXIcon"
+    ]
+
+    static func isConfirmedNonEditable(
+        element: AXUIElement,
+        role: String,
+        isSelfApp: Bool,
+        bundleID: String
+    ) -> Bool {
+        if isElementDisabled(element) { return true }
+        if isSelfApp || bundleID == "com.apple.finder" {
+            return !isEditableCommandTarget(element: element)
+        }
+        guard confirmedNonEditableRoles.contains(role) else { return false }
+        return !isEditableCommandTarget(element: element)
+    }
+
+    private static func isElementDisabled(_ element: AXUIElement) -> Bool {
+        var enabledRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabledRef) == .success,
+              let flag = enabledRef as? Bool else {
+            return false
+        }
+        return !flag
     }
 }

@@ -68,4 +68,61 @@ extension SettingsViewModel {
     public func requestRemoteInputMonitoring() {
         remoteInputMonitoringRequester?()
     }
+
+    public func refreshHistory() {
+        do {
+            historyEntries = try historyStore?.loadHistory() ?? []
+        } catch {
+            statusMessage = "读取历史记录失败 · \(error)"
+        }
+    }
+
+    public func applyHistoryEntries(_ entries: [DictationHistoryEntry]) {
+        historyEntries = entries
+    }
+
+    public func removeHistoryEntry(id: UUID) {
+        guard let historyStore else { return }
+        do {
+            historyEntries = try historyStore.removeHistory(id: id)
+            statusMessage = nil
+        } catch {
+            statusMessage = "删除历史记录失败 · \(error)"
+        }
+    }
+
+    public func clearHistory() {
+        guard let historyStore else { return }
+        do {
+            try historyStore.clearHistory()
+            historyEntries = []
+            statusMessage = nil
+        } catch {
+            statusMessage = "清空历史记录失败 · \(error)"
+        }
+    }
+
+    public func handleMicrophoneButton() {
+        let machine = PermissionsStateMachine(initial: permissions)
+        switch machine.actionForMicrophoneButton() {
+        case .requestMicrophoneAccess:
+            micRequester()
+        case .openMicrophoneSettings:
+            openSettings(.openMicrophoneSettings)
+        default:
+            break
+        }
+        refreshPermissions()
+    }
+
+    public func handleAccessibilityButton() {
+        let machine = PermissionsStateMachine(initial: permissions)
+        switch machine.actionForAccessibilityButton() {
+        case .promptAccessibilityTrust:
+            axPrompter()
+        default:
+            break
+        }
+        refreshPermissions()
+    }
 }

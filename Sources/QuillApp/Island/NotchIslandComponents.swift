@@ -145,6 +145,7 @@ struct IslandTranscript: View {
 }
 
 struct IslandCopyButton: View {
+    var label = "复制"
     let action: () -> Void
     @State private var copied = false
 
@@ -153,10 +154,11 @@ struct IslandCopyButton: View {
             action()
             copied = true
         } label: {
-            Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(copied ? "已复制" : label, systemImage: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(copied ? IslandPalette.mint : .white)
-                .frame(width: 76, height: 24)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 74, minHeight: 24)
                 .islandControl()
         }
         .buttonStyle(.plain)

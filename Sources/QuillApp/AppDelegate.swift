@@ -260,31 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return coordinator
     }
 
-    private func bindCoordinatorCallbacks(_ coordinator: DictationSessionCoordinator) {
-        coordinator.onHotwordsExtracted = { [weak self] terms in
-            guard let self else { return }
-            if let updated = try? self.store.updateVocabulary({ $0.merge(terms) }) {
-                self.snapshotCache.setVocabulary(updated)
-            }
-            self.activeSettingsVM?.refreshHotwords()
-        }
-        coordinator.onHotwordStatus = { [weak self] status in
-            self?.lastHotwordStatusText = status
-            self?.activeSettingsVM?.updateHotwordStatus(status)
-        }
-        coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
-        coordinator.onTriggerCompleted = { [weak self] in
-            guard let self else { return }
-            self.islandController.presentIfNeeded()
-            self.islandController.scheduleToastDismiss(toastGeneration: self.coordinator.islandVM.toastGeneration)
-        }
-        coordinator.onAutoStopTriggered = { [weak self] in
-            guard let self, self.isAudioRunning else { return }
-            self.handleShortcut(.uiStopTap)
-        }
-    }
-
-    private func syncSessionControls() {
+    func syncSessionControls() {
         if case .feedback = coordinator.islandVM.phase {
             presentStartFailure()
         } else {

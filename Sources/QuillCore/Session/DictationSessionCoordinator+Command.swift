@@ -48,13 +48,7 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         guard config.llmEnabled, let postProcessor else {
-            resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(
-                message: "指令模式需要启用本机精校",
-                tone: .warning,
-                geometry: geometryProvider()
-            )
-            return .deniedNoWrite(.cancelled)
+            return cancelCommandFeedback("指令模式需要启用本机精校", tone: .warning)
         }
         let input = CommandCleanupInput(
             instructionRT: rtClean.isEmpty ? nil : rtClean,
@@ -71,16 +65,25 @@ extension DictationSessionCoordinator {
         let label = ctx.isExplicitCommand ? "选区指令" : "选区感知"
         recordCommandMetrics(startedAt: startedAt, batchMs: batchMs, llmMs: res.latencyMs, label: label)
         guard res.outcome == .cleaned, !res.text.isEmpty else {
-            resetActiveSessionState(reason: .cancelled)
             let msg = res.failureReason.map { "指令执行失败（\($0)）· 已保留原选区" } ?? "指令执行失败 · 已保留原选区"
-            _ = islandVM.showFeedback(
-                message: msg,
-                tone: .error,
-                geometry: geometryProvider()
-            )
-            return .deniedNoWrite(.cancelled)
+            return cancelCommandFeedback(msg, tone: .error)
         }
-        return await deliverCommandResult(res.text, context: ctx, token: token)
+        let trace = SessionHistoryTrace(
+            engineMode: activeEngineMode ?? config.engineMode,
+            kind: .command,
+            strategyLabel: label,
+            realtimeText: rtClean.isEmpty ? nil : rtClean,
+            batchText: batchClean.isEmpty ? nil : batchClean,
+            selectedSourceText: ctx.selectedText,
+            llmTrace: DualEnginePostProcessor.makeLLMTrace(from: res, fallbackModel: config.llmModel)
+        )
+        return await deliverCommandResult(res.text, context: ctx, token: token, trace: trace)
+    }
+
+    private func cancelCommandFeedback(_ message: String, tone: FeedbackTone) -> InsertionOutcome {
+        resetActiveSessionState(reason: .cancelled)
+        _ = islandVM.showFeedback(message: message, tone: tone, geometry: geometryProvider())
+        return .deniedNoWrite(.cancelled)
     }
 
     private func recordCommandMetrics(startedAt: Date, batchMs: Int?, llmMs: Int?, label: String) {
@@ -99,7 +102,8 @@ extension DictationSessionCoordinator {
     private func deliverCommandResult(
         _ resultText: String,
         context: CommandTargetContext,
-        token: UInt64
+        token: UInt64,
+        trace: SessionHistoryTrace
     ) async -> InsertionOutcome {
         let mode: InsertionMode
         if context.allowsVerifiedPasteReplace {
@@ -109,11 +113,13 @@ extension DictationSessionCoordinator {
         } else {
             resetActiveSessionState()
             lastTranscript = resultText
+            recordSessionHistory(finalText: resultText, outcome: .heldClipboardCommandPreview, trace: trace)
             _ = islandVM.showFeedback(
                 message: "只读选区已生成 · 点击复制",
                 tone: .info,
                 geometry: geometryProvider(),
-                copyableText: resultText
+                copyableText: resultText,
+                persistent: true
             )
             return .heldClipboardCommandPreview
         }
@@ -132,6 +138,7 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         resetActiveSessionState()
+        recordSessionHistory(finalText: resultText, outcome: outcome, trace: trace)
         presentInsertionFeedback(outcome: outcome, text: resultText, partialWarning: false)
         return outcome
     }

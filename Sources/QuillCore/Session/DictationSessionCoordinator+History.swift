@@ -1,0 +1,260 @@
+import Foundation
+
+struct SessionHistoryTrace: Sendable {
+    let engineMode: EngineMode
+    let kind: HistoryEntryKind
+    let strategyLabel: String
+    let realtimeText: String?
+    let batchText: String?
+    let selectedSourceText: String?
+    let llmTrace: HistoryLLMTrace?
+    let decisionMergeText: String?
+    let willRunHotwordDecision: Bool
+
+    init(
+        engineMode: EngineMode,
+        kind: HistoryEntryKind = .dictation,
+        strategyLabel: String,
+        realtimeText: String? = nil,
+        batchText: String? = nil,
+        selectedSourceText: String? = nil,
+        llmTrace: HistoryLLMTrace? = nil,
+        decisionMergeText: String? = nil,
+        willRunHotwordDecision: Bool = false
+    ) {
+        self.engineMode = engineMode
+        self.kind = kind
+        self.strategyLabel = strategyLabel
+        self.realtimeText = realtimeText
+        self.batchText = batchText
+        self.selectedSourceText = selectedSourceText
+        self.llmTrace = llmTrace
+        self.decisionMergeText = decisionMergeText
+        self.willRunHotwordDecision = willRunHotwordDecision
+    }
+}
+
+extension DictationSessionCoordinator {
+    public func recordLatencyMetrics(_ metrics: RealtimeLatencyMetrics) {
+        lastLatencyMetrics = metrics
+        recentLatencyMetrics.append(metrics)
+        if recentLatencyMetrics.count > Self.maxRecentLatencySamples {
+            recentLatencyMetrics.removeFirst(recentLatencyMetrics.count - Self.maxRecentLatencySamples)
+        }
+    }
+
+    public func recordRealtimeMetrics(_ metrics: RealtimeLatencyMetrics, forToken token: UInt64) {
+        guard let info = activeMetricsSession, info.token == token else { return }
+        if info.mode == .hybrid {
+            pendingRealtimeMetrics = metrics
+            return
+        }
+        activeMetricsSession = nil
+        recordLatencyMetrics(metrics)
+    }
+
+    @discardableResult
+    func recordSessionHistory(
+        finalText: String,
+        outcome: InsertionOutcome,
+        trace: SessionHistoryTrace
+    ) -> UUID? {
+        if case .deniedNoWrite(.securityBlocked) = outcome {
+            return nil
+        }
+        let config = configProvider()
+        guard config.historyLimit > 0 else { return nil }
+        let statusInfo = Self.insertionHistoryStatus(for: outcome)
+        let decisionTrace = makeInitialDecisionTrace(trace: trace, llmEnabled: config.llmEnabled)
+        let entry = DictationHistoryEntry(
+            engineMode: trace.engineMode,
+            kind: trace.kind,
+            strategyLabel: trace.strategyLabel,
+            finalText: finalText,
+            realtimeText: trace.realtimeText,
+            batchText: trace.batchText,
+            selectedSourceText: trace.selectedSourceText,
+            llmTrace: trace.llmTrace,
+            decisionTrace: decisionTrace,
+            insertionStatus: statusInfo.label,
+            insertionSucceeded: statusInfo.succeeded,
+            latencySummary: lastLatencyMetrics?.summaryText
+        )
+        onHistoryRecorded?(entry)
+        return entry.id
+    }
+
+    func recordTriggerHistory(
+        phrase: String,
+        payload: String,
+        trace: SessionHistoryTrace,
+        succeeded: Bool,
+        detail: String
+    ) {
+        let config = configProvider()
+        guard config.historyLimit > 0 else { return }
+        let statusLabel = succeeded
+            ? "已发送至「\(phrase)」"
+            : "触发失败 · \(detail.isEmpty ? "执行异常" : detail)"
+        let entry = DictationHistoryEntry(
+            engineMode: trace.engineMode,
+            kind: .trigger,
+            strategyLabel: "触发词「\(phrase)」",
+            finalText: payload,
+            realtimeText: trace.realtimeText,
+            batchText: trace.batchText,
+            llmTrace: trace.llmTrace,
+            decisionTrace: makeInitialDecisionTrace(
+                trace: trace,
+                llmEnabled: config.llmEnabled,
+                allowHotwordDecision: false
+            ),
+            insertionStatus: statusLabel,
+            insertionSucceeded: succeeded,
+            latencySummary: lastLatencyMetrics?.summaryText
+        )
+        onHistoryRecorded?(entry)
+    }
+
+    private func makeInitialDecisionTrace(
+        trace: SessionHistoryTrace,
+        llmEnabled: Bool,
+        allowHotwordDecision: Bool = true
+    ) -> HistoryDecisionTrace {
+        let hasDecisionSink = onHotwordsExtracted != nil || onHistoryDecisionUpdated != nil
+        let canRunHotwordDecision = allowHotwordDecision
+            && trace.willRunHotwordDecision
+            && llmEnabled
+            && postProcessor != nil
+            && hasDecisionSink
+        let status: String
+        if canRunHotwordDecision {
+            status = "Decision 筛选中…"
+        } else if trace.decisionMergeText != nil {
+            status = "已完成双擎选句"
+        } else if !llmEnabled {
+            status = "未启用"
+        } else {
+            status = "未触发"
+        }
+        return HistoryDecisionTrace(
+            mergeResultText: trace.decisionMergeText,
+            hotwordCandidates: [],
+            keptHotwords: [],
+            statusSummary: status
+        )
+    }
+
+    static func insertionHistoryStatus(for outcome: InsertionOutcome) -> (label: String, succeeded: Bool) {
+        switch outcome {
+        case .insertedAX, .pastedHID:
+            return ("已插入", true)
+        case .deniedNoWrite(let reason):
+            return (denialHistoryLabel(for: reason), false)
+        case .abortedModifiersHeld:
+            return ("修饰键未松开 · 未插入", false)
+        case .heldOnClipboardUnverified:
+            return ("输入框未确认写入", false)
+        case .heldClipboardCommandPreview:
+            return ("只读选区 · 待复制", false)
+        case .heldHistoryOversizedClipboard:
+            return ("剪贴板过大 · 未插入", false)
+        case .abortedClipboardOverwritten:
+            return ("剪贴板已变更 · 未插入", false)
+        }
+    }
+
+    private static func denialHistoryLabel(for reason: WriteDenialReason) -> String {
+        switch reason {
+        case .securityBlocked:
+            return "安全输入已锁定"
+        case .targetFocusChanged, .targetSnapshotDrifted:
+            return "焦点已切换 · 未插入"
+        case .unknownTarget:
+            return "未检测到输入框 · 未插入"
+        case .permissionMissing:
+            return "缺少辅助功能权限 · 未插入"
+        case .commandReplacementUnprovable:
+            return "未能验证原选区 · 未插入"
+        case .cancelled:
+            return "已取消"
+        }
+    }
+
+    func captureSkipWaitCommitSynchronously() -> PendingSkipWaitCommit? {
+        guard activeCommandContext == nil else { return nil }
+        let text = TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined)
+        let token = realtimeSessionToken
+        guard !text.isEmpty else {
+            resetActiveSessionState(reason: .cancelled)
+            _ = islandVM.showFeedback(message: "已跳过等待 · 暂无实时文本", tone: .info, geometry: geometryProvider())
+            return nil
+        }
+        guard claimToken(&claimedInsertTokens, token) else {
+            return nil
+        }
+        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
+        let rtMetrics = pendingRealtimeMetrics
+        let ownsFast = claimToken(&fastClaimedTokens, token)
+        teardownSession(reason: .committedPreview, clearSnapshot: true, shortcutDisposition: .finish)
+        return PendingSkipWaitCommit(
+            token: token,
+            text: text,
+            captured: captured,
+            rtMetrics: rtMetrics,
+            ownsFast: ownsFast,
+            insertID: activeInsertID
+        )
+    }
+
+    public func executeSkipWaitCommit(_ pending: PendingSkipWaitCommit) async -> InsertionOutcome {
+        guard pending.insertID == activeInsertID else {
+            return .deniedNoWrite(.cancelled)
+        }
+        let outcome = await performInsertion(
+            text: pending.text,
+            capturedOverride: pending.captured,
+            ownerInsertID: pending.insertID
+        )
+        var historyEntryID: UUID?
+        if pending.insertID == activeInsertID {
+            recordLatencyMetrics(RealtimeLatencyMetrics(
+                connectMs: pending.rtMetrics?.connectMs ?? 0,
+                firstTextMs: pending.rtMetrics?.firstTextMs,
+                finishMs: 0,
+                reusedConnection: pending.rtMetrics?.reusedConnection ?? false,
+                strategyLabel: "RT即刻上屏"
+            ))
+            let trace = SessionHistoryTrace(
+                engineMode: configProvider().engineMode,
+                kind: .skipWait,
+                strategyLabel: "RT即刻上屏",
+                realtimeText: pending.text,
+                llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
+                willRunHotwordDecision: pending.ownsFast && configProvider().llmEnabled
+            )
+            historyEntryID = recordSessionHistory(finalText: pending.text, outcome: outcome, trace: trace)
+            presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
+        }
+        if pending.ownsFast && configProvider().llmEnabled {
+            scheduleHotwordExtraction(
+                from: pending.text,
+                proposedTerms: [],
+                needsFastPass: true,
+                token: pending.token,
+                historyEntryID: historyEntryID
+            )
+        }
+        return outcome
+    }
+
+    public func commitStreamingPreviewNow() async -> InsertionOutcome {
+        if let pending = takePendingSkipWaitCommit() {
+            return await executeSkipWaitCommit(pending)
+        }
+        guard let captured = captureSkipWaitCommitSynchronously() else {
+            return .deniedNoWrite(.cancelled)
+        }
+        return await executeSkipWaitCommit(captured)
+    }
+}

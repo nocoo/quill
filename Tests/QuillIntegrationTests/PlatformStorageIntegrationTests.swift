@@ -89,4 +89,34 @@ struct PlatformStorageIntegrationTests {
         let finalConfig = try store.loadConfig()
         #expect(finalConfig.historyLimit == 20)
     }
+
+    @Test("persists and updates dictation history entries under quill.lock with 0600 permissions")
+    func historyIntegrationPersistence() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = QuillPaths(configDirectory: dir, isTestMode: true)
+        let store = FileLockAndAtomicStore(paths: paths)
+        let entry = DictationHistoryEntry(
+            engineMode: .hybrid,
+            strategyLabel: "Hybrid+LLM融合",
+            finalText: "最终输出",
+            realtimeText: "实时识别",
+            batchText: "批量转写",
+            llmTrace: HistoryLLMTrace(model: "group/fast", outcome: "cleaned", cleanedText: "最终输出"),
+            decisionTrace: HistoryDecisionTrace(statusSummary: "Decision 筛选中…"),
+            insertionStatus: "已插入",
+            insertionSucceeded: true
+        )
+        _ = try store.appendHistory(entry)
+        let updated = try store.updateHistoryDecision(
+            entryID: entry.id,
+            candidates: ["Quill"],
+            kept: ["Quill"],
+            statusSummary: "候选 1 → 保留 1（Quill）"
+        )
+        #expect(updated.count == 1)
+        #expect(updated[0].decisionTrace?.keptHotwords == ["Quill"])
+        let attrs = try FileManager.default.attributesOfItem(atPath: paths.historyFile.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+    }
 }

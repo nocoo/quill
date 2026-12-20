@@ -16,6 +16,7 @@ public struct TargetIdentitySnapshot: Sendable, Equatable {
     public let accessibilityTrusted: Bool
     public let postEventAccess: Bool
     public let axObservation: AXObservationState
+    public let isConfirmedNonEditable: Bool
 
     public init(
         capturedGeneration: UInt64,
@@ -25,7 +26,8 @@ public struct TargetIdentitySnapshot: Sendable, Equatable {
         securityBlocked: Bool,
         accessibilityTrusted: Bool,
         postEventAccess: Bool,
-        axObservation: AXObservationState
+        axObservation: AXObservationState,
+        isConfirmedNonEditable: Bool = false
     ) {
         self.capturedGeneration = capturedGeneration
         self.pid = pid
@@ -35,6 +37,7 @@ public struct TargetIdentitySnapshot: Sendable, Equatable {
         self.accessibilityTrusted = accessibilityTrusted
         self.postEventAccess = postEventAccess
         self.axObservation = axObservation
+        self.isConfirmedNonEditable = isConfirmedNonEditable
     }
 
     public func withGeneration(_ generation: UInt64) -> TargetIdentitySnapshot {
@@ -46,7 +49,8 @@ public struct TargetIdentitySnapshot: Sendable, Equatable {
             securityBlocked: securityBlocked,
             accessibilityTrusted: accessibilityTrusted,
             postEventAccess: postEventAccess,
-            axObservation: axObservation
+            axObservation: axObservation,
+            isConfirmedNonEditable: isConfirmedNonEditable
         )
     }
 }

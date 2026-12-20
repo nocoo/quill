@@ -29,6 +29,7 @@ public final class IslandViewModel {
     public var noAudioWarning = false
     public var outputLanguageBadge: String?
     public var pendingCopyText: String?
+    public var isPersistentFeedback = false
     public var elapsedSeconds = 0
     public var spectrum: AudioSpectrumFrame = .silence
     public var preview = RealtimeTranscriptPreview()
@@ -66,6 +67,7 @@ public final class IslandViewModel {
         self.noAudioWarning = false
         self.outputLanguageBadge = nil
         self.pendingCopyText = nil
+        self.isPersistentFeedback = false
         self.elapsedSeconds = 0
         self.preview = RealtimeTranscriptPreview()
         self.spectrum = .silence
@@ -77,7 +79,8 @@ public final class IslandViewModel {
         message: String,
         tone: FeedbackTone,
         geometry: IslandVisualGeometry?,
-        copyableText: String? = nil
+        copyableText: String? = nil,
+        persistent: Bool = false
     ) -> UInt64 {
         mountGeneration &+= 1
         toastGeneration &+= 1
@@ -90,8 +93,19 @@ public final class IslandViewModel {
         self.isCommandMode = false
         self.selectedTextCount = nil
         self.noAudioWarning = false
-        self.pendingCopyText = copyableText.flatMap { $0.isEmpty ? nil : $0 }
+        let normalizedCopy = copyableText.flatMap { $0.isEmpty ? nil : $0 }
+        self.pendingCopyText = normalizedCopy
+        self.isPersistentFeedback = persistent && normalizedCopy != nil
         return toastGeneration
+    }
+
+    public func dismissFeedback() {
+        guard case .feedback = phase else { return }
+        toastGeneration &+= 1
+        mountGeneration &+= 1
+        phase = .hidden
+        pendingCopyText = nil
+        isPersistentFeedback = false
     }
 
     public func beginCollapse() -> UInt64 {
@@ -114,6 +128,7 @@ public final class IslandViewModel {
         noAudioWarning = false
         outputLanguageBadge = nil
         pendingCopyText = nil
+        isPersistentFeedback = false
         spectrum = .silence
         preview = RealtimeTranscriptPreview()
         return true
@@ -125,6 +140,7 @@ public final class IslandViewModel {
         }
         phase = .hidden
         pendingCopyText = nil
+        isPersistentFeedback = false
         return true
     }
 }

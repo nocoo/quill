@@ -219,7 +219,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         microphoneMode: MicrophoneMode = .autoBuiltIn,
         selectedMicrophoneUID: String? = nil,
         outputLanguage: OutputLanguage = .auto,
-        historyLimit: Int = 50,
+        historyLimit: Int = 100,
         triggerWords: [TriggerWordRule] = [],
         remoteControlEnabled: Bool = true,
         remoteVoiceKeyTarget: RemoteVoiceKeyTarget = .followPrimary,

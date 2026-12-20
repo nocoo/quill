@@ -8,6 +8,7 @@ final class NotchIslandController {
     private let modeProvider: () -> IslandDisplayMode
     private let onStopTapped: () -> Void
     private let onCopyTapped: () -> Void
+    private let onDismissTapped: () -> Void
     private var panel: NotchIslandPanel?
     private weak var hostingView: PassThroughHostingView<NotchIslandView>?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -16,12 +17,14 @@ final class NotchIslandController {
         vm: IslandViewModel,
         modeProvider: @escaping () -> IslandDisplayMode,
         onStopTapped: @escaping () -> Void,
-        onCopyTapped: @escaping () -> Void
+        onCopyTapped: @escaping () -> Void,
+        onDismissTapped: @escaping () -> Void
     ) {
         self.vm = vm
         self.modeProvider = modeProvider
         self.onStopTapped = onStopTapped
         self.onCopyTapped = onCopyTapped
+        self.onDismissTapped = onDismissTapped
     }
 
     func prewarmIfNeeded() {
@@ -93,7 +96,12 @@ final class NotchIslandController {
     private func mount(at origin: NSPoint) {
         let size = NSSize(width: NotchGeometryResolver.panelWidth, height: NotchGeometryResolver.panelHeight)
         let window = NotchIslandPanel(contentRect: NSRect(origin: origin, size: size))
-        let root = NotchIslandView(vm: vm, onStopTapped: onStopTapped, onCopyTapped: onCopyTapped) { [weak self] path in
+        let root = NotchIslandView(
+            vm: vm,
+            onStopTapped: onStopTapped,
+            onCopyTapped: onCopyTapped,
+            onDismissTapped: onDismissTapped
+        ) { [weak self] path in
             self?.hostingView?.hitPath = path
             self?.updateMousePassthrough()
         }
@@ -122,7 +130,16 @@ final class NotchIslandController {
         }
     }
 
+    func dismissFeedbackNow() {
+        vm.dismissFeedback()
+        panel?.ignoresMouseEvents = true
+        teardownAfterAnimation()
+    }
+
     func scheduleToastDismiss(toastGeneration: UInt64, after delaySeconds: Double? = nil) {
+        if delaySeconds == nil && vm.isPersistentFeedback {
+            return
+        }
         let delay = delaySeconds ?? (vm.pendingCopyText != nil ? 8.0 : 2.6)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.vm.finalizeToastIfCurrent(toastGeneration: toastGeneration) else { return }

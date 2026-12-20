@@ -99,12 +99,12 @@ struct SettingsTriggersPage: View {
     @ViewBuilder
     private var rulesList: some View {
         if vm.config.triggerWords.isEmpty {
-            ContentUnavailableView(
-                "还没有触发词",
-                systemImage: "terminal",
-                description: Text("添加触发词后，说「orca，帮我总结今天进度」即可直接调用 CLI 发送。")
+            QuillEmptyState(
+                symbol: "terminal",
+                title: "还没有触发词",
+                description: "添加触发词后，说「orca，帮我总结今天进度」即可直接调用 CLI 发送。",
+                minHeight: 220
             )
-            .frame(minHeight: 220)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("已配置")

@@ -414,6 +414,7 @@ private extension TextInsertionEngine {
         if captured.securityBlocked || live.securityBlocked { return .securityBlocked }
         if !live.accessibilityTrusted || (requirePostEvent && !live.postEventAccess) { return .permissionMissing }
         guard live.pid > 0, captured.pid > 0 else { return .unknownTarget }
+        if live.isConfirmedNonEditable { return .unknownTarget }
         if live.pid != captured.pid { return .targetFocusChanged }
         return checkElementIdentity(captured: captured, live: live, allowOpaque: allowOpaqueIdentityFallback)
     }
@@ -427,7 +428,9 @@ private extension TextInsertionEngine {
             || live.axObservation == .unreadableOrInconsistent
         if badObs && !allowOpaque { return .unknownTarget }
         if let cw = captured.windowToken, let lw = live.windowToken, cw != lw { return .targetFocusChanged }
+        if captured.windowToken != nil && live.windowToken == nil { return .targetFocusChanged }
         if let ce = captured.elementToken, let le = live.elementToken, ce != le { return .targetFocusChanged }
+        if captured.elementToken != nil && live.elementToken == nil { return .targetFocusChanged }
         if !allowOpaque && (captured.windowToken == nil || live.windowToken == nil
             || captured.elementToken == nil || live.elementToken == nil) { return .unknownTarget }
         return nil

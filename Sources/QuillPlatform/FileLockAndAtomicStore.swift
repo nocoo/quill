@@ -2,7 +2,11 @@ import Darwin
 import Foundation
 import QuillCore
 
-public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStoreProviding, HotwordStoreProviding {
+public final class FileLockAndAtomicStore:
+    @unchecked Sendable,
+    QuillConfigStoreProviding,
+    HotwordStoreProviding,
+    HistoryStoreProviding {
     public let paths: QuillPaths
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -29,6 +33,8 @@ public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStore
             try writeConfigUnlocked(config)
             if config.historyLimit == 0 {
                 try purgeHistoryFilesUnlocked()
+            } else {
+                try trimHistoryUnlocked(to: config.historyLimit)
             }
             return config
         }
@@ -55,6 +61,67 @@ public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStore
         try withExclusiveLock {
             try purgeHistoryFilesUnlocked()
         }
+    }
+
+    public func loadHistory() throws -> [DictationHistoryEntry] {
+        try withExclusiveLock {
+            try loadHistoryArchiveUnlocked().entries
+        }
+    }
+
+    @discardableResult
+    public func appendHistory(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry] {
+        try withExclusiveLock {
+            let limit = try loadConfigUnlocked().historyLimit
+            guard limit > 0 else {
+                try purgeHistoryFilesUnlocked()
+                return []
+            }
+            var archive = try loadHistoryArchiveUnlocked()
+            archive.append(entry, limit: limit)
+            try writeHistoryArchiveUnlocked(archive)
+            return archive.entries
+        }
+    }
+
+    @discardableResult
+    public func updateHistoryDecision(
+        entryID: UUID,
+        candidates: [String],
+        kept: [String],
+        statusSummary: String
+    ) throws -> [DictationHistoryEntry] {
+        try withExclusiveLock {
+            let limit = try loadConfigUnlocked().historyLimit
+            guard limit > 0 else {
+                try purgeHistoryFilesUnlocked()
+                return []
+            }
+            var archive = try loadHistoryArchiveUnlocked()
+            if archive.updateDecision(
+                entryID: entryID,
+                candidates: candidates,
+                kept: kept,
+                statusSummary: statusSummary
+            ) {
+                try writeHistoryArchiveUnlocked(archive)
+            }
+            return archive.entries
+        }
+    }
+
+    @discardableResult
+    public func removeHistory(id: UUID) throws -> [DictationHistoryEntry] {
+        try withExclusiveLock {
+            var archive = try loadHistoryArchiveUnlocked()
+            archive.remove(id: id)
+            try writeHistoryArchiveUnlocked(archive)
+            return archive.entries
+        }
+    }
+
+    public func clearHistory() throws {
+        try purgeHistoryFiles()
     }
 
     public func isConfigDirectoryHealthy() -> Bool {
@@ -119,6 +186,36 @@ public final class FileLockAndAtomicStore: @unchecked Sendable, QuillConfigStore
         }
         let data = try Data(contentsOf: paths.vocabularyFile)
         return (try? decoder.decode(HotwordVocabulary.self, from: data)) ?? HotwordVocabulary()
+    }
+
+    private func loadHistoryArchiveUnlocked() throws -> DictationHistoryArchive {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: paths.historyFile.path) else {
+            return DictationHistoryArchive()
+        }
+        let data = try Data(contentsOf: paths.historyFile)
+        do {
+            return try decoder.decode(DictationHistoryArchive.self, from: data)
+        } catch {
+            let stamp = Int64(Date().timeIntervalSince1970 * 1_000)
+            let backupName = "history.corrupt-\(stamp)-\(UUID().uuidString).json"
+            let backup = paths.configDirectory.appendingPathComponent(backupName)
+            try? manager.moveItem(at: paths.historyFile, to: backup)
+            return DictationHistoryArchive()
+        }
+    }
+
+    private func writeHistoryArchiveUnlocked(_ archive: DictationHistoryArchive) throws {
+        let data = try encoder.encode(archive)
+        try writeAtomicUnlocked(data: data, to: paths.historyFile, tempPrefix: ".history.tmp-")
+    }
+
+    private func trimHistoryUnlocked(to limit: Int) throws {
+        guard FileManager.default.fileExists(atPath: paths.historyFile.path) else { return }
+        var archive = try loadHistoryArchiveUnlocked()
+        guard archive.entries.count > limit else { return }
+        archive.trim(to: limit)
+        try writeHistoryArchiveUnlocked(archive)
     }
 
     private func writeConfigUnlocked(_ config: QuillConfig) throws {

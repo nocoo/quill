@@ -4,6 +4,47 @@ import QuillCore
 import QuillPlatform
 
 extension AppDelegate {
+    func bindCoordinatorCallbacks(_ coordinator: DictationSessionCoordinator) {
+        coordinator.onHotwordsExtracted = { [weak self] terms in
+            guard let self else { return }
+            if let updated = try? self.store.updateVocabulary({ $0.merge(terms) }) {
+                self.snapshotCache.setVocabulary(updated)
+            }
+            self.activeSettingsVM?.refreshHotwords()
+        }
+        coordinator.onHotwordStatus = { [weak self] status in
+            self?.lastHotwordStatusText = status
+            self?.activeSettingsVM?.updateHotwordStatus(status)
+        }
+        coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
+        coordinator.onTriggerCompleted = { [weak self] in
+            guard let self else { return }
+            self.islandController.presentIfNeeded()
+            self.islandController.scheduleToastDismiss(toastGeneration: self.coordinator.islandVM.toastGeneration)
+        }
+        coordinator.onAutoStopTriggered = { [weak self] in
+            guard let self, self.isAudioRunning else { return }
+            self.handleShortcut(.uiStopTap)
+        }
+        coordinator.onHistoryRecorded = { [weak self] entry in
+            guard let self else { return }
+            if let updated = try? self.store.appendHistory(entry) {
+                self.activeSettingsVM?.applyHistoryEntries(updated)
+            }
+        }
+        coordinator.onHistoryDecisionUpdated = { [weak self] entryID, candidates, kept, summary in
+            guard let self else { return }
+            if let updated = try? self.store.updateHistoryDecision(
+                entryID: entryID,
+                candidates: candidates,
+                kept: kept,
+                statusSummary: summary
+            ) {
+                self.activeSettingsVM?.applyHistoryEntries(updated)
+            }
+        }
+    }
+
     func makeIslandController() -> NotchIslandController {
         let cache = snapshotCache
         return NotchIslandController(
@@ -16,7 +57,10 @@ extension AppDelegate {
                 pb.clearContents()
                 pb.setString(text, forType: .string)
                 let toastGen = self.coordinator.islandVM.toastGeneration
-                self.islandController.scheduleToastDismiss(toastGeneration: toastGen, after: 0.65)
+                self.islandController.scheduleToastDismiss(toastGeneration: toastGen, after: 0.75)
+            },
+            onDismissTapped: { [weak self] in
+                self?.islandController.dismissFeedbackNow()
             }
         )
     }
@@ -99,6 +143,37 @@ extension AppDelegate {
         )
         hotkeyAdapter.updateRemoteTriggerKeyCode(resolved?.directTriggerKeyCode)
         remoteControlManager.updateConfiguration(cfg)
+    }
+
+    func attachSystemHooks(to vm: SettingsViewModel) {
+        let isTestMode = paths.isTestMode
+        vm.permissionsRefresher = { [weak self] in
+            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
+        }
+        vm.launchAtLoginReader = {
+            MainActor.assumeIsolated { LaunchAtLoginAdapter.status(isTestMode: isTestMode) }
+        }
+        vm.launchAtLoginSetter = { enabled in
+            try MainActor.assumeIsolated { try LaunchAtLoginAdapter.setEnabled(enabled, isTestMode: isTestMode) }
+        }
+        vm.magpieChecker = { config in
+            guard !isTestMode, config.llmEnabled else { return true }
+            return await Self.checkMagpieReachable(baseURL: config.llmBaseURL)
+        }
+        attachRemoteHooks(to: vm)
+    }
+
+    private static func checkMagpieReachable(baseURL: String) async -> Bool {
+        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(trimmed)/models") else { return false }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 1.5)
+        request.httpMethod = "GET"
+        do {
+            let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            return response is HTTPURLResponse
+        } catch {
+            return false
+        }
     }
 
     func attachRemoteHooks(to vm: SettingsViewModel) {

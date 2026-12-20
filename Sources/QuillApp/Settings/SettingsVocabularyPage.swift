@@ -97,17 +97,20 @@ struct SettingsVocabularyPage: View {
             }
         }
         if vm.hotwords.isEmpty && vm.vocabularyMappings.isEmpty {
-            ContentUnavailableView(
-                "还没有热词",
-                systemImage: "character.book.closed",
-                description: Text("在上方添加，或完成一次听写以自动提取。")
+            QuillEmptyState(
+                symbol: "character.book.closed",
+                title: "还没有热词",
+                description: "在上方添加常用人名或术语，或完成一次听写以自动提取。"
             )
-            .frame(minHeight: 240)
         } else if !vm.hotwords.isEmpty {
             hotwordHeader
             if matches.isEmpty {
-                ContentUnavailableView("未找到匹配的热词", systemImage: "magnifyingglass")
-                    .frame(minHeight: 160)
+                QuillEmptyState(
+                    symbol: "magnifyingglass",
+                    title: "未找到匹配的热词",
+                    description: "尝试更换关键词，或清空筛选条件查看全部热词。",
+                    minHeight: 180
+                )
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 10)], spacing: 10) {
                     ForEach(matches, id: \.self) { term in

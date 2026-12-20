@@ -46,6 +46,8 @@ public final class DictationSessionCoordinator {
     let triggerCommandExecutor: (any TriggerCommandExecuting)?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
+    public var onHistoryRecorded: (@MainActor (DictationHistoryEntry) -> Void)?
+    public var onHistoryDecisionUpdated: (@MainActor (UUID, [String], [String], String) -> Void)?
     public var onTriggerCompleted: (@MainActor () -> Void)?
     public var onAutoStopTriggered: (@MainActor () -> Void)?
     var endpointDetector = SpeechEndpointDetector()

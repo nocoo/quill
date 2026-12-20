@@ -380,6 +380,7 @@ extension AppDelegate {
             onBecomeKey: { [weak self] in
                 guard let self else { return }
                 self.refreshPermissionsAndReattach()
+                self.activeSettingsVM?.refreshHistory()
                 self.activeSettingsVM?.refreshLaunchAtLogin()
                 self.activeSettingsVM?.refreshRemoteStatus()
                 self.activeSettingsVM?.refreshMagpieStatus()
@@ -454,42 +455,12 @@ extension AppDelegate {
                 self?.syncRemoteControlConfiguration()
             },
             hotwordStore: store,
+            historyStore: store,
             onConfigUpdated: { [weak self] cfg in self?.snapshotCache.setConfig(cfg) },
             onVocabularyUpdated: { [weak self] vocab in self?.snapshotCache.setVocabulary(vocab) },
             microphonesReader: { AudioInputDeviceManager.listInputDevices() }
         )
         attachSystemHooks(to: vm)
         return vm
-    }
-
-    private func attachSystemHooks(to vm: SettingsViewModel) {
-        let isTestMode = paths.isTestMode
-        vm.permissionsRefresher = { [weak self] in
-            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
-        }
-        vm.launchAtLoginReader = {
-            MainActor.assumeIsolated { LaunchAtLoginAdapter.status(isTestMode: isTestMode) }
-        }
-        vm.launchAtLoginSetter = { enabled in
-            try MainActor.assumeIsolated { try LaunchAtLoginAdapter.setEnabled(enabled, isTestMode: isTestMode) }
-        }
-        vm.magpieChecker = { config in
-            guard !isTestMode, config.llmEnabled else { return true }
-            return await Self.checkMagpieReachable(baseURL: config.llmBaseURL)
-        }
-        attachRemoteHooks(to: vm)
-    }
-
-    private static func checkMagpieReachable(baseURL: String) async -> Bool {
-        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(trimmed)/models") else { return false }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 1.5)
-        request.httpMethod = "GET"
-        do {
-            let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
-            return response is HTTPURLResponse
-        } catch {
-            return false
-        }
     }
 }

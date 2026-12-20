@@ -22,6 +22,7 @@ struct NotchIslandView: View {
     let vm: IslandViewModel
     let onStopTapped: () -> Void
     let onCopyTapped: () -> Void
+    let onDismissTapped: () -> Void
     var onHitPathChange: (Path?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bounds = CGRect.zero
@@ -159,8 +160,24 @@ struct NotchIslandView: View {
     private var trailingWing: some View {
         switch vm.islandAction {
         case .copy:
-            IslandCopyButton(action: onCopyTapped)
+            HStack(spacing: 6) {
+                IslandCopyButton(
+                    label: vm.isPersistentFeedback ? "一键复制" : "复制",
+                    action: onCopyTapped
+                )
                 .id(vm.toastGeneration)
+                if vm.isPersistentFeedback {
+                    Button(action: onDismissTapped) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .frame(width: 24, height: 24)
+                            .islandControl()
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭悬浮提示")
+                    .accessibilityLabel("关闭悬浮提示")
+                }
+            }
         case .insertPreview:
             Label("立即上屏", systemImage: "return")
                 .font(.system(size: 11.5, weight: .semibold))
@@ -198,15 +215,24 @@ struct NotchIslandView: View {
                 .padding(.top, 5)
                 .padding(.bottom, 17)
         } else if case .feedback(let message, _) = vm.phase {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(message)
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(.white)
                 if let copyText = vm.pendingCopyText {
                     Text(copyText)
                         .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(2)
+                        .foregroundStyle(.white.opacity(0.88))
+                        .lineLimit(vm.isPersistentFeedback ? 4 : 2)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                        }
                 }
             }
             .lineSpacing(3)
