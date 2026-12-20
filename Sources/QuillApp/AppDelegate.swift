@@ -276,6 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.islandController.presentIfNeeded()
             self.islandController.scheduleToastDismiss(toastGeneration: self.coordinator.islandVM.toastGeneration)
         }
+        coordinator.onAutoStopTriggered = { [weak self] in
+            guard let self, self.isAudioRunning else { return }
+            self.handleShortcut(.uiStopTap)
+        }
     }
 
     private func syncSessionControls() {

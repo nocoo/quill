@@ -105,7 +105,6 @@ extension AppDelegate {
             recordWAV: needsWAV,
             microphoneMode: cfg.microphoneMode,
             selectedMicrophoneUID: cfg.selectedMicrophoneUID,
-            autoStopSilenceSeconds: cfg.autoStopSilenceSeconds,
             callbacks: callbacks
         )
         activeCaptureGeneration = gen
@@ -132,9 +131,10 @@ extension AppDelegate {
                 Task { @MainActor in self?.handleAudioStartResult(gen: gen, result: result) }
             },
             onSpectrum: { [weak self] gen, frame in
+                let now = ProcessInfo.processInfo.systemUptime
                 Task { @MainActor in
                     guard let self, gen == self.activeCaptureGeneration else { return }
-                    self.coordinator.updateSpectrum(frame)
+                    self.coordinator.updateSpectrum(frame, at: now)
                 }
             },
             onPCMChunk: { [weak self] gen, _ in
@@ -151,15 +151,6 @@ extension AppDelegate {
                 Task { @MainActor in
                     guard let self, gen == self.activeCaptureGeneration else { return }
                     self.coordinator.islandVM.noAudioWarning = warning
-                }
-            },
-            onSilenceStopReached: { [weak self] gen in
-                Task { @MainActor in
-                    guard let self,
-                          gen == self.activeCaptureGeneration,
-                          self.isAudioRunning,
-                          self.coordinator.currentShortcutState == .latchedListening else { return }
-                    self.handleShortcut(.uiStopTap)
                 }
             },
             onMaxDurationReached: { [weak self] gen in
@@ -228,10 +219,14 @@ extension AppDelegate {
     }
 
     private func handleElapsedTick() {
-        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - audioSessionStartUptime)
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = max(0, now - audioSessionStartUptime)
         let wholeSeconds = Int(elapsed)
         if wholeSeconds != coordinator.islandVM.elapsedSeconds {
             coordinator.islandVM.elapsedSeconds = wholeSeconds
+        }
+        if isAudioRunning {
+            coordinator.checkEndpointSilence(at: now)
         }
     }
 

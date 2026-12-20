@@ -99,7 +99,7 @@ struct SettingsShortcutsPage: View {
         let secs = vm.config.autoStopSilenceSeconds
         guard secs > 0 else { return "仅通过快捷键或停止按钮结束" }
         let label = secs == secs.rounded() ? "\(Int(secs))s" : String(format: "%.1fs", secs)
-        return "说话后连续静音 \(label) 自动结束"
+        return "综合人声频谱与实时文字静默 \(label) 自动结束"
     }
 
     private var activationDetail: String {

@@ -47,6 +47,8 @@ public final class DictationSessionCoordinator {
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
     public var onTriggerCompleted: (@MainActor () -> Void)?
+    public var onAutoStopTriggered: (@MainActor () -> Void)?
+    var endpointDetector = SpeechEndpointDetector()
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient
@@ -131,11 +133,38 @@ public final class DictationSessionCoordinator {
         activeEngineMode == .rtOnly || activeEngineMode == .batchOnly || activeEngineMode == .hybrid
     }
 
-    public func updateSpectrum(_ frame: AudioSpectrumFrame) {
+    public func updateSpectrum(_ frame: AudioSpectrumFrame, at timestamp: TimeInterval? = nil) {
         if case .listeningCompact = islandVM.phase {
             islandVM.spectrum = frame
         } else if case .listeningExpanded = islandVM.phase {
             islandVM.spectrum = frame
+        } else {
+            return
+        }
+        guard let timestamp else { return }
+        let isStreaming = isRealtimeSessionActive && !islandVM.isBatchFallback
+        let threshold = configProvider().autoStopSilenceSeconds
+        if endpointDetector.ingest(
+            frame: frame,
+            at: timestamp,
+            isStreamingMode: isStreaming,
+            thresholdSeconds: threshold
+        ), shortcutController.state == .latchedListening {
+            onAutoStopTriggered?()
+        }
+    }
+
+    public func checkEndpointSilence(at timestamp: TimeInterval) {
+        guard shortcutController.state == .latchedListening,
+              islandVM.phase == .listeningCompact || islandVM.phase == .listeningExpanded else { return }
+        let isStreaming = isRealtimeSessionActive && !islandVM.isBatchFallback
+        let threshold = configProvider().autoStopSilenceSeconds
+        if endpointDetector.checkTimeout(
+            at: timestamp,
+            isStreamingMode: isStreaming,
+            thresholdSeconds: threshold
+        ) {
+            onAutoStopTriggered?()
         }
     }
 
@@ -332,6 +361,7 @@ extension DictationSessionCoordinator {
                 }
                 self.islandVM.isConnecting = false
                 self.islandVM.preview = prev
+                self.endpointDetector.recordStreamingText(prev.combined, at: ProcessInfo.processInfo.systemUptime)
                 if self.configProvider().showLiveTranscript && !prev.combined.isEmpty {
                     let changed = self.islandVM.phase != .listeningExpanded
                     self.islandVM.phase = .listeningExpanded
@@ -430,6 +460,7 @@ extension DictationSessionCoordinator {
         realtimeStartError = nil
         pendingRealtimeMetrics = nil
         activeMetricsSession = nil
+        endpointDetector.reset()
         if clearSnapshot {
             capturedSnapshot = nil
             pendingCommandProbe = nil
