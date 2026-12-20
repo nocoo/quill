@@ -3,6 +3,32 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.4.0] - 2026-12-20
+
+Minor feature release adding microphone selection, trigger words with safe direct CLI execution, restrained audio cues, automatic selection-aware voice commands across native/Electron/Chromium/Gecko apps, spectral + streaming endpoint auto-stop, and Settings/Menu Bar UI polish.
+
+### Added
+
+- **Microphone Selection (`autoBuiltIn` / `systemDefault` / `specific`)**: Added `AudioInputDeviceManager` and `HALInputSession` to inspect CoreAudio input devices, pin by UID with automatic fallback, prevent Bluetooth SCO/HFP quality drops, and expose device strategy controls in Settings.
+- **Trigger Words & Safe CLI Runner**: Added `TriggerWordRule` (up to 32 rules), `TriggerCommandRunner` (direct `Process` execution without shell, `{text}` placeholder or `stdin`, API-key scrubbing, timeouts), automatic hotword injection for enabled trigger phrases, and the `触发词` Settings management page.
+- **Selection-Aware Voice Commands**: Added automatic selection detection on the primary hotkey (plus explicit command shortcut), `AXManualAccessibility` / `AXEnhancedUserInterface` opt-in for Electron/Chromium/Gecko apps with `AXTextMarkerRange` fallback and `0.5s` messaging timeouts, `autoSelection` skip-wait protection during `.refining`, and verified paste replacement (`commandVerifiedSelectionPaste`).
+- **Spectral + Streaming Endpoint Auto-Stop**: Added `SpeechEndpointDetector` with online voice-template spectral calibration tied to streaming ASR updates and configurable `autoStopSilenceSeconds` (`关闭 / 1.5s / 2s / 3s / 5s`, default `3s`).
+- **Dictation Audio Cues**: Added restrained synthesized start/stop cues (`cue-start.wav`, `cue-stop.wav`), `AudioCueAdapter`, `scripts/generate-cues.py`, and Settings toggle + preview button.
+- **Release Packaging**: Added `scripts/package-release.sh` producing a drag-and-drop macOS `.dmg` (with `/Applications` symlink and install instructions), metadata-preserving `.zip` (`ditto`), and `SHA256SUMS.txt`.
+
+### Changed
+
+- **Settings Window & Menu Bar Consistency**: Switched Settings to a unified macOS toolbar (`toolbarStyle = .unified`, `titlebarSeparatorStyle = .none`) aligned with the sidebar logo/grid, aligned `PageHeader` below the `52 pt` toolbar so top-right buttons receive full hit area, added tactile visual feedback on `ToolbarAction` buttons (permission refresh spin/tint, honest prewarm state icons, copy checkmark), and aligned Menu Bar popover frosted glass (`.underWindowBackground` + `QuillTheme.canvas.opacity(0.46)`) and `.tint(QuillTheme.action)` with the main window.
+- **Island Selection Prompt & Stability**: Moved selection count badge below the hardware notch for clear readability on MacBook Pro displays, stopped fixed-height jitter across Settings pages (`触发词`, `热词词典`, `双擎与纠错`, `关于`, `ProbeButton`), and skipped empty-audio LLM cleanup passes.
+
+### Fixed
+
+- Fixed realtime tail truncation by padding trailing silence before final commit.
+- Smoothed Dynamic Island opening animation and corner reveal, warmed the panel proactively, and rebuilt the warm `NSPanel` on display/wake/session-activate notifications when idle.
+- Fixed editable selection replacement falling back to unprovable direct AX writes by routing through verified paste and surfacing `failureReason` diagnostics.
+- Fixed `SettingsRootView` unified toolbar overlap blocking clicks on the top-right `概览` buttons and fixed `ToolbarAction` missing feedback when state was already ready/warm.
+- Fixed delayed VS Code / Cursor accessibility tree opt-in and `.apiDisabled` / `AXSecureTextField` short-circuits.
+
 ## [0.3.0] - 2026-12-19
 
 First tagged release covering the full custom UI redesign, Echo safety/language adoption, brand logo integration, demo removal, atomic installer, and 7-round pre-release correctness/concurrency audit (`APPROVE` with zero P0/P1/P2 findings).
