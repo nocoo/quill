@@ -179,6 +179,30 @@ struct QuillModelsTests {
         #expect(QuillVersion.cliBundleIdentifier == "com.nocoo.quill.cli")
     }
 
+    @Test("QuillVersion shows DEV for local launches and semver when installed in Applications")
+    func versionDisplayLabel() {
+        let installedLabel = QuillVersion.displayLabel(
+            bundlePath: "/Applications/Quill.app",
+            homeDirectory: "/Users/me"
+        )
+        let userInstalledLabel = QuillVersion.displayLabel(
+            bundlePath: "/Users/me/Applications/Quill.app",
+            homeDirectory: "/Users/me/"
+        )
+        let localBuildLabel = QuillVersion.displayLabel(
+            bundlePath: "/Users/me/quill/build/release/Quill.app",
+            homeDirectory: "/Users/me"
+        )
+        let nonBundleLabel = QuillVersion.displayLabel(
+            bundlePath: "/Applications/Quill",
+            homeDirectory: "/Users/me"
+        )
+        #expect(installedLabel == "v\(QuillVersion.current)")
+        #expect(userInstalledLabel == "v\(QuillVersion.current)")
+        #expect(localBuildLabel == "DEV")
+        #expect(nonBundleLabel == "DEV")
+    }
+
     @Test("hotword vocabulary merges, deduplicates case-insensitively, caps at 500, removes, and clears")
     func hotwordVocabularyLifecycle() {
         var vocab = HotwordVocabulary(terms: ["Larky", "  ", "larky"])

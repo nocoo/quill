@@ -12,9 +12,9 @@ struct SettingsAboutPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             PageHeader("关于") {
-                Text("v\(QuillVersion.current)")
+                Text(QuillVersion.displayVersionText)
                     .font(QuillTheme.label.monospacedDigit())
-                    .foregroundStyle(QuillTheme.detail)
+                    .foregroundStyle(QuillVersion.isLocalDevLaunch ? QuillTheme.caution : QuillTheme.detail)
                     .padding(.horizontal, 12)
                     .frame(height: 30)
                     .background(QuillTheme.inset.opacity(0.75), in: Capsule())

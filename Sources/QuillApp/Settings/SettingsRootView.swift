@@ -113,9 +113,9 @@ private struct SettingsSidebar: View {
                 BrandLogoView(size: 42)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Quill").font(.system(size: 20, weight: .bold))
-                    Text("v\(QuillVersion.current)")
+                    Text(QuillVersion.displayVersionText)
                         .font(QuillTheme.caption.monospacedDigit())
-                        .foregroundStyle(QuillTheme.detail)
+                        .foregroundStyle(QuillVersion.isLocalDevLaunch ? QuillTheme.caution : QuillTheme.detail)
                 }
             }
             .padding(.leading, 6)

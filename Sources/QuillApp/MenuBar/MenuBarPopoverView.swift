@@ -87,7 +87,9 @@ struct MenuBarPopoverView: View {
             HStack(spacing: 12) {
                 Button { perform(.settings(.about)) } label: { Label("关于 Quill", systemImage: "info.circle") }
                 Spacer()
-                Text("v\(QuillVersion.current)").font(QuillTheme.caption).foregroundStyle(QuillTheme.detail)
+                Text(QuillVersion.displayVersionText)
+                    .font(QuillTheme.caption)
+                    .foregroundStyle(QuillVersion.isLocalDevLaunch ? QuillTheme.caution : QuillTheme.detail)
                 Button { perform(.quit) } label: { Label("退出", systemImage: "power") }
                     .keyboardShortcut("q")
             }

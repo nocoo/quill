@@ -46,3 +46,15 @@ enum LaunchAtLoginAdapter {
         }
     }
 }
+
+extension QuillVersion {
+    static var isLocalDevLaunch: Bool {
+        let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        return isLocalDevBundlePath(path, homeDirectory: NSHomeDirectory())
+    }
+
+    static var displayVersionText: String {
+        let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        return displayLabel(bundlePath: path, homeDirectory: NSHomeDirectory())
+    }
+}
