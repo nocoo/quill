@@ -104,7 +104,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 cp "$BIN_DIR/QuillApp" "$BIN_DIR/quill" "$TMP_B1/"
-strip -x "$TMP_B1/QuillApp" "$TMP_B1/quill"
+strip "$TMP_B1/QuillApp" "$TMP_B1/quill"
 bash "$ROOT_DIR/scripts/build.sh" --prebuilt-dir "$TMP_B1" --sign "$SIGN_IDENTITY"
 
 echo "==> Staging $INSTALL_APP..."

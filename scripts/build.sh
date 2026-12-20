@@ -57,14 +57,10 @@ cp "$CLI_BIN" "$MACOS_DIR/quill"
 chmod +x "$MACOS_DIR/QuillApp" "$MACOS_DIR/quill"
 
 if [[ -z "$PREBUILT_DIR" ]]; then
-    strip -x "$MACOS_DIR/QuillApp" "$MACOS_DIR/quill"
+    strip "$MACOS_DIR/QuillApp" "$MACOS_DIR/quill"
 fi
 
-ICONSET_TMP="$(mktemp -d /tmp/quill-iconset-XXXXXX)"
-ICONSET_DIR="${ICONSET_TMP}/AppIcon.iconset"
-trap 'rm -rf "$ICONSET_TMP"' EXIT
-swift "$SCRIPT_DIR/make-icon.swift" "$ICONSET_DIR"
-iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+swift "$SCRIPT_DIR/make-icon.swift" "$RESOURCES_DIR/AppIcon.icns"
 cp "$PROJECT_DIR/Sources/QuillApp/Resources/brand/"*.png "$RESOURCES_DIR/"
 cp "$PROJECT_DIR/Sources/QuillApp/Resources/sounds/"*.wav "$RESOURCES_DIR/"
 

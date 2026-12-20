@@ -3,6 +3,15 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.4.1] - 2026-12-20
+
+Patch release optimizing `arm64` bundle size without changing runtime behavior or architecture (zero new dependencies).
+
+### Changed
+
+- **Smaller `AppIcon.icns` (`773 KB` → `283 KB`)**: Updated `scripts/make-icon.swift` to write deduplicated `icns` slots directly (JPEG 2000 for `128–1024 px` Retina/high-DPI slots with alpha preserved, PNG for `16–64 px`), removing duplicate `ic09`/`ic14` and `ic08`/`ic13` payloads and dropping the intermediate `iconutil` round-trip in `scripts/build.sh`.
+- **Full Executable `strip` (`strip -x` → `strip`)**: Updated `scripts/build.sh`, `scripts/package-release.sh`, `scripts/install.sh`, `scripts/pre-push.sh`, and `quality-slots.yml` (`B1`) to remove non-essential global symbol table entries from `QuillApp` (`2.24 MB` → `2.04 MB`) and `quill` (`1.13 MB` → `0.93 MB`). Overall `Quill.app` drops from `4.22 MB` to `3.35 MB` (`-20.7%`); DMG `2.4 MB` → `1.9 MB`, zip `2.1 MB` → `1.6 MB`.
+
 ## [0.4.0] - 2026-12-20
 
 Minor feature release adding microphone selection, trigger words with safe direct CLI execution, restrained audio cues, automatic selection-aware voice commands across native/Electron/Chromium/Gecko apps, spectral + streaming endpoint auto-stop, and Settings/Menu Bar UI polish.

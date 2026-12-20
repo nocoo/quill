@@ -64,7 +64,7 @@ BIN_DIR="$(swift build -c release "${ARCH_FLAGS[@]}" --package-path "$PROJECT_DI
 PREBUILT="$TMP_DIR/bins"
 mkdir -p "$PREBUILT"
 cp "$BIN_DIR/QuillApp" "$BIN_DIR/quill" "$PREBUILT/"
-strip -x "$PREBUILT/QuillApp" "$PREBUILT/quill"
+strip "$PREBUILT/QuillApp" "$PREBUILT/quill"
 
 bash "$SCRIPT_DIR/build.sh" --prebuilt-dir "$PREBUILT" --sign "$SIGN_IDENTITY"
 

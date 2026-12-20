@@ -183,7 +183,7 @@ jobs:
           mkdir -p b1-bins
           cp "${BIN_DIR}/QuillApp" b1-bins/QuillApp
           cp "${BIN_DIR}/quill" b1-bins/quill
-          strip -x b1-bins/QuillApp b1-bins/quill
+          strip b1-bins/QuillApp b1-bins/quill
           chmod +x b1-bins/QuillApp b1-bins/quill
           app_size=$(stat -f%z b1-bins/QuillApp)
           test "$app_size" -lt 20000000
