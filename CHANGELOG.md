@@ -3,6 +3,21 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.4.2] - 2026-12-20
+
+Patch release adding an opt-in Launch at Login toggle, instant Accessibility permission re-checking without restart, and a branded Larky/Magpie setup guide with live Magpie reachability checks.
+
+### Added
+
+- **Launch at Login (Default Off)**: Added `LaunchAtLoginAdapter` (`SMAppService.mainApp`, disabled in `QUILL_TEST_MODE=1`) and `SettingsViewModel+System`, surfaced as「启动 → 开机自动启动」in `SettingsShortcutsPage` with a direct「打开登录项设置」shortcut when macOS requires approval.
+- **Branded Larky / Magpie Setup Guide**: Added `SetupGuideCard` (Quill logo, 3-tier Larky key resolution order, live Magpie status, copyable template command with no secrets, and `github.com/nocoo/quill#使用` link), shown in `SettingsOverviewPage` and `SettingsEnginePage` whenever Larky API Key is unset or Magpie is unreachable.
+- **Live Magpie Reachability Check**: Added `GET <llmBaseURL>/models` (`1.5s` timeout, skipped in `QUILL_TEST_MODE=1`), feeding honest `Magpie`/`Decision` indicators in `OverviewServices` and「Magpie 未连接」in `MenuBarPopoverView`.
+
+### Fixed
+
+- **Accessibility Permission Recheck Without Restart**: Switched `PermissionsAdapter` to `AXIsProcessTrustedWithOptions([promptKey: false])` and treated a live `.defaultTap` as proof of `postEventAccess` when WindowServer caches a stale negative `CGPreflightPostEventAccess()`; wired `permissionsRefresher` to `refreshPermissionsAndReattach()` and triggered rechecks on `SettingsWindowController.windowDidBecomeKey` and `applicationDidBecomeActive`.
+- Updated the `SettingsEnginePage` credential tooltip to document all three sources (Keychain `com.nocoo.quill` → `LARKY_API_KEY` env → `0600` `~/.config/larky/keys/quill.env`).
+
 ## [0.4.1] - 2026-12-20
 
 Patch release optimizing `arm64` bundle size without changing runtime behavior or architecture (zero new dependencies).
