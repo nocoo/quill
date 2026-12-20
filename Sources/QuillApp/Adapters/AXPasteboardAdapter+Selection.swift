@@ -72,6 +72,9 @@ extension AXPasteboardAdapter {
         if let direct = stringAttribute(element, kAXSelectedTextAttribute as CFString), !direct.isEmpty {
             return (direct, "axSel")
         }
+        if let marker = webMarkerSelection(from: element), !marker.isEmpty {
+            return (marker, "marker")
+        }
         if let range = selectedCFRange(from: element), range.length > 0 {
             if let param = stringForRange(element: element, range: range), !param.isEmpty {
                 return (param, "rangeParam")
@@ -84,6 +87,67 @@ extension AXPasteboardAdapter {
             return (appDirect, "appSel")
         }
         return nil
+    }
+
+    private static func webMarkerSelection(from element: AXUIElement) -> String? {
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextMarkerRangeAttribute as CFString,
+            &rangeRef
+        ) == .success,
+              let range = rangeRef,
+              CFGetTypeID(range) == AXTextMarkerRangeGetTypeID() else {
+            return nil
+        }
+        var outRef: CFTypeRef?
+        let err = AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXStringForTextMarkerRangeParameterizedAttribute as CFString,
+            range,
+            &outRef
+        )
+        guard err == .success else { return nil }
+        return outRef as? String
+    }
+
+    static func warmAccessibilityTreeIfNeeded(for app: NSRunningApplication?) {
+        guard AXIsProcessTrusted(), let app, !app.isTerminated else { return }
+        let kind = appAccessibilityKind(for: app)
+        guard kind.isElectronOrChromium else { return }
+        let pid = app.processIdentifier
+        DispatchQueue.global(qos: .utility).async {
+            let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, 0.5)
+            // Chromium/Electron build their accessibility trees lazily; opt in before the user hits the hotkey.
+            _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            if kind.isChromium {
+                _ = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            }
+        }
+    }
+
+    static func appAccessibilityKind(for app: NSRunningApplication) -> (isElectronOrChromium: Bool, isChromium: Bool) {
+        let bundleID = app.bundleIdentifier ?? ""
+        let isChromium = chromiumBrowserBundleIDs.contains { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
+        let isElectron = isChromium || isElectronBundle(url: app.bundleURL)
+        return (isElectron, isChromium)
+    }
+
+    private static let chromiumBrowserBundleIDs: [String] = [
+        "com.google.Chrome",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "com.vivaldi.Vivaldi",
+        "org.chromium.Chromium",
+        "company.thebrowser.Browser",
+        "com.operasoftware.Opera"
+    ]
+
+    private static func isElectronBundle(url: URL?) -> Bool {
+        guard let url else { return false }
+        let framework = url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
+        return FileManager.default.fileExists(atPath: framework.path)
     }
 
     private static func selectedCFRange(from element: AXUIElement) -> CFRange? {

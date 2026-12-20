@@ -313,12 +313,19 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
 extension AXPasteboardAdapter {
     static func currentFocusedContext() -> (app: AXUIElement, element: AXUIElement)? {
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 {
-            let appElement = AXUIElementCreateApplication(pid)
+        if let frontmost = NSWorkspace.shared.frontmostApplication, frontmost.processIdentifier > 0 {
+            let appElement = AXUIElementCreateApplication(frontmost.processIdentifier)
+            AXUIElementSetMessagingTimeout(appElement, 0.5)
+            // Ensure lazy Electron/Chromium trees are enabled even before the next app activation notification.
+            if Self.appAccessibilityKind(for: frontmost).isElectronOrChromium {
+                _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            }
             var focusedRef: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
             if err == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() {
-                return (appElement, unsafeDowncast(focused, to: AXUIElement.self))
+                let element = unsafeDowncast(focused, to: AXUIElement.self)
+                AXUIElementSetMessagingTimeout(element, 0.5)
+                return (appElement, element)
             }
         }
         let systemWide = AXUIElementCreateSystemWide()
@@ -329,9 +336,12 @@ extension AXPasteboardAdapter {
             return nil
         }
         let element = unsafeDowncast(focused, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(element, 0.5)
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
-        return (AXUIElementCreateApplication(pid), element)
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        return (appElement, element)
     }
 
     static func currentFocusedAXElement() -> AXUIElement? {

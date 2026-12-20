@@ -63,7 +63,12 @@ struct IslandPrompt: View {
         if vm.phase == .refining { return ("正在定稿…", IslandPalette.violet) }
         if vm.noAudioWarning { return ("未收到语音 · 请检查麦克风", IslandPalette.amber) }
         if !vm.spectrum.isAudioAlive { return ("麦克风无信号", IslandPalette.amber) }
-        if vm.isConnecting { return ("正在建立连接…", IslandPalette.sky) }
+        if vm.isConnecting {
+            if let count = vm.selectedTextCount {
+                return ("已选 \(count) 字 · 正在连接…", IslandPalette.ice)
+            }
+            return ("正在建立连接…", IslandPalette.sky)
+        }
         if vm.isBatchFallback { return ("实时中断 · 停止后转写", IslandPalette.amber) }
         if !vm.preview.isEmpty { return ("正在听写", IslandPalette.mint) }
         if let count = vm.selectedTextCount {

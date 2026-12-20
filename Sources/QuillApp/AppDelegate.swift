@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var isAudioRunning = false
     private var configDirWatcher: ConfigDirectoryWatcher?
     private var inputDeviceWatcher: InputDeviceWatcher?
+    private var appActivationObserver: NSObjectProtocol?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -80,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         syncPermissionPollTimer()
         startConfigDirectoryWatcher()
         startInputDeviceWatcher()
+        startAppActivationObserver()
+        AXPasteboardAdapter.warmAccessibilityTreeIfNeeded(for: NSWorkspace.shared.frontmostApplication)
         prewarmRealtimeIfNeeded()
         islandController.prewarmIfNeeded()
         audioCueAdapter.preload()
@@ -134,6 +137,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configDirWatcher = watcher
     }
 
+    private func startAppActivationObserver() {
+        stopAppActivationObserver()
+        appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            AXPasteboardAdapter.warmAccessibilityTreeIfNeeded(for: app)
+        }
+    }
+
+    private func stopAppActivationObserver() {
+        if let appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
+            self.appActivationObserver = nil
+        }
+    }
+
     private func stopConfigDirectoryWatcher() {
         configDirWatcher?.stop()
         configDirWatcher = nil
@@ -161,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopTimers()
         stopPermissionPollTimer()
         stopConfigDirectoryWatcher()
+        stopAppActivationObserver()
         inputDeviceWatcher?.stop()
         inputDeviceWatcher = nil
         deferredMuteTask?.cancel()
