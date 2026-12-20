@@ -165,11 +165,11 @@ sequenceDiagram
 
 ### 5.2 资源占用、二进制体积与分模式延迟硬预算
 
-以下指标以 **Apple Silicon（`arm64`）、已签名 `strip -x` Release 包、十进制字节（`1 MB = 1,000,000 B`）** 为统一测量口径，作为 `P1` 与真机放行的硬红线：
+以下指标以 **Apple Silicon（`arm64`）、已签名 `strip` Release 包、十进制字节（`1 MB = 1,000,000 B`）** 为统一测量口径，作为 `P1` 与真机放行的硬红线：
 
 | 类别 | 指标项 | 硬性预算目标 | 测量口径与架构保障机制 |
 | --- | --- | --- | --- |
-| **二进制体积** | `QuillApp`（`arm64`）Release 可执行文件 | **`< 20 MB`** (`20,000,000 B`) | 零第三方依赖、全矢量绘图/SF Symbols、`-Osize -Xlinker -dead_strip` + `strip -x`，`B1` 字节级硬校验。 |
+| **二进制体积** | `QuillApp`（`arm64`）Release 可执行文件 | **`< 20 MB`** (`20,000,000 B`) | 零第三方依赖、全矢量绘图/SF Symbols、`-Osize -Xlinker -dead_strip` + `strip`，`B1` 字节级硬校验。 |
 | **安装包体积** | 完整 `Quill.app`（含 `QuillApp` + `quill` + `.icns`） | **`< 20 MB`** (`20,000,000 B`) | 无冗余 Framework、无本地 ML 权重。 |
 | **空闲内存** | 启动静置及反复开关设置窗/完成 10 次会话后稳态 `phys_footprint` | **`< 25 MB`** | 空闲态 `AVAudioEngine == nil`、`NotchIslandPanel == nil`、`SettingsWindow == nil`；由 `footprint` / `proc_pid_rusage` 实测。 |
 | **峰值内存** | 最长 `5 min` 连续录音 + 双擎上传峰值 `phys_footprint` | **`< 45 MB`** | `PCMBufferAccumulator` 预留前导 44B WAV 头实现**原地零拷贝封装**（5 分钟单份 `9.6 MB` 缓冲，杜绝 PCM/WAV/Multipart 三份复制膨胀）；剪贴板快照接管上限 `16 MB`。 |
