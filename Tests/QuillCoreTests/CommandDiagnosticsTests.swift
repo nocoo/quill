@@ -346,6 +346,63 @@ struct CommandDiagnosticsTests {
         #expect(vm.magpieReachable == nil)
     }
 
+    @Test("MicrophoneSelectionResolver filters offline devices and ranks fallbacks")
+    func microphoneSmartFallbackAndOrdering() {
+        let devices = [
+            AudioInputDeviceInfo(uid: "dead", name: "Dead Mic", isBuiltIn: true, isDefault: false, isAlive: false),
+            AudioInputDeviceInfo(
+                uid: "bt",
+                name: "AirPods",
+                isBuiltIn: false,
+                isDefault: true,
+                transport: .bluetooth
+            ),
+            AudioInputDeviceInfo(
+                uid: "virt",
+                name: "BlackHole",
+                isBuiltIn: false,
+                isDefault: false,
+                transport: .virtual
+            ),
+            AudioInputDeviceInfo(
+                uid: "usb-hog",
+                name: "Hogged USB",
+                isBuiltIn: false,
+                isDefault: false,
+                transport: .wired,
+                isHoggedByOther: true
+            ),
+            AudioInputDeviceInfo(
+                uid: "usb",
+                name: "Studio USB",
+                isBuiltIn: false,
+                isDefault: false,
+                transport: .wired
+            )
+        ]
+        // Mac mini/Studio (no alive built-in): prefer non-hogged wired mic over Bluetooth default and virtual drivers.
+        let auto = MicrophoneSelectionResolver.orderedCandidates(mode: .autoBuiltIn, selectedUID: nil, devices: devices)
+        #expect(auto.candidates.map(\.uid) == ["usb", "bt", "virt", "usb-hog"])
+        #expect(!auto.primaryMissed)
+
+        let sys = MicrophoneSelectionResolver.resolve(mode: .systemDefault, selectedUID: nil, devices: devices)
+        #expect(sys.device?.uid == "bt" && sys.device?.isBluetooth == true)
+
+        let missing = MicrophoneSelectionResolver.orderedCandidates(
+            mode: .specific,
+            selectedUID: "dead",
+            devices: devices
+        )
+        #expect(missing.primaryMissed && missing.candidates.first?.uid == "usb")
+
+        let allDead = MicrophoneSelectionResolver.orderedCandidates(
+            mode: .specific,
+            selectedUID: "usb",
+            devices: [devices[0]]
+        )
+        #expect(allDead.candidates.isEmpty && allDead.primaryMissed)
+    }
+
     private func makeSnap(units: [UInt16], range: CheckedRange, directAX: Bool) -> TargetIdentitySnapshot {
         TargetIdentitySnapshot(
             capturedGeneration: 1,

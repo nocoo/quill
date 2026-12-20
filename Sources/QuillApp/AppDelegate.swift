@@ -36,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var isAudioRunning = false
     private var configDirWatcher: ConfigDirectoryWatcher?
     private var inputDeviceWatcher: InputDeviceWatcher?
-    private var appActivationObserver: NSObjectProtocol?
+    var appActivationObserver: NSObjectProtocol?
+    var sleepObserver: NSObjectProtocol?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -82,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startConfigDirectoryWatcher()
         startInputDeviceWatcher()
         startAppActivationObserver()
+        startSleepObserver()
         AXPasteboardAdapter.warmAccessibilityTreeIfNeeded(for: NSWorkspace.shared.frontmostApplication)
         prewarmRealtimeIfNeeded()
         islandController.prewarmIfNeeded()
@@ -97,11 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                let activeUID = self.audioAdapter.currentActiveDeviceUID(),
                !devices.contains(where: { $0.uid == activeUID }) {
                 self.finishSession()
-                let noticeGen = self.coordinator.islandVM.showTransientNotice("麦克风已断开 · 已自动收尾")
-                self.islandController.presentIfNeeded()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
-                    self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
-                }
+                self.showTransientAudioNotice("麦克风已断开 · 已自动收尾")
             }
         }
         watcher.start()
@@ -109,11 +107,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audioAdapter.onFallbackDevice = { [weak self] gen, fallbackName in
             Task { @MainActor [weak self] in
                 guard let self, gen == self.activeCaptureGeneration else { return }
-                let noticeGen = self.coordinator.islandVM.showTransientNotice("指定麦克风未连接 · 暂用 \(fallbackName)")
-                self.islandController.presentIfNeeded()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
-                    self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
-                }
+                self.showTransientAudioNotice("指定麦克风未连接 · 暂用 \(fallbackName)")
+            }
+        }
+        audioAdapter.onDeviceInterrupted = { [weak self] gen, reason in
+            Task { @MainActor [weak self] in
+                guard let self, gen == self.activeCaptureGeneration, self.isAudioRunning else { return }
+                self.finishSession()
+                self.showTransientAudioNotice(reason)
             }
         }
     }
@@ -169,11 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isAudioRunning || coordinator.currentShortcutState != .idle || coordinator.activeInsertionCount > 0 {
-            let noticeGen = coordinator.islandVM.showTransientNotice("正在听写，请先结束后再退出")
-            islandController.presentIfNeeded()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
-                self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
-            }
+            showTransientAudioNotice("正在听写，请先结束后再退出")
             return .terminateCancel
         }
         return .terminateNow
@@ -184,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopPermissionPollTimer()
         stopConfigDirectoryWatcher()
         stopAppActivationObserver()
+        stopSleepObserver()
         inputDeviceWatcher?.stop()
         inputDeviceWatcher = nil
         deferredMuteTask?.cancel()

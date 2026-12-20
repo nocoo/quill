@@ -244,6 +244,42 @@ extension AppDelegate {
         timer.resume()
     }
 
+    func startSleepObserver() {
+        stopSleepObserver()
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isAudioRunning || self.coordinator.currentShortcutState != .idle else { return }
+                if self.coordinator.currentShortcutState != .idle {
+                    self.handleShortcut(.escapeDown(isAutoRepeat: false))
+                } else {
+                    self.audioAdapter.abort()
+                    self.audioMuteAdapter.restoreIfNeeded()
+                    self.isAudioRunning = false
+                    self.refreshMenuBarIcon()
+                }
+            }
+        }
+    }
+
+    func stopSleepObserver() {
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+            self.sleepObserver = nil
+        }
+    }
+
+    func showTransientAudioNotice(_ message: String) {
+        let noticeGen = coordinator.islandVM.showTransientNotice(message)
+        islandController.presentIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+            self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
+        }
+    }
+
     func handleAppBecameActive() {
         refreshPermissionsAndReattach()
         activeSettingsVM?.refreshLaunchAtLogin()

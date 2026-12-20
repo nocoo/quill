@@ -46,6 +46,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private static let segmentMaxDurationMs = 15_000.0
     private static let speechRMSFloor: Float = 0.003
 
+    private static let controlQueueKey = DispatchSpecificKey<UInt8>()
     private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control", qos: .userInteractive)
     private let consumerQueue = DispatchQueue(label: "com.nocoo.quill.audio.consumer", qos: .userInteractive)
     private let ring = AudioRingBuffer(capacity: 96, maxSamplesPerFrame: 4_096)
@@ -81,14 +82,20 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var currentActiveUID: String?
     private var currentActiveName: String?
     var onFallbackDevice: (@Sendable (UInt64, String) -> Void)?
+    var onDeviceInterrupted: (@Sendable (UInt64, String) -> Void)?
 
     init() {
         tapScratch = .allocate(capacity: 4_096)
         tapScratch.initialize(repeating: 0, count: 4_096)
+        controlQueue.setSpecific(key: Self.controlQueueKey, value: 1)
     }
 
     deinit {
-        halSession?.stopAndDispose()
+        if DispatchQueue.getSpecific(key: Self.controlQueueKey) != nil {
+            halSession?.stopAndDispose()
+        } else {
+            controlQueue.sync { halSession?.stopAndDispose() }
+        }
         tapScratch.deinitialize(count: 4_096)
         tapScratch.deallocate()
     }
@@ -135,12 +142,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
 
     func finish(includeWAV: Bool = false) -> AudioCaptureFinishSummary {
         stopConsumerTimer()
-        var sealed: (sealedWriteSeq: UInt64, sessionEpoch: UInt64) = (0, 0)
-        controlQueue.sync { [weak self] in
-            guard let self else { return }
-            self.teardownEngineLocked()
-            sealed = self.ring.sealForFinish()
-            _ = self.ring.advanceSessionEpoch()
+        // Seal the ring epoch immediately and dispose HAL AudioUnit off the main thread so a
+        // concurrent Bluetooth disconnect cannot AB-BA deadlock UI teardown.
+        let sealed = ring.sealForFinish()
+        _ = ring.advanceSessionEpoch()
+        controlQueue.async { [weak self] in
+            self?.teardownEngineLocked()
         }
         var summary = AudioCaptureFinishSummary(
             passesSpeechGate: false,
@@ -237,15 +244,26 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         do {
             let session = halSession ?? HALInputSession(scratch: tapScratch)
             halSession = session
+            let context = HALInputSession.StartContext(
+                ring: ring,
+                sessionEpoch: sessionEpoch,
+                generation: generation
+            ) { [weak self] gen, reason in
+                self?.onDeviceInterrupted?(gen, reason)
+            }
             let report = try session.start(
                 mode: microphoneMode,
                 selectedUID: selectedMicrophoneUID,
-                ring: ring,
-                sessionEpoch: sessionEpoch
+                context: context
             )
             outboxLock.withLock {
                 currentActiveUID = report.deviceUID
                 currentActiveName = report.deviceName
+            }
+            if let uid = report.deviceUID,
+               let id = AudioInputDeviceManager.deviceID(forUID: uid),
+               !AudioInputDeviceManager.isDeviceAlive(id) {
+                onDeviceInterrupted?(generation, "麦克风已断开 · 已自动收尾")
             }
             if report.didFallback, let name = report.deviceName {
                 onFallbackDevice?(generation, name)

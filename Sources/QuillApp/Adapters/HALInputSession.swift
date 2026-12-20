@@ -5,8 +5,29 @@ import QuillCore
 
 final class HALInputSession: @unchecked Sendable {
     private static let maxFrames: UInt32 = 4_096
+    private static let maxConsecutiveRenderErrors = 10
 
+    struct StartReport: Sendable {
+        let deviceUID: String?
+        let deviceName: String?
+        let didFallback: Bool
+    }
+
+    struct StartContext {
+        let ring: AudioRingBuffer
+        let sessionEpoch: UInt64
+        let generation: UInt64
+        let onInterrupt: (@Sendable (UInt64, String) -> Void)?
+    }
+
+    private let listenerQueue = DispatchQueue(label: "com.nocoo.quill.audio.hal.events", qos: .utility)
+    private let listenerLock = NSLock()
+    private var listenerEpoch: UInt64 = 0
     private var audioUnit: AudioUnit?
+    private var monitoredDeviceID: AudioDeviceID?
+    private var aliveListener: AudioObjectPropertyListenerBlock?
+    private var rateListener: AudioObjectPropertyListenerBlock?
+    private var boundNominalRate: Double = 0
     private var renderBuffer: UnsafeMutablePointer<Float32>?
     private var renderBufferCapacity: Int = 0
     private var downmixScratch: UnsafeMutablePointer<Float>
@@ -14,6 +35,10 @@ final class HALInputSession: @unchecked Sendable {
     private var sampleRate: Double = 48_000
     private var activeRing: AudioRingBuffer?
     private var activeEpoch: UInt64 = 0
+    private var activeGeneration: UInt64 = 0
+    private var consecutiveRenderErrors = 0
+    private var didReportRenderFailure = false
+    private var onInterrupt: (@Sendable (UInt64, String) -> Void)?
 
     private(set) var activeDeviceUID: String?
     private(set) var activeDeviceName: String?
@@ -26,65 +51,58 @@ final class HALInputSession: @unchecked Sendable {
         stopAndDispose()
     }
 
-    struct StartReport: Sendable {
-        let deviceUID: String?
-        let deviceName: String?
-        let didFallback: Bool
-    }
-
     func start(
         mode: MicrophoneMode,
         selectedUID: String?,
-        ring: AudioRingBuffer,
-        sessionEpoch: UInt64
+        context: StartContext
     ) throws -> StartReport {
         stopAndDispose()
         let devices = AudioInputDeviceManager.listInputDevices()
-        let resolved = MicrophoneSelectionResolver.resolve(
+        let ordered = MicrophoneSelectionResolver.orderedCandidates(
             mode: mode,
             selectedUID: selectedUID,
             devices: devices
         )
-        let targetID = resolved.device.flatMap { AudioInputDeviceManager.deviceID(forUID: $0.uid) }
-            ?? AudioInputDeviceManager.defaultInputDeviceID()
-        guard let targetID else {
-            throw AudioCaptureStartError.invalidInputFormat
+        let currentPID = getpid()
+        var lastError: Error = AudioCaptureStartError.invalidInputFormat
+        var attemptedAny = false
+        for (index, candidate) in ordered.candidates.enumerated() {
+            guard let targetID = AudioInputDeviceManager.deviceID(forUID: candidate.uid),
+                  AudioInputDeviceManager.isDeviceAlive(targetID) else {
+                continue
+            }
+            if let hogPID = AudioInputDeviceManager.hoggingPID(for: targetID), hogPID != currentPID {
+                lastError = AudioCaptureStartError.engineStartFailed("麦克风正被其他应用独占")
+                continue
+            }
+            attemptedAny = true
+            do {
+                return try startSingleDevice(
+                    targetID: targetID,
+                    fallbackCandidate: candidate,
+                    didFallback: ordered.primaryMissed || index > 0,
+                    context: context
+                )
+            } catch {
+                lastError = error
+                stopAndDispose()
+            }
         }
-        let unit = try createHALInputUnit()
-        self.audioUnit = unit
-        do {
-            try bindInputDevice(targetID, to: unit)
-            let format = try configureFormats(on: unit)
-            guard format.mSampleRate > 0, format.mChannelsPerFrame > 0 else {
-                throw AudioCaptureStartError.invalidInputFormat
-            }
-            self.sampleRate = format.mSampleRate
-            self.channelCount = format.mChannelsPerFrame
-            self.activeRing = ring
-            self.activeEpoch = sessionEpoch
-            allocateRenderBuffer(channels: format.mChannelsPerFrame)
-            try installRenderCallback(on: unit)
-            let initStatus = AudioUnitInitialize(unit)
-            guard initStatus == noErr else {
-                throw AudioCaptureStartError.engineStartFailed("AudioUnitInitialize (\(initStatus))")
-            }
-            let startStatus = AudioOutputUnitStart(unit)
-            guard startStatus == noErr else {
-                throw AudioCaptureStartError.engineStartFailed("AudioOutputUnitStart (\(startStatus))")
-            }
-            let actualID = currentDeviceID(on: unit) ?? targetID
-            let uid = AudioInputDeviceManager.deviceUID(for: actualID) ?? resolved.device?.uid
-            let name = AudioInputDeviceManager.deviceName(for: actualID) ?? resolved.device?.name
-            self.activeDeviceUID = uid
-            self.activeDeviceName = name
-            return StartReport(deviceUID: uid, deviceName: name, didFallback: resolved.didFallback)
-        } catch {
-            stopAndDispose()
-            throw error
+        if !attemptedAny, let fallbackID = AudioInputDeviceManager.defaultInputDeviceID(),
+           AudioInputDeviceManager.isDeviceAlive(fallbackID) {
+            return try startSingleDevice(
+                targetID: fallbackID,
+                fallbackCandidate: nil,
+                didFallback: ordered.primaryMissed,
+                context: context
+            )
         }
+        throw lastError
     }
 
     func stopAndDispose() {
+        // Remove HAL listeners before stopping/disposing AudioUnit to prevent AB-BA lock inversion.
+        removeDeviceListeners()
         if let unit = audioUnit {
             AudioOutputUnitStop(unit)
             AudioUnitUninitialize(unit)
@@ -98,11 +116,187 @@ final class HALInputSession: @unchecked Sendable {
             renderBufferCapacity = 0
         }
         activeRing = nil
+        onInterrupt = nil
         activeDeviceUID = nil
         activeDeviceName = nil
+        consecutiveRenderErrors = 0
+        didReportRenderFailure = false
     }
 
-    private func createHALInputUnit() throws -> AudioUnit {
+    private static let renderCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
+        let session = Unmanaged<HALInputSession>.fromOpaque(refCon).takeUnretainedValue()
+        return session.handleRender(
+            ioActionFlags: flags,
+            inTimeStamp: timeStamp,
+            inBusNumber: bus,
+            frameCount: frames
+        )
+    }
+
+    private func handleRender(
+        ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+        inTimeStamp: UnsafePointer<AudioTimeStamp>,
+        inBusNumber: UInt32,
+        frameCount: UInt32
+    ) -> OSStatus {
+        guard let unit = audioUnit,
+              let renderBuffer,
+              let ring = activeRing,
+              frameCount > 0 else {
+            return noErr
+        }
+        let clampedFrames = min(frameCount, Self.maxFrames)
+        let channels = Int(channelCount)
+        let byteSize = UInt32(Int(clampedFrames) * channels * MemoryLayout<Float32>.size)
+        var bufferList = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(
+                mNumberChannels: channelCount,
+                mDataByteSize: byteSize,
+                mData: UnsafeMutableRawPointer(renderBuffer)
+            )
+        )
+        let status = AudioUnitRender(unit, ioActionFlags, inTimeStamp, inBusNumber, clampedFrames, &bufferList)
+        guard status == noErr else {
+            consecutiveRenderErrors += 1
+            if consecutiveRenderErrors >= Self.maxConsecutiveRenderErrors, !didReportRenderFailure {
+                didReportRenderFailure = true
+                let cb = onInterrupt
+                let gen = activeGeneration
+                listenerQueue.async { cb?(gen, "麦克风信号中断 · 已自动收尾") }
+            }
+            return status
+        }
+        consecutiveRenderErrors = 0
+        AudioDownmixer.downmixInterleaved(
+            source: renderBuffer,
+            channelCount: channels,
+            frameCount: Int(clampedFrames),
+            into: downmixScratch
+        )
+        let ptr = UnsafeBufferPointer(start: downmixScratch, count: Int(clampedFrames))
+        _ = ring.writeFrame(
+            samples: ptr,
+            sampleRate: sampleRate,
+            channelCount: UInt16(channels),
+            sessionEpoch: activeEpoch
+        )
+        return noErr
+    }
+}
+
+private extension HALInputSession {
+    func startSingleDevice(
+        targetID: AudioDeviceID,
+        fallbackCandidate: AudioInputDeviceInfo?,
+        didFallback: Bool,
+        context: StartContext
+    ) throws -> StartReport {
+        let unit = try createHALInputUnit()
+        self.audioUnit = unit
+        try bindInputDevice(targetID, to: unit)
+        let format = try configureFormats(on: unit)
+        guard format.mSampleRate > 0, format.mChannelsPerFrame > 0 else {
+            throw AudioCaptureStartError.invalidInputFormat
+        }
+        self.sampleRate = format.mSampleRate
+        self.channelCount = format.mChannelsPerFrame
+        self.boundNominalRate = AudioInputDeviceManager.nominalSampleRate(for: targetID) ?? format.mSampleRate
+        self.activeRing = context.ring
+        self.activeEpoch = context.sessionEpoch
+        self.activeGeneration = context.generation
+        self.consecutiveRenderErrors = 0
+        self.didReportRenderFailure = false
+        self.onInterrupt = context.onInterrupt
+        allocateRenderBuffer(channels: format.mChannelsPerFrame)
+        try installRenderCallback(on: unit)
+        let initStatus = AudioUnitInitialize(unit)
+        guard initStatus == noErr else {
+            throw AudioCaptureStartError.engineStartFailed("AudioUnitInitialize (\(initStatus))")
+        }
+        let startStatus = AudioOutputUnitStart(unit)
+        guard startStatus == noErr else {
+            throw AudioCaptureStartError.engineStartFailed("AudioOutputUnitStart (\(startStatus))")
+        }
+        let actualID = currentDeviceID(on: unit) ?? targetID
+        let uid = AudioInputDeviceManager.deviceUID(for: actualID) ?? fallbackCandidate?.uid
+        let name = AudioInputDeviceManager.deviceName(for: actualID) ?? fallbackCandidate?.name
+        self.activeDeviceUID = uid
+        self.activeDeviceName = name
+        installDeviceListeners(on: actualID, generation: context.generation, onInterrupt: context.onInterrupt)
+        return StartReport(deviceUID: uid, deviceName: name, didFallback: didFallback)
+    }
+
+    func installDeviceListeners(
+        on deviceID: AudioDeviceID,
+        generation: UInt64,
+        onInterrupt: (@Sendable (UInt64, String) -> Void)?
+    ) {
+        removeDeviceListeners()
+        let token = listenerLock.withLock {
+            listenerEpoch &+= 1
+            return listenerEpoch
+        }
+        monitoredDeviceID = deviceID
+        let expectedRate = boundNominalRate
+        var aliveAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let aliveBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, self.isListenerTokenActive(token),
+                  !AudioInputDeviceManager.isDeviceAlive(deviceID) else { return }
+            onInterrupt?(generation, "麦克风已断开 · 已自动收尾")
+        }
+        if AudioObjectAddPropertyListenerBlock(deviceID, &aliveAddr, listenerQueue, aliveBlock) == noErr {
+            aliveListener = aliveBlock
+        }
+        var rateAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let rateBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, self.isListenerTokenActive(token),
+                  let newRate = AudioInputDeviceManager.nominalSampleRate(for: deviceID),
+                  abs(newRate - expectedRate) > 1.0 else { return }
+            onInterrupt?(generation, "麦克风采样率变化 · 已自动收尾")
+        }
+        if AudioObjectAddPropertyListenerBlock(deviceID, &rateAddr, listenerQueue, rateBlock) == noErr {
+            rateListener = rateBlock
+        }
+    }
+
+    func isListenerTokenActive(_ token: UInt64) -> Bool {
+        listenerLock.withLock { listenerEpoch == token }
+    }
+
+    func removeDeviceListeners() {
+        listenerLock.withLock { listenerEpoch &+= 1 }
+        guard let deviceID = monitoredDeviceID else { return }
+        if let aliveListener {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDeviceIsAlive,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(deviceID, &addr, listenerQueue, aliveListener)
+            self.aliveListener = nil
+        }
+        if let rateListener {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyNominalSampleRate,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(deviceID, &addr, listenerQueue, rateListener)
+            self.rateListener = nil
+        }
+        monitoredDeviceID = nil
+    }
+
+    func createHALInputUnit() throws -> AudioUnit {
         var desc = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_HALOutput,
@@ -143,7 +337,7 @@ final class HALInputSession: @unchecked Sendable {
         return unit
     }
 
-    private func bindInputDevice(_ deviceID: AudioDeviceID, to unit: AudioUnit) throws {
+    func bindInputDevice(_ deviceID: AudioDeviceID, to unit: AudioUnit) throws {
         var dev = deviceID
         let status = AudioUnitSetProperty(
             unit,
@@ -167,7 +361,7 @@ final class HALInputSession: @unchecked Sendable {
         )
     }
 
-    private func configureFormats(on unit: AudioUnit) throws -> AudioStreamBasicDescription {
+    func configureFormats(on unit: AudioUnit) throws -> AudioStreamBasicDescription {
         var nativeFormat = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         let getStatus = AudioUnitGetProperty(
@@ -208,7 +402,7 @@ final class HALInputSession: @unchecked Sendable {
         return callbackFormat
     }
 
-    private func allocateRenderBuffer(channels: UInt32) {
+    func allocateRenderBuffer(channels: UInt32) {
         let capacity = Int(Self.maxFrames) * Int(channels)
         let ptr = UnsafeMutablePointer<Float32>.allocate(capacity: capacity)
         ptr.initialize(repeating: 0, count: capacity)
@@ -216,7 +410,7 @@ final class HALInputSession: @unchecked Sendable {
         renderBufferCapacity = capacity
     }
 
-    private func installRenderCallback(on unit: AudioUnit) throws {
+    func installRenderCallback(on unit: AudioUnit) throws {
         var callback = AURenderCallbackStruct(
             inputProc: Self.renderCallback,
             inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
@@ -234,7 +428,7 @@ final class HALInputSession: @unchecked Sendable {
         }
     }
 
-    private func currentDeviceID(on unit: AudioUnit) -> AudioDeviceID? {
+    func currentDeviceID(on unit: AudioUnit) -> AudioDeviceID? {
         var dev = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         let status = AudioUnitGetProperty(
@@ -246,56 +440,5 @@ final class HALInputSession: @unchecked Sendable {
             &size
         )
         return status == noErr && dev != kAudioObjectUnknown ? dev : nil
-    }
-
-    private static let renderCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
-        let session = Unmanaged<HALInputSession>.fromOpaque(refCon).takeUnretainedValue()
-        return session.handleRender(
-            ioActionFlags: flags,
-            inTimeStamp: timeStamp,
-            inBusNumber: bus,
-            frameCount: frames
-        )
-    }
-
-    private func handleRender(
-        ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-        inTimeStamp: UnsafePointer<AudioTimeStamp>,
-        inBusNumber: UInt32,
-        frameCount: UInt32
-    ) -> OSStatus {
-        guard let unit = audioUnit,
-              let renderBuffer,
-              let ring = activeRing,
-              frameCount > 0 else {
-            return noErr
-        }
-        let clampedFrames = min(frameCount, Self.maxFrames)
-        let channels = Int(channelCount)
-        let byteSize = UInt32(Int(clampedFrames) * channels * MemoryLayout<Float32>.size)
-        var bufferList = AudioBufferList(
-            mNumberBuffers: 1,
-            mBuffers: AudioBuffer(
-                mNumberChannels: channelCount,
-                mDataByteSize: byteSize,
-                mData: UnsafeMutableRawPointer(renderBuffer)
-            )
-        )
-        let status = AudioUnitRender(unit, ioActionFlags, inTimeStamp, inBusNumber, clampedFrames, &bufferList)
-        guard status == noErr else { return status }
-        AudioDownmixer.downmixInterleaved(
-            source: renderBuffer,
-            channelCount: channels,
-            frameCount: Int(clampedFrames),
-            into: downmixScratch
-        )
-        let ptr = UnsafeBufferPointer(start: downmixScratch, count: Int(clampedFrames))
-        _ = ring.writeFrame(
-            samples: ptr,
-            sampleRate: sampleRate,
-            channelCount: UInt16(channels),
-            sessionEpoch: activeEpoch
-        )
-        return noErr
     }
 }
