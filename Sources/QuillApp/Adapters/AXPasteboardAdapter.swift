@@ -51,6 +51,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: false, trusted: trusted, postEvent: postEvent)
         }
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
         var focusedRef: CFTypeRef?
         let focusErr = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
         guard focusErr == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
@@ -58,6 +59,7 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: false, trusted: trusted, postEvent: postEvent)
         }
         let element = unsafeDowncast(focused, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(element, 0.5)
         lastObservedRole = Self.stringAttribute(element, kAXRoleAttribute as CFString) ?? "unknown"
         if Self.stringAttribute(element, kAXSubroleAttribute as CFString) == "AXSecureTextField" {
             return Self.emptySnapshot(gen: gen, pid: pid, blocked: true, trusted: trusted, postEvent: postEvent)

@@ -12,23 +12,16 @@ extension AXPasteboardAdapter {
               Self.stringAttribute(ctx.element, kAXSubroleAttribute as CFString) != "AXSecureTextField" else {
             return nil
         }
-        return Self.extractSelectedText(from: ctx.element, appElement: ctx.app)?.text
+        return Self.extractSelectedText(from: ctx.element, appElement: ctx.app).text
     }
 
     func probeCommandSelection(generation: UInt64, isExplicitCommand: Bool = true) -> CommandSelectionProbe {
-        let baseSnap = liveSnapshot()
-        let snap = baseSnap.withGeneration(generation)
+        let snap = liveSnapshot().withGeneration(generation)
         if snap.securityBlocked {
             lastSelectionDiagnostic = "sel=blocked"
-            return CommandSelectionProbe(
-                snapshot: .none,
-                capturedSnapshot: snap,
-                isExplicitCommand: isExplicitCommand,
-                rejectionMessage: "安全输入已锁定 · 无法读取选区"
-            )
+            return Self.rejectedProbe(snap, isExplicitCommand, "安全输入已锁定 · 无法读取选区")
         }
-        guard snap.accessibilityTrusted,
-              let ctx = Self.currentFocusedContext() else {
+        guard snap.accessibilityTrusted, let ctx = Self.currentFocusedContext() else {
             lastSelectionDiagnostic = "sel=noAX"
             return CommandSelectionProbe(
                 snapshot: .unsupportedByAX,
@@ -36,25 +29,19 @@ extension AXPasteboardAdapter {
                 isExplicitCommand: isExplicitCommand
             )
         }
-        let extracted = Self.extractSelectedText(from: ctx.element, appElement: ctx.app)
-        let selected = extracted?.text ?? ""
-        guard !selected.isEmpty else {
-            lastSelectionDiagnostic = "sel=0 src=none"
-            return CommandSelectionProbe(
-                snapshot: .none,
-                capturedSnapshot: snap,
-                isExplicitCommand: isExplicitCommand
-            )
+        guard Self.stringAttribute(ctx.element, kAXSubroleAttribute as CFString) != "AXSecureTextField" else {
+            lastSelectionDiagnostic = "sel=secure"
+            return Self.rejectedProbe(snap, isExplicitCommand, "安全输入已锁定 · 无法读取选区")
         }
-        let src = extracted?.source ?? "unknown"
-        lastSelectionDiagnostic = "sel=\(selected.count) src=\(src)"
+        let extracted = Self.extractSelectedText(from: ctx.element, appElement: ctx.app)
+        let selected = extracted.text ?? ""
+        guard !selected.isEmpty else {
+            lastSelectionDiagnostic = "sel=0 src=\(extracted.source)"
+            return CommandSelectionProbe(snapshot: .none, capturedSnapshot: snap, isExplicitCommand: isExplicitCommand)
+        }
+        lastSelectionDiagnostic = "sel=\(selected.count) src=\(extracted.source)"
         if CommandSelectionLimits.exceedsLimit(selected) {
-            return CommandSelectionProbe(
-                snapshot: .none,
-                capturedSnapshot: snap,
-                isExplicitCommand: isExplicitCommand,
-                rejectionMessage: "选区超过 8000 字上限 · 请分段选择"
-            )
+            return Self.rejectedProbe(snap, isExplicitCommand, "选区超过 8000 字上限 · 请分段选择")
         }
         let editable = Self.isEditableCommandTarget(element: ctx.element)
         return CommandSelectionProbe(
@@ -65,11 +52,29 @@ extension AXPasteboardAdapter {
         )
     }
 
+    private static func rejectedProbe(
+        _ snap: TargetIdentitySnapshot,
+        _ isExplicitCommand: Bool,
+        _ message: String
+    ) -> CommandSelectionProbe {
+        CommandSelectionProbe(
+            snapshot: .none,
+            capturedSnapshot: snap,
+            isExplicitCommand: isExplicitCommand,
+            rejectionMessage: message
+        )
+    }
+
     private static func extractSelectedText(
         from element: AXUIElement,
         appElement: AXUIElement
-    ) -> (text: String, source: String)? {
-        if let direct = stringAttribute(element, kAXSelectedTextAttribute as CFString), !direct.isEmpty {
+    ) -> (text: String?, source: String) {
+        var directRef: CFTypeRef?
+        let directErr = AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &directRef)
+        if directErr == .apiDisabled {
+            return (nil, "apiDisabled")
+        }
+        if directErr == .success, let direct = directRef as? String, !direct.isEmpty {
             return (direct, "axSel")
         }
         if let marker = webMarkerSelection(from: element), !marker.isEmpty {
@@ -86,7 +91,7 @@ extension AXPasteboardAdapter {
         if let appDirect = stringAttribute(appElement, kAXSelectedTextAttribute as CFString), !appDirect.isEmpty {
             return (appDirect, "appSel")
         }
-        return nil
+        return (nil, "none(\(directErr.rawValue))")
     }
 
     private static func webMarkerSelection(from element: AXUIElement) -> String? {
@@ -114,24 +119,40 @@ extension AXPasteboardAdapter {
     static func warmAccessibilityTreeIfNeeded(for app: NSRunningApplication?) {
         guard AXIsProcessTrusted(), let app, !app.isTerminated else { return }
         let kind = appAccessibilityKind(for: app)
-        guard kind.isElectronOrChromium else { return }
+        guard kind.isElectronOrChromium || kind.needsEnhancedUI else { return }
         let pid = app.processIdentifier
-        DispatchQueue.global(qos: .utility).async {
+        let bundleID = app.bundleIdentifier ?? ""
+        let queue = DispatchQueue.global(qos: .utility)
+        let activate: @Sendable () -> Void = {
+            // Re-verify process identity across relaunches before writing AX flags.
+            guard AXIsProcessTrusted(),
+                  let live = NSRunningApplication(processIdentifier: pid),
+                  live.isActive, !live.isTerminated,
+                  (live.bundleIdentifier ?? "") == bundleID else { return }
             let appEl = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appEl, 0.5)
-            // Chromium/Electron build their accessibility trees lazily; opt in before the user hits the hotkey.
-            _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            if kind.isChromium {
+            if kind.isElectronOrChromium {
+                _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            }
+            if kind.needsEnhancedUI {
                 _ = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
             }
         }
+        queue.async(execute: activate)
+        if delayedReOptInBundleIDs.contains(bundleID) {
+            // VS Code and forks can acknowledge the first opt-in before the editor exposes selections.
+            queue.asyncAfter(deadline: .now() + 2.5, execute: activate)
+        }
     }
 
-    static func appAccessibilityKind(for app: NSRunningApplication) -> (isElectronOrChromium: Bool, isChromium: Bool) {
+    static func appAccessibilityKind(
+        for app: NSRunningApplication
+    ) -> (isElectronOrChromium: Bool, needsEnhancedUI: Bool) {
         let bundleID = app.bundleIdentifier ?? ""
         let isChromium = chromiumBrowserBundleIDs.contains { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
+        let isGecko = geckoBrowserBundleIDs.contains { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
         let isElectron = isChromium || isElectronBundle(url: app.bundleURL)
-        return (isElectron, isChromium)
+        return (isElectron, isChromium || isGecko)
     }
 
     private static let chromiumBrowserBundleIDs: [String] = [
@@ -142,6 +163,18 @@ extension AXPasteboardAdapter {
         "org.chromium.Chromium",
         "company.thebrowser.Browser",
         "com.operasoftware.Opera"
+    ]
+
+    private static let geckoBrowserBundleIDs: [String] = [
+        "org.mozilla.firefox",
+        "org.mozilla.nightly",
+        "app.zen-browser.zen"
+    ]
+
+    private static let delayedReOptInBundleIDs: Set<String> = [
+        "com.microsoft.VSCode",
+        "com.microsoft.VSCodeInsiders",
+        "com.todesktop.230313mzl4w4u92"
     ]
 
     private static func isElectronBundle(url: URL?) -> Bool {

@@ -240,6 +240,18 @@ struct CommandDiagnosticsTests {
         #expect(throws: ConfigError.self) { try cfg.apply(key: "autoStopSilenceSeconds", value: "abc") }
         let decoded = try JSONDecoder().decode(QuillConfig.self, from: Data("{}".utf8))
         #expect(decoded.autoStopSilenceSeconds == 3.0)
+
+        var noisy = SpeechEndMonitor()
+        for _ in 0..<40 {
+            _ = noisy.ingest(rms: 0.007, durationSeconds: 0.1, thresholdSeconds: 3.0)
+        }
+        let noisyArmed = noisy.ingest(rms: 0.08, durationSeconds: 0.25, thresholdSeconds: 3.0)
+        #expect(!noisyArmed && noisy.hadSpeech && noisy.noiseFloorRMS > 0.005)
+        var noisyStopped = false
+        for _ in 0..<12 {
+            noisyStopped = noisyStopped || noisy.ingest(rms: 0.011, durationSeconds: 0.25, thresholdSeconds: 3.0)
+        }
+        #expect(noisyStopped)
     }
 
     private func makeSnap(units: [UInt16], range: CheckedRange, directAX: Bool) -> TargetIdentitySnapshot {

@@ -47,16 +47,24 @@ public struct NoAudioSpeechMonitor: Sendable, Equatable {
 public struct SpeechEndMonitor: Sendable, Equatable {
     public static let requiredSpeechSeconds = 0.25
     public static let speechRMSThreshold: Float = 0.008
+    public static let maxAdaptiveThreshold: Float = 0.045
+    public static let minNoiseFloor: Float = 0.001
+    public static let maxNoiseFloor: Float = 0.025
 
     public private(set) var hadSpeech = false
     public private(set) var activeSpeechSeconds = 0.0
     public private(set) var trailingSilenceSeconds = 0.0
     public private(set) var didTriggerStop = false
+    public private(set) var noiseFloorRMS: Float = 0.003
 
     public init() {}
 
     public mutating func reset() {
         self = Self()
+    }
+
+    private var effectiveSpeechThreshold: Float {
+        min(Self.maxAdaptiveThreshold, max(Self.speechRMSThreshold, noiseFloorRMS * 2.8))
     }
 
     @discardableResult
@@ -66,7 +74,8 @@ public struct SpeechEndMonitor: Sendable, Equatable {
               durationSeconds.isFinite, durationSeconds > 0 else {
             return false
         }
-        if rms.isFinite && rms >= Self.speechRMSThreshold {
+        let threshold = effectiveSpeechThreshold
+        if rms.isFinite && rms >= threshold {
             trailingSilenceSeconds = 0
             if !hadSpeech {
                 activeSpeechSeconds += min(durationSeconds, 0.25)
@@ -75,6 +84,10 @@ public struct SpeechEndMonitor: Sendable, Equatable {
                 }
             }
             return false
+        }
+        if rms.isFinite && rms >= 0 {
+            let clamped = min(Self.maxNoiseFloor, max(Self.minNoiseFloor, rms))
+            noiseFloorRMS = noiseFloorRMS * 0.94 + clamped * 0.06
         }
         guard hadSpeech else {
             activeSpeechSeconds = 0
