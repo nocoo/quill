@@ -5,15 +5,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 SIGN_IDENTITY="${QUILL_SIGN_IDENTITY:-}"
-ARCH="universal"
+ARCH="arm64"
 OUT_DIR="$PROJECT_DIR/build/dist"
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/package-release.sh --sign <identity> [--arch universal|arm64] [--out-dir <dir>]
+Usage: ./scripts/package-release.sh --sign <identity> [--out-dir <dir>]
 
-Build, strip, sign, and package Quill.app into a drag-and-drop DMG, a metadata-
-preserving ditto zip, and SHA256SUMS.txt. Never falls back to ad-hoc signing.
+Build, strip, sign, and package arm64 Quill.app into a drag-and-drop DMG, a
+metadata-preserving ditto zip, and SHA256SUMS.txt. x86_64/universal builds are
+unsupported; never falls back to ad-hoc signing.
 EOF
 }
 
@@ -21,10 +22,6 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --sign)
       SIGN_IDENTITY="${2:-}"
-      shift 2
-      ;;
-    --arch)
-      ARCH="${2:-}"
       shift 2
       ;;
     --out-dir)
@@ -48,19 +45,7 @@ if [[ -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == "-" ]]; then
   exit 1
 fi
 
-ARCH_FLAGS=()
-case "$ARCH" in
-  universal)
-    ARCH_FLAGS=(--arch arm64 --arch x86_64)
-    ;;
-  arm64)
-    ARCH_FLAGS=(--arch arm64)
-    ;;
-  *)
-    echo "ERROR: --arch must be 'universal' or 'arm64' (got '$ARCH')." >&2
-    exit 1
-    ;;
-esac
+ARCH_FLAGS=(--arch arm64)
 
 VERSION_STR="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
 if [[ ! "$VERSION_STR" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -85,6 +70,12 @@ bash "$SCRIPT_DIR/build.sh" --prebuilt-dir "$PREBUILT" --sign "$SIGN_IDENTITY"
 
 APP_BUNDLE="$PROJECT_DIR/build/release/Quill.app"
 test "$("$APP_BUNDLE/Contents/MacOS/quill" --version)" = "$VERSION_STR"
+APP_ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/QuillApp")"
+CLI_ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/quill")"
+if [[ "$APP_ARCHS" != "arm64" || "$CLI_ARCHS" != "arm64" ]]; then
+  echo "ERROR: Expected arm64-only binaries (got QuillApp='$APP_ARCHS', quill='$CLI_ARCHS')" >&2
+  exit 1
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 BUNDLE_BYTES="$(find "$APP_BUNDLE" -type f -exec stat -f%z {} + | awk '{sum+=$1} END {print sum+0}')"
@@ -99,15 +90,15 @@ ditto "$APP_BUNDLE" "$STAGING/Quill.app"
 ln -s /Applications "$STAGING/Applications"
 
 cat > "$STAGING/README.txt" <<EOF
-Quill v${VERSION_STR} (${ARCH}, macOS 14.0+)
-====================================
+Quill v${VERSION_STR} (${ARCH}, Apple Silicon, macOS 14.0+)
+==================================================
 
 中文安装说明
 ------------
 1. 将 Quill.app 拖入 Applications（应用程序）目录。
 2. 本安装包未使用 Apple Developer ID 公证；首次打开若提示无法验证或已损坏，请在终端执行：
 
-   xattr -dr com.apple.quarantine /Applications/Quill.app
+   xattr -dr com.apple.quarantine /Applications/Quill.app && open /Applications/Quill.app
 
 3. 打开 Quill，按引导授予「麦克风」与「辅助功能」权限。
 4. 在设置页「双擎与纠错」填入 Larky API Key（写入钥匙串），如需批处理精校与自动热词，请确保本机 Magpie 网关运行于 http://127.0.0.1:3425/v1。
@@ -118,7 +109,7 @@ English Install Notes
 1. Drag Quill.app into Applications.
 2. This release is not notarized with a Developer ID certificate. If macOS Gatekeeper blocks launch, run:
 
-   xattr -dr com.apple.quarantine /Applications/Quill.app
+   xattr -dr com.apple.quarantine /Applications/Quill.app && open /Applications/Quill.app
 
 3. Open Quill and grant Microphone and Accessibility permissions.
 4. Configure your Larky API key in Settings (stored in Keychain). Optional local refinement and hotword extraction use Magpie at http://127.0.0.1:3425/v1.
@@ -130,7 +121,7 @@ DMG_PATH="$OUT_DIR/${BASE_NAME}.dmg"
 ZIP_PATH="$OUT_DIR/${BASE_NAME}.zip"
 SUMS_PATH="$OUT_DIR/SHA256SUMS.txt"
 
-rm -f "$DMG_PATH" "$ZIP_PATH" "$SUMS_PATH"
+rm -f "$OUT_DIR/Quill-v${VERSION_STR}-macos-"*.dmg "$OUT_DIR/Quill-v${VERSION_STR}-macos-"*.zip "$SUMS_PATH"
 hdiutil create -volname "Quill ${VERSION_STR}" -srcfolder "$STAGING" -ov -format UDZO -imagekey zlib-level=9 "$DMG_PATH" >/dev/null
 if ! codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG_PATH" 2>/dev/null; then
   codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$DMG_PATH"
@@ -144,4 +135,4 @@ echo "Packaged release assets in $OUT_DIR:"
 echo "  - $DMG_PATH"
 echo "  - $ZIP_PATH"
 echo "  - $SUMS_PATH"
-echo "Quill.app size: ${BUNDLE_BYTES} bytes ($(lipo -archs "$APP_BUNDLE/Contents/MacOS/QuillApp"))"
+echo "Quill.app size: ${BUNDLE_BYTES} bytes (${APP_ARCHS})"

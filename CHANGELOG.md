@@ -14,7 +14,7 @@ Minor feature release adding microphone selection, trigger words with safe direc
 - **Selection-Aware Voice Commands**: Added automatic selection detection on the primary hotkey (plus explicit command shortcut), `AXManualAccessibility` / `AXEnhancedUserInterface` opt-in for Electron/Chromium/Gecko apps with `AXTextMarkerRange` fallback and `0.5s` messaging timeouts, `autoSelection` skip-wait protection during `.refining`, and verified paste replacement (`commandVerifiedSelectionPaste`).
 - **Spectral + Streaming Endpoint Auto-Stop**: Added `SpeechEndpointDetector` with online voice-template spectral calibration tied to streaming ASR updates and configurable `autoStopSilenceSeconds` (`关闭 / 1.5s / 2s / 3s / 5s`, default `3s`).
 - **Dictation Audio Cues**: Added restrained synthesized start/stop cues (`cue-start.wav`, `cue-stop.wav`), `AudioCueAdapter`, `scripts/generate-cues.py`, and Settings toggle + preview button.
-- **Release Packaging**: Added `scripts/package-release.sh` producing a drag-and-drop macOS `.dmg` (with `/Applications` symlink and install instructions), metadata-preserving `.zip` (`ditto`), and `SHA256SUMS.txt`.
+- **Release Packaging**: Added `scripts/package-release.sh` producing an Apple Silicon (`arm64`-only) drag-and-drop macOS `.dmg` (with `/Applications` symlink and install instructions), metadata-preserving `.zip` (`ditto`), and `SHA256SUMS.txt`.
 
 ### Changed
 
