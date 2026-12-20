@@ -122,8 +122,8 @@ private struct SettingsSidebar: View {
             Spacer(minLength: 18)
             permissionsButton
         }
-        .padding(.horizontal, 13)
-        .padding(.top, 49)
+        .padding(.horizontal, 14)
+        .padding(.top, 56)
         .padding(.bottom, 18)
         .frame(width: 206)
         .frame(maxHeight: .infinity)

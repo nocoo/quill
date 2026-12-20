@@ -14,6 +14,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.title = "Quill 设置"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        let toolbar = NSToolbar(identifier: "QuillSettingsToolbar")
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.backgroundColor = .clear
         window.isOpaque = false

@@ -291,19 +291,23 @@ private struct GatewaySettings: View {
     }
 
     private var credentialStatus: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 12) {
             Label("\(vm.gatewayHost) · \(vm.larkyKeyStatus)", systemImage: "key.horizontal")
+                .lineLimit(1)
                 .help("支持 macOS 钥匙串 com.nocoo.quill 或权限为 0600 的 ~/.config/larky/keys/quill.env")
+            Spacer(minLength: 8)
             if addressChanged {
                 Text("先保存网关地址，再管理对应的 API Key。")
                     .foregroundStyle(QuillTheme.caution)
+                    .lineLimit(1)
             } else if let message = vm.keyFeedbackMessage {
                 Text(message)
+                    .lineLimit(1)
             }
         }
         .font(QuillTheme.caption)
         .foregroundStyle(QuillTheme.detail)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: 18)
     }
 
     private func saveAddress() {

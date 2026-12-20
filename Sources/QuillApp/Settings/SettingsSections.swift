@@ -103,6 +103,7 @@ struct ProbeButton: View {
                 }
                 Text(vm.isProbing ? "正在测试…" : "测试连接")
             }
+            .frame(minWidth: 84)
         }
         .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 14))
         .disabled(vm.isProbing)

@@ -34,6 +34,11 @@ struct SettingsVocabularyPage: View {
         .onChange(of: vm.hotwords.isEmpty) { if vm.hotwords.isEmpty { query = "" } }
     }
 
+    private var isDraftTooLong: Bool {
+        HotwordVocabulary.parseMapping(trimmedDraft) == nil
+            && trimmedDraft.count > HotwordVocabulary.maxTermLength
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -41,9 +46,10 @@ struct SettingsVocabularyPage: View {
                     .font(QuillTheme.heading)
                     .foregroundStyle(QuillTheme.accent)
                 Spacer()
-                Text(vm.hotwordStatusText)
+                Text(isDraftTooLong ? "单个热词最多 \(HotwordVocabulary.maxTermLength) 个字符" : vm.hotwordStatusText)
                     .font(QuillTheme.caption)
-                    .foregroundStyle(QuillTheme.detail)
+                    .foregroundStyle(isDraftTooLong ? QuillTheme.caution : QuillTheme.detail)
+                    .lineLimit(1)
             }
             Text("听写结束后，\(vm.config.llmModel) 提取中英文候选词，gemini-decision-2 筛选入库。也支持用 错词 -> 正确词 添加显式纠错规则。")
                 .font(.system(size: 13.5))
@@ -61,12 +67,6 @@ struct SettingsVocabularyPage: View {
                 .buttonStyle(QuillButtonStyle(role: .primary, horizontalPadding: 20))
                 .frame(minHeight: 40)
                 .disabled(isAddDisabled)
-            }
-            if HotwordVocabulary.parseMapping(trimmedDraft) == nil
-                && trimmedDraft.count > HotwordVocabulary.maxTermLength {
-                Text("单个热词最多 \(HotwordVocabulary.maxTermLength) 个字符")
-                    .font(QuillTheme.caption)
-                    .foregroundStyle(QuillTheme.caution)
             }
         }
         .padding(20)

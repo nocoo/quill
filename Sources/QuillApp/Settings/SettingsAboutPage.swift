@@ -74,11 +74,14 @@ struct SettingsAboutPage: View {
     private var linksGroup: some View {
         PreferenceGroup("项目与开源") {
             PreferenceRow("GitHub 仓库", detail: "github.com/nocoo/quill", symbol: "chevron.left.forwardslash.chevron.right") {
-                Button(copiedRepo ? "已复制" : "复制地址") {
+                Button {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setString("https://github.com/nocoo/quill", forType: .string)
                     copiedRepo = true
+                } label: {
+                    Text(copiedRepo ? "已复制" : "复制地址")
+                        .frame(minWidth: 56)
                 }
                 .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
                 Button("打开仓库") {

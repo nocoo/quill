@@ -42,7 +42,7 @@ struct SettingsTriggersPage: View {
 
     private var editorCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center) {
                 Label(editingID == nil ? "新增规则" : "编辑规则", systemImage: "terminal")
                     .font(QuillTheme.heading)
                     .foregroundStyle(QuillTheme.accent)
@@ -52,6 +52,7 @@ struct SettingsTriggersPage: View {
                         .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
                 }
             }
+            .frame(height: QuillTheme.compactControlHeight)
             Text(
                 "听写开头命中启用的触发词时，会剥离触发词并直接调用程序（不经过 shell），"
                     + "触发词自动作为热词注入识别。用 {text} 占位传递文本，或选择标准输入 stdin。"
