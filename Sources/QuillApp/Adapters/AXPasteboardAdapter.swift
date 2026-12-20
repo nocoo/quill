@@ -313,14 +313,25 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
 extension AXPasteboardAdapter {
     static func currentFocusedContext() -> (app: AXUIElement, element: AXUIElement)? {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else { return nil }
-        let appElement = AXUIElementCreateApplication(pid)
-        var focusedRef: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
-        guard err == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 {
+            let appElement = AXUIElementCreateApplication(pid)
+            var focusedRef: CFTypeRef?
+            let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+            if err == .success, let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+                return (appElement, unsafeDowncast(focused, to: AXUIElement.self))
+            }
+        }
+        let systemWide = AXUIElementCreateSystemWide()
+        var sysRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &sysRef) == .success,
+              let focused = sysRef,
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else {
             return nil
         }
-        return (appElement, unsafeDowncast(focused, to: AXUIElement.self))
+        let element = unsafeDowncast(focused, to: AXUIElement.self)
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
+        return (AXUIElementCreateApplication(pid), element)
     }
 
     static func currentFocusedAXElement() -> AXUIElement? {

@@ -425,7 +425,7 @@ extension MicAndCommandModeTests {
             isExplicitCommand: false
         ))
         coord.handleShortcutEvent(.uiStartTap)
-        #expect(coord.isCommandModeActive && coord.islandVM.outputLanguageBadge == "选区·6字")
+        #expect(coord.isCommandModeActive && coord.islandVM.selectedTextCount == 6)
         coord.handleShortcutEvent(.uiStopTap)
         let outcome = await coord.finishActiveSession(passesSpeechGate: true, pcmByteCount: 16_000)
         #expect(outcome == .pastedHID)

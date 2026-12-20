@@ -33,6 +33,7 @@ struct AudioCaptureCallbacks: Sendable {
     let onPCMChunk: @Sendable (UInt64, Data) -> Void
     let onCommitSegment: @Sendable (UInt64) -> Void
     let onNoAudioWarning: @Sendable (UInt64, Bool) -> Void
+    let onSilenceStopReached: @Sendable (UInt64) -> Void
     let onMaxDurationReached: @Sendable (UInt64) -> Void
 }
 
@@ -62,6 +63,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var segmentSpeechMs: Double = 0
     private var trailingSilenceMs: Double = 0
     private var speechMonitor = NoAudioSpeechMonitor()
+    private var endMonitor = SpeechEndMonitor()
+    private var autoStopSilenceSeconds: Double = QuillConfig.defaultAutoStopSilenceSeconds
     private var lastReportedWarning = false
     private var didHitMaxDuration = false
     private var captureStartUptime: TimeInterval = 0
@@ -98,6 +101,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         recordWAV: Bool = true,
         microphoneMode: MicrophoneMode = .autoBuiltIn,
         selectedMicrophoneUID: String? = nil,
+        autoStopSilenceSeconds: Double = QuillConfig.defaultAutoStopSilenceSeconds,
         callbacks: AudioCaptureCallbacks
     ) -> UInt64 {
         let gen = consumerQueue.sync { () -> UInt64 in
@@ -106,6 +110,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.activeGeneration = nextGen
             self.resetPipelineStateLocked()
             self.recordWAV = recordWAV
+            self.autoStopSilenceSeconds = autoStopSilenceSeconds
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.callbacks = callbacks
             self.outboxLock.withLock { self.outbox.removeAll(keepingCapacity: true) }
@@ -392,6 +397,13 @@ private extension AVAudioCaptureAdapter {
             lastReportedWarning = warning
             cb.onNoAudioWarning(activeGeneration, warning)
         }
+        if endMonitor.ingest(
+            rms: rms,
+            durationSeconds: durationMs / 1_000.0,
+            thresholdSeconds: autoStopSilenceSeconds
+        ) {
+            callbacks?.onSilenceStopReached(activeGeneration)
+        }
         segmentDurationMs += durationMs
         if rms >= Self.speechRMSFloor {
             segmentSpeechMs += durationMs
@@ -425,6 +437,7 @@ private extension AVAudioCaptureAdapter {
         segmentSpeechMs = 0
         trailingSilenceMs = 0
         speechMonitor.reset()
+        endMonitor.reset()
         lastReportedWarning = false
         didHitMaxDuration = false
     }

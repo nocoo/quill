@@ -105,6 +105,7 @@ extension AppDelegate {
             recordWAV: needsWAV,
             microphoneMode: cfg.microphoneMode,
             selectedMicrophoneUID: cfg.selectedMicrophoneUID,
+            autoStopSilenceSeconds: cfg.autoStopSilenceSeconds,
             callbacks: callbacks
         )
         activeCaptureGeneration = gen
@@ -150,6 +151,15 @@ extension AppDelegate {
                 Task { @MainActor in
                     guard let self, gen == self.activeCaptureGeneration else { return }
                     self.coordinator.islandVM.noAudioWarning = warning
+                }
+            },
+            onSilenceStopReached: { [weak self] gen in
+                Task { @MainActor in
+                    guard let self,
+                          gen == self.activeCaptureGeneration,
+                          self.isAudioRunning,
+                          self.coordinator.currentShortcutState == .latchedListening else { return }
+                    self.handleShortcut(.uiStopTap)
                 }
             },
             onMaxDurationReached: { [weak self] gen in

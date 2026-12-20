@@ -209,6 +209,39 @@ struct CommandDiagnosticsTests {
         #expect(out == .pastedHID && coord.lastTranscript == "Hoy hace buen tiempo.")
     }
 
+    @Test("SpeechEndMonitor arms after real speech, fires once after silence, and resets cleanly")
+    func speechEndMonitorAndConfig() throws {
+        var monitor = SpeechEndMonitor()
+        let initialQuiet = monitor.ingest(rms: 0.001, durationSeconds: 0.25, thresholdSeconds: 3.0)
+        #expect(!initialQuiet && !monitor.hadSpeech)
+        let shortBurst = monitor.ingest(rms: 0.03, durationSeconds: 0.1, thresholdSeconds: 3.0)
+        let shortGap = monitor.ingest(rms: 0.001, durationSeconds: 0.1, thresholdSeconds: 3.0)
+        #expect(!shortBurst && !shortGap && !monitor.hadSpeech)
+        let armed = monitor.ingest(rms: 0.03, durationSeconds: 0.25, thresholdSeconds: 3.0)
+        #expect(!armed && monitor.hadSpeech)
+        for _ in 0..<11 {
+            let waiting = monitor.ingest(rms: 0.001, durationSeconds: 0.25, thresholdSeconds: 3.0)
+            #expect(!waiting)
+        }
+        let fired = monitor.ingest(rms: 0.001, durationSeconds: 0.25, thresholdSeconds: 3.0)
+        let repeatFire = monitor.ingest(rms: 0.001, durationSeconds: 0.25, thresholdSeconds: 3.0)
+        #expect(fired && monitor.didTriggerStop && !repeatFire)
+        monitor.reset()
+        let disabled = monitor.ingest(rms: 0.03, durationSeconds: 0.25, thresholdSeconds: 0)
+        #expect(!monitor.hadSpeech && !monitor.didTriggerStop && !disabled)
+
+        var cfg = QuillConfig()
+        #expect(cfg.autoStopSilenceSeconds == 3.0)
+        try cfg.apply(key: "autoStopSilenceSeconds", value: "1.5")
+        #expect(cfg.autoStopSilenceSeconds == 1.5)
+        try cfg.apply(key: "autoStopSilenceSeconds", value: "0")
+        #expect(cfg.autoStopSilenceSeconds == 0)
+        #expect(throws: ConfigError.self) { try cfg.apply(key: "autoStopSilenceSeconds", value: "0.5") }
+        #expect(throws: ConfigError.self) { try cfg.apply(key: "autoStopSilenceSeconds", value: "abc") }
+        let decoded = try JSONDecoder().decode(QuillConfig.self, from: Data("{}".utf8))
+        #expect(decoded.autoStopSilenceSeconds == 3.0)
+    }
+
     private func makeSnap(units: [UInt16], range: CheckedRange, directAX: Bool) -> TargetIdentitySnapshot {
         TargetIdentitySnapshot(
             capturedGeneration: 1,

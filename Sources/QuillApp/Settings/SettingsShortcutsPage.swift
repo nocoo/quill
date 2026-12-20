@@ -69,11 +69,37 @@ struct SettingsShortcutsPage: View {
                 }
             }
             Divider()
-            PreferenceRow("指令快捷键", detail: "为选区翻译与改写预留", symbol: "text.cursor") {
+            PreferenceRow("静音自动结束", detail: autoStopDetail, symbol: "timer") {
+                QuillSegmentedPicker(
+                    options: [
+                        (0.0, "关闭"),
+                        (1.5, "1.5s"),
+                        (2.0, "2s"),
+                        (3.0, "3s"),
+                        (5.0, "5s")
+                    ],
+                    selection: Binding(
+                        get: { vm.config.autoStopSilenceSeconds },
+                        set: { value in
+                            vm.applyConfig(key: "autoStopSilenceSeconds", value: String(value))
+                        }
+                    )
+                )
+                .frame(width: 298)
+            }
+            Divider()
+            PreferenceRow("指令快捷键", detail: "选中文字后翻译、改写或总结", symbol: "text.cursor") {
                 keycap(.command, title: "指令快捷键", spec: vm.config.commandShortcut)
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.activationMode)
+    }
+
+    private var autoStopDetail: String {
+        let secs = vm.config.autoStopSilenceSeconds
+        guard secs > 0 else { return "仅通过快捷键或停止按钮结束" }
+        let label = secs == secs.rounded() ? "\(Int(secs))s" : String(format: "%.1fs", secs)
+        return "说话后连续静音 \(label) 自动结束"
     }
 
     private var activationDetail: String {

@@ -26,8 +26,7 @@ extension DictationSessionCoordinator {
     func applyCommandPresentationIfNeeded() {
         guard let ctx = activeCommandContext else { return }
         islandVM.isCommandMode = true
-        let prefix = ctx.isExplicitCommand ? "指令" : "选区"
-        islandVM.outputLanguageBadge = "\(prefix)·\(ctx.selectedText.count)字"
+        islandVM.selectedTextCount = ctx.selectedText.count
     }
 
     func finishCommandSession(

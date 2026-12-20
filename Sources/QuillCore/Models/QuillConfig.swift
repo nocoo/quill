@@ -168,6 +168,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public static let defaultLLMBaseURL = "http://127.0.0.1:3425/v1"
     public static let defaultLLMModel = "group/fast"
     public static let defaultLLMTimeoutMs = 5_000
+    public static let defaultAutoStopSilenceSeconds = 3.0
 
     public var schemaVersion: Int
     public var larkyBaseURL: String
@@ -182,6 +183,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var commandShortcut: ShortcutSpec
     public var activationMode: ActivationMode
     public var doubleTapLatchEnabled: Bool
+    public var autoStopSilenceSeconds: Double
     public var islandDisplayMode: IslandDisplayMode
     public var showLiveTranscript: Bool
     public var muteBackgroundAudio: Bool
@@ -206,6 +208,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         commandShortcut: ShortcutSpec = .defaultCommand,
         activationMode: ActivationMode = .toggle,
         doubleTapLatchEnabled: Bool = true,
+        autoStopSilenceSeconds: Double = QuillConfig.defaultAutoStopSilenceSeconds,
         islandDisplayMode: IslandDisplayMode = .followFocusedScreen,
         showLiveTranscript: Bool = true,
         muteBackgroundAudio: Bool = true,
@@ -229,6 +232,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.commandShortcut = commandShortcut
         self.activationMode = activationMode
         self.doubleTapLatchEnabled = doubleTapLatchEnabled
+        self.autoStopSilenceSeconds = autoStopSilenceSeconds
         self.islandDisplayMode = islandDisplayMode
         self.showLiveTranscript = showLiveTranscript
         self.muteBackgroundAudio = muteBackgroundAudio
@@ -266,6 +270,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             ?? defaults.activationMode
         doubleTapLatchEnabled = try box.decodeIfPresent(Bool.self, forKey: .doubleTapLatchEnabled)
             ?? defaults.doubleTapLatchEnabled
+        autoStopSilenceSeconds = try box.decodeIfPresent(Double.self, forKey: .autoStopSilenceSeconds)
+            ?? defaults.autoStopSilenceSeconds
         islandDisplayMode = try box.decodeIfPresent(IslandDisplayMode.self, forKey: .islandDisplayMode)
             ?? defaults.islandDisplayMode
         showLiveTranscript = try box.decodeIfPresent(Bool.self, forKey: .showLiveTranscript)
@@ -293,6 +299,11 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         }
         guard (1_000...10_000).contains(llmTimeoutMs) else {
             throw ConfigError.invalidValue(key: "llmTimeoutMs", value: "\(llmTimeoutMs)")
+        }
+        let validAutoStop = autoStopSilenceSeconds == 0
+            || (autoStopSilenceSeconds.isFinite && (1.0...10.0).contains(autoStopSilenceSeconds))
+        guard validAutoStop else {
+            throw ConfigError.invalidValue(key: "autoStopSilenceSeconds", value: "\(autoStopSilenceSeconds)")
         }
         guard !primaryShortcut.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigError.invalidValue(key: "primaryShortcut", value: primaryShortcut.displayName)
@@ -390,6 +401,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
             historyLimit = try Self.parseInt(key: key, value: value)
         case "llmTimeoutMs":
             llmTimeoutMs = try Self.parseInt(key: key, value: value)
+        case "autoStopSilenceSeconds":
+            autoStopSilenceSeconds = try Self.parseFiniteDouble(key: key, value: value)
         case "doubleTapLatchEnabled":
             doubleTapLatchEnabled = try Self.parseBool(key: key, value: value)
         case "showLiveTranscript":
@@ -410,6 +423,13 @@ public struct QuillConfig: Codable, Sendable, Equatable {
 
     private static func parseInt(key: String, value: String) throws -> Int {
         guard let parsed = Int(value) else {
+            throw ConfigError.invalidValue(key: key, value: value)
+        }
+        return parsed
+    }
+
+    private static func parseFiniteDouble(key: String, value: String) throws -> Double {
+        guard let parsed = Double(value), parsed.isFinite else {
             throw ConfigError.invalidValue(key: key, value: value)
         }
         return parsed

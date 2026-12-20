@@ -132,7 +132,14 @@ struct NotchIslandView: View {
                 .foregroundStyle(tone.color)
         } else {
             IslandSpectrum(vm: vm)
-            if let badge = vm.outputLanguageBadge {
+            if withPreview, let count = vm.selectedTextCount {
+                Text("已选 \(count) 字")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(IslandPalette.ice)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(IslandPalette.ice.opacity(0.18), in: Capsule())
+            } else if let badge = vm.outputLanguageBadge, withPreview || !notched {
                 Text(badge)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(IslandPalette.ice)

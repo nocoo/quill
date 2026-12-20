@@ -66,6 +66,9 @@ struct IslandPrompt: View {
         if vm.isConnecting { return ("正在建立连接…", IslandPalette.sky) }
         if vm.isBatchFallback { return ("实时中断 · 停止后转写", IslandPalette.amber) }
         if !vm.preview.isEmpty { return ("正在听写", IslandPalette.mint) }
+        if let count = vm.selectedTextCount {
+            return ("已选 \(count) 字 · 说出改写指令", IslandPalette.ice)
+        }
         return (vm.isLocalOnly ? "已就绪 · 请开始说话" : "已连接 · 请开始说话", IslandPalette.mint)
     }
 
