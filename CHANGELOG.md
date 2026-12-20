@@ -3,6 +3,20 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.4.3] - 2026-12-20
+
+Patch release hardening CoreAudio/Bluetooth microphone lifecycle, candidate fallback ordering, and teardown safety without changing architecture or adding dependencies.
+
+### Fixed
+
+- **Deadlock-Free Teardown & Sleep Handling**: Sealed ring buffer epochs immediately in `AVAudioCaptureAdapter.finish(includeWAV:)` and moved HAL `AudioUnit` disposal onto `controlQueue.async` so concurrent Bluetooth disconnects cannot AB-BA deadlock UI teardown; synchronized `deinit` via `DispatchSpecificKey`; added `NSWorkspace.willSleepNotification` cancellation so active dictation releases audio hardware cleanly before sleep.
+- **CoreAudio Device Lifecycle & Interrupt Recovery**: Switched `AudioInputDeviceManager.deviceID(forUID:)` from deprecated `kAudioHardwarePropertyDeviceForUID` to `kAudioHardwarePropertyTranslateUIDToDevice`; filtered offline (`kAudioDevicePropertyDeviceIsAlive`) and hidden (`kAudioDevicePropertyIsHidden`) devices; detected exclusive hog mode (`kAudioDevicePropertyHogMode`) and Bluetooth LE transport; debounced `InputDeviceWatcher` refreshes by `100ms`.
+- **Smart Candidate Fallback & Live Monitoring**: Added `AudioDeviceTransportKind` and `MicrophoneSelectionResolver.orderedCandidates` ranking `builtIn > wired > other > bluetooth > virtual` (penalizing hogged devices and skipping offline ones); added multi-candidate fallback in `HALInputSession`, removed `kAudioDevicePropertyDeviceIsAlive` / `kAudioDevicePropertyNominalSampleRate` listeners before `AudioOutputUnitStop`/`Uninitialize`/`Dispose`, guarded listener callbacks with a locked epoch token, and surfaced consecutive `AudioUnitRender` failures (`10` frames) plus post-start offline checks as transient notices.
+
+### Changed
+
+- **Quality Gates & Docs**: Tightened `pre-commit.sh` docs-only fast path, deduplicated `pre-push.sh` ref checks cleanly on Bash 3.2, added `arm64`-only `lipo` assertions in `P1`, and synced `AGENTS.md` / README notes.
+
 ## [0.4.2] - 2026-12-20
 
 Patch release adding an opt-in Launch at Login toggle, instant Accessibility permission re-checking without restart, and a branded Larky/Magpie setup guide with live Magpie reachability checks.
