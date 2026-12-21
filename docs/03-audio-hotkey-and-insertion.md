@@ -48,7 +48,7 @@ CoreAudio 的 `AVAudioEngine.inputNode.installTap` 回调运行在**硬实时音
 1. **多声道安全下混（`AudioDownmixer`）**：将回声消除可能产生的无布局多声道流按声道均值折叠为单声道 `Float32`。
 2. **跨帧相位连续 `16kHz / Int16LE` 重采样（`LinearPCMResampler`）**：检测到 `engineEpoch` 或 `sampleRate` 变更时自动重置插值相位，输出 `16,000 Hz` 单声道 `Int16LE` 流，按 `40ms`（`1,280 B`）切片写入预留了 44B WAV 头偏移的 `PCMBufferAccumulator`（上限 `5 分钟 = 9.6 MB`）及 `MAI-Transcribe-2-RT` 发送队列。
 3. **真实 7 频段 `vDSP.FFT` 语音频谱与死麦琥珀色预警（`SpeechSpectrumAnalyzer`）**：
-   - 借鉴 `coucou` 零分配 `Accelerate` `vDSP.FFT`（1024 点 Hann 窗），将语音频段划分为 7 个真实人声频带，并施加 **`+2.2 dB/band` 高频倾斜补偿（Spectral Tilt）**，使低频元音驱动中央声柱饱满起伏，英文代码标识符与中文齿音（`s`、`sh`、`Swift`）令两侧声柱灵动闪烁，搭配非对称起释音平滑（`attack = 35ms`、`release = 140ms`）；
+   - 采用零分配 `Accelerate` `vDSP.FFT`（1024 点 Hann 窗），将语音频段划分为 7 个真实人声频带，并施加 **`+2.2 dB/band` 高频倾斜补偿（Spectral Tilt）**，使低频元音驱动中央声柱饱满起伏，英文代码标识符与中文齿音（`s`、`sh`、`Swift`）令两侧声柱灵动闪烁，搭配非对称起释音平滑（`attack = 35ms`、`release = 140ms`）；
    - **死麦检测（Dead-Mic Guard）**：若连续 `400 ms` 采集到的样本全为数字绝对零值（硬件静音键开启或输入通道被独占劫持），立即输出 `isAudioAlive = false`，灵动岛声波自动压平并转为柔和琥珀色预警，避免用户对着静音麦白说半分钟。
 
 ---

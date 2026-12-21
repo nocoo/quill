@@ -1,14 +1,14 @@
-# 01 · 项目概述、竞品调研与总体架构
+# 01 · 项目概述与总体架构
 
-> 状态：`v0.2-reviewed`（2026-12-19，第一期架构设计与开发基线）
+> 状态：`v0.3-reviewed`（2026-12-21，总体架构与工程边界基线）
 
 ---
 
 ## 1. 背景与核心痛点
 
-以 Typeless、Wispr Flow 为代表的新一代语音输入工具证明了「按住快捷键说话 → AI 去除口糊与自我纠错 → 直接插入当前光标」能够把日常输入效率提升 3–4 倍。但在 macOS 重度开发与中英混说办公场景下，现有商业软件与开源方案普遍存在五大痛点：
+新一代 AI 语音输入工作流（「按下快捷键说话 → AI 去除口糊与自我纠错 → 直接插入当前光标」）能够把日常文字输入效率提升 3–4 倍。但在 macOS 重度开发与中英混说办公场景下，传统语音输入方案普遍存在五大痛点：
 
-1. **资源臃肿与本地模型包袱**：Electron 外壳或捆绑数百 MB 至数 GB 的本地 Whisper / CoreML 权重，导致后台常驻吃掉 `300 MB–1.5 GB` 物理内存，二进制安装包动辄上百 MB。
+1. **资源臃肿与本地模型包袱**：Electron 外壳或捆绑数百 MB 至数 GB 的本地离线语音大模型权重，导致后台常驻吃掉 `300 MB–1.5 GB` 物理内存，二进制安装包动辄上百 MB。
 2. **中英混说（Code-Switching）与专有术语翻车**：日常说出「帮我把 Larky 的 `session.update` 接到 `QuillCore` 里，不对是接到 `DualEngineCoordinator` 里」，通用小模型极易把英文标识符音译成错别字，也无法消除口头自我纠正。
 3. **蓝牙耳机音质劫持与麦克风常亮陷阱**：很多开源工具为追求低启动延迟而在后台长期挂起 `AVAudioEngine` 输入流，导致 AirPods 一旦连上 Mac 就被永久锁死在 16kHz 单声道 HFP 通话渣音质，系统音乐播放全面劣化，菜单栏麦克风橙点常亮。
 4. **光标注入脆弱与剪贴板污染**：面对 VS Code / Cursor / Slack（Electron/Chromium）、终端、原生 Cocoa 文本框以及密码框（`Secure Event Input`）的复杂组合，单一注入手段要么静默丢字，要么污染 Raycast / Paste / Maccy 剪贴板历史，要么因恢复过早把旧剪贴板内容贴进异步读取的编辑器。
@@ -29,7 +29,7 @@
 
 | 原则 | 说明 |
 | --- | --- |
-| **1. 云端双擎 + 本机网关极简分工** | 不捆绑任何本地 ASR/LLM 模型权重或 Python/C++ sidecar；语音识别仅需一个 **Larky Gateway 地址 + 单个 `lky_...` Key** 即可同时驱动 `MAI-Transcribe-2-RT` 流式预览与 `MAI-Transcribe-2.5` 高精定稿；可选快速 LLM 纠错默认直连**本机 Magpie 网关（`http://127.0.0.1:3425/v1`，默认模型 `group/coding`）**，同时兼容任意自定义 OpenAI 端点。 |
+| **1. 云端双擎 + 本机网关极简分工** | 不捆绑任何本地 ASR/LLM 模型权重或 Python/C++ sidecar；语音识别仅需一个 **Larky Gateway 地址 + 单个 `lky_...` Key** 即可同时驱动 `MAI-Transcribe-2-RT` 流式预览与 `MAI-Transcribe-2.5` 高精定稿；本机快速 LLM 纠错默认直连**本机 Magpie 网关（`http://127.0.0.1:3425/v1`，默认模型 `group/fast`）**，同时兼容任意自定义 OpenAI 端点。 |
 | **2. 极致体积与零驻留开销** | **零第三方 SwiftPM 包依赖**；音频引擎、灵动岛面板、设置窗口全部遵循「按需创建、用完即毁（置 `nil`）」生命周期，后台空闲态 0 定时器、0 渲染层、0 音频句柄。 |
 | **3. 硬件级灵动岛动效质感** | 在带刘海 MacBook 上从摄像头物理黑区以连续曲率凹耳自然生长；在外接显示器上退化为贴顶灵动胶囊；全程 `.nonactivatingPanel` 绝不抢夺当前输入焦点，120Hz 物理弹簧过渡，支持无障碍减弱动态效果。 |
 | **4. 宁可回退原稿，绝不幻觉丢字** | 双擎识别互为热备（2.5 超时/报错立即回退 RT 已确认文本；RT 断连由本地内存 PCM 缓冲直投 2.5 兜底）；LLM 纠错严守「字面清洗契约」与防指令注入护栏，超时或越界 0ms 回退 ASR 原稿；任何注入失败保底写入系统剪贴板并明确提示。 |
@@ -37,26 +37,26 @@
 
 ### 2.3 明确的非目标（Out of Scope）
 
-- **不内置本地离线语音大模型**：不在客户端编译或下载 `whisper.cpp`、`FluidAudio`、`Parakeet` 或 `CoreML` 模型，保持二进制 `< 20 MB`。
-- **不做多说话人会议纪要工作台**：长时双轨（系统音 + 麦克风）会议录制、说话人分离与纪要编排属于 `roso` 的职责；Quill 专注**单人即时短语音输入与指令改写**（单次典型时长 `1s–90s`，上限 `5 min`）。
-- **不做桌面截图多模态上下文推理**：`freeflow` 的后台截屏 + VLM 视觉摘要不仅触发 macOS「屏幕录制」高敏 TCC 授权，还会引入数百毫秒编码与推理延迟；Quill 仅通过轻量 Accessibility API 读取毫秒级文本上下文（当前应用、窗口标题、光标选中文本/邻近文本）。
+- **不内置本地离线语音大模型**：不在客户端编译或下载离线语音模型权重，保持二进制 `< 20 MB`。
+- **不做多说话人会议纪要工作台**：长时双轨（系统音 + 麦克风）会议录制、说话人分离与纪要编排不在本工具职责范围内；Quill 专注**单人即时短语音输入与指令改写**（单次典型时长 `1s–90s`，上限 `5 min`）。
+- **不做桌面截图多模态上下文推理**：后台截屏 + VLM 视觉摘要不仅触发 macOS「屏幕录制」高敏 TCC 授权，还会引入数百毫秒编码与推理延迟；Quill 仅通过轻量 Accessibility API 读取毫秒级文本上下文（当前应用、窗口标题、光标选中文本/邻近文本）。
 - **不成为 macOS `InputMethodKit` 系统输入法引擎**：不接管用户日常拼音/英文键盘打字链路，彻底规避 `IMKServer` 卡死全局键盘输入的系统顽疾；完全以全局热键 + 无感光标注入工作。
 
 ---
 
-## 3. `typeless` 三大开源参考项目深度调研与取舍
+## 3. 核心架构决策与工程取舍
 
-对 `/Users/nocoo/workspace/references/typeless` 下的三个代表性开源项目进行了全量源码拆解，核心技术对比与 Quill 架构取舍如下：
+围绕「极轻量、零依赖、低延迟、绝不丢字」四个目标，Quill 在七大关键技术维度确立了自洽的工程取舍：
 
-| 技术维度 | `freeflow` (`zachlatta/freeflow`) | `speaky` (`bedriyan/speaky`) | `yap` (`frigade/yap`) | **Quill 吸收精华与改进决策** |
-| --- | --- | --- | --- | --- |
-| **构建体系与依赖体积** | **优**：零第三方依赖，纯 `Info.plist` + 命令行构建。<br>**劣**：使用 `Makefile` + 裸 `swiftc` 全量拼接编译，用 Ruby 脚本从 `AppState.swift` 抠代码生成测试 Harness，无模块隔离与覆盖率统计。 | **劣**：依赖 `XcodeGen` (`project.yml`) + `xcodebuild`，引入 `SwiftWhisper`、`FluidAudio`、`DynamicNotchKit`、`KeyboardShortcuts`、`Sparkle` 5 个重型依赖，构建慢、体积庞大。 | **劣**：依赖 `XcodeGen` + `xcodebuild`，引入 `KeyboardShortcuts`，锁死 macOS 26 本地 `SpeechAnalyzer`。 | **纯 SwiftPM (`Package.swift`) + Swift 6**：零第三方依赖、零 Xcode、五生产 Target 解耦（`ObjCAudioExceptionBridge` / `QuillCore` / `QuillPlatform` / `QuillApp` / `QuillCLI`），原生支持 `swift test --enable-code-coverage`。 |
-| **灵动岛 / HUD 交互与空转控制** | **优**：原生 `NSPanel`（`.screenSaver`、`.nonactivatingPanel`），用 `auxiliaryTopLeftArea`/`RightArea` 算出刘海双翼（`WingedRecordingView`）；**关键经验**：收起时执行 `panel.contentView = nil; panel.close()`，彻底阻断隐藏态 SwiftUI 永久动画刷 GPU。<br>**劣**：仅底部单圆角（无顶部贴边凹耳过渡），不支持流式文字自然展开。 | **劣**：依赖第三方 `DynamicNotchKit`，固定尺寸琥珀色条 + 多张大体积 PNG 吉祥物帧动画，缺乏物理形变与实时草稿展示。 | **劣**：底部居中悬浮窗 `HUDPanel`（`visible.minY + 96`），非刘海灵动岛方案；但其切换尺寸前先 `layoutSubtreeIfNeeded()` 再读 `fittingSize` 避免了首帧尺寸跳变。 | **自研零依赖 `NotchIslandController`**：融合 `freeflow` 刘海几何 + `contentView = nil` 零空转销毁 + 自绘**顶部凹耳连续曲率 `NotchIslandShape`** + 120Hz 物理弹簧多态形变（双翼声波态 ↔ 流式草稿展开托盘 ↔ 极光收敛态）。 |
-| **全局快捷键与会话状态机** | **优**：`DictationShortcutSessionController` 极其优雅地统一了 **Hold（按住说）**、**Toggle（单击启停）** 与 **Double-Tap Latch（短按 300ms 内双击转免提锁定）**，并处理 `tapDisabledByTimeout` 自愈。<br>**劣**：`.cgSessionEventTap` 全天候拦截所有按键。 | **中**：`KeyboardShortcuts` + `NSEvent` 修饰键监听；无法在系统前吞掉 `F5`/听写麦克风键。 | **优**：按需挂载策略——无特殊键不装 Tap；`FunctionKeyMonitor` 在 `.cghidEventTap` 头部吞掉 `F5`/176 防止弹出系统自带听写；`ModifierHotkeyMonitor` 精确区分左右修饰键与 `fn`，监听期间有其他按键/鼠标点击即判定为组合键不误触；`EscapeMonitor` 仅在录音期间挂载。 | **融合 `freeflow` 会话状态机 + `yap` 按需最小拦截策略**：完整支持单修饰键（`Fn`、右 `⌥`、右 `⌘`）、`F5`/听写键拦截与组合键，统一支持按住说、双击锁定免提、组合键指令模式与录音态按需 `Esc` 取消。 |
-| **音频采集与蓝牙保护** | **中**：设计了复杂的 `BluetoothMicWarmup` 后台保活状态机，但开启后台蓝牙输入预热会占用音频输入通道。 | **优**：`AudioControlService` 支持录音期间通过 CoreAudio 静音系统外放。<br>**劣**：每次录音写临时 WAV 文件到磁盘；切换默认输出设备时恢复易改错设备。 | **教科书级实现**：① `stop()` 时直接丢弃 `AVAudioEngine` 实例，彻底释放 HAL 输入单元，**根治 AirPods 卡在 HFP 通话渣音质与橙点常亮**；② 20 行 ObjC `ExceptionCatcher` 捕获设备切换瞬间 `installTap`/`start` 抛出的 ObjC `NSException`；③ `installTap(format: nil)` + `AudioDownmix.toMono` 兼容回声消除多声道流。 | **全面采纳 `yap` 即用即毁引擎 + ObjC 异常桥接 + 实时线程无锁 SPSC 环形缓冲 + 预留 44B WAV 头零拷贝内存缓冲**（默认不劫持全局系统输出静音，消除异常退出锁死静音风险）。 |
-| **云端语音识别（ASR）** | **中**：支持 OpenAI Realtime WS（带 `RealtimeFinalizationAwaiter`）或批处理 Whisper 二选一，无双擎协同。 | **劣**：仅单次文件批处理（本地 Whisper 或 Groq），说话过程无任何实时文字反馈。 | **劣**：仅本地 `SpeechAnalyzer`，无云端大模型抗噪与万级热词能力。 | **Larky 单 Key 双擎架构**：`MAI-Transcribe-2-RT` WebSocket 负责说话时毫秒级流式草稿上岛，`MAI-Transcribe-2.5` 内存 WAV 负责松键瞬间 10,000 热词 + 65 语种中英混说高精定稿，互为热备兜底。 |
-| **LLM 纠错与防幻觉** | **优**：`PostProcessingService` 提示词工程极强——严令禁止将口述指令当作给 LLM 的指令执行（并做 `suspectedInstructionExecution` 校验）、严格处理多语种自我纠错、保留代码标识符、纯语气词返回 `EMPTY`，失败自动 `rawFallback`。 | **中**：简单文本清理，缺乏防注入护栏与上下文拼写对齐。 | **优**：`FillerRemoval` 本地零成本正则去口癖（不破坏句首大写与 `example.com` 域名点号）+ `DictionaryCorrection` 本地词典替换。 | **L0 本地零延迟清洗（`< 1ms`，吸收 `yap` + `roso` 中英文间距规范） + L1 可选快速 LLM 纠错（吸收 `freeflow` 字面契约与防指令执行护栏）**，针对中文口糊、同音词与中英混说深度定制。 |
-| **光标文本注入** | **优**：`AppTextInsertionCore` 对原生 `AXTextField`/`AXTextArea` 先做 UTF-16 `NSRange` 原地写入并**回读精确比对**（零剪贴板触碰），仅在 `.notInserted`/`.unavailable` 时回退粘贴。 | **中**：单一剪贴板 + `CGEvent` 粘贴，恢复时机固定易与 Electron 竞态。 | **优**：`TextInjector` 先查 `SecureInput.isEnabled` 识别锁定方；等待物理修饰键松开；写入 `TransientType` + 会话戳；发 4 步私有源 HID `⌘V`（含 `NX_DEVICELCMDKEYMASK` 兼容 Electron/Qt）；`500ms` 后核对 `changeCount + sessionID` 安全恢复剪贴板。<br>**劣**：优先走 `NSAppleScript` `System Events` 会额外触发 Automation TCC 弹窗。 | **融合 `freeflow` AX 直写回读校验 + `yap` 4 步私有源 HID `⌘V`（剔除 AppleScript 避免多余 TCC 弹窗）+ `TransientType` 防历史污染 + `SecureInput` 探测提示**，实现全平台最稳健的无感注入。 |
+| 技术维度 | 常见做法的痛点 | **Quill 架构决策** |
+| --- | --- | --- |
+| **构建体系与依赖体积** | 依赖 `XcodeGen` / `xcodebuild` 或重型第三方包会拉高构建时间与二进制体积，且裸脚本拼接编译难以做模块隔离与覆盖率门禁。 | **纯 SwiftPM (`Package.swift`) + Swift 6**：零第三方依赖、零 Xcode、五生产 Target 解耦（`ObjCAudioExceptionBridge` / `QuillCore` / `QuillPlatform` / `QuillApp` / `QuillCLI`），原生支持 `swift test --enable-code-coverage`。 |
+| **灵动岛交互与空转控制** | 第三方刘海封装常在尺寸切换时闪烁或后台残留常驻动画，持续占用 GPU。 | **自研零依赖 `NotchIslandController`**：固定画布 `NSPanel`（`.nonactivatingPanel`）+ 顶部凹耳连续曲率 `NotchIslandShape` + 120Hz 物理弹簧多态形变，收起后立即停止活跃动画并归零开销。 |
+| **全局快捷键与会话状态机** | 全天候无差别拦截按键风险高，且难以同时兼容 `Fn`、单修饰键、组合键与 `F5` 听写键。 | **按需最小拦截 + 统一会话状态机**：支持单修饰键（`Fn`、右 `⌥`、右 `⌘`）、`F5`/听写键与自定义组合键；统一支持点按切换、按住说话、双击锁定免提、指令模式以及录音/警告态按需 `Esc` 取消。 |
+| **音频采集与蓝牙保护** | 后台常驻打开输入流会导致蓝牙耳机被长期锁死在 16kHz HFP 通话低音质，并让系统麦克风指示灯常亮。 | **即用即毁音频单元 + 无锁 SPSC 环形缓冲**：录音结束即刻释放 HAL 输入单元；通过 ObjC 异常桥接兜底热切换异常；预留 44B WAV 头实现零拷贝内存封装；原生支持蓝牙遥控器 BLE 16kHz 直连。 |
+| **云端语音识别（ASR）** | 单一实时流缺少万级热词精度，单一批处理则在说话期间缺少即时视觉反馈。 | **Larky 单 Key 双擎架构**：`MAI-Transcribe-2-RT` WebSocket 负责说话时毫秒级流式草稿上岛，`MAI-Transcribe-2.5` 内存 WAV 负责松键后高精定稿，互为热备兜底。 |
+| **LLM 纠错与防幻觉** | 裸调大模型清理口语容易误把用户口述内容当成指令执行，或破坏代码标识符与中英混排。 | **L0 本地零延迟清洗（`< 1ms`） + L1 本机 Magpie 快速精校（默认 `group/fast` + `gemini-decision-2`）**：严守字面清洗契约与防指令注入护栏，失败或超时零延迟回退原稿。 |
+| **光标文本注入** | 单一粘贴方案易与 Electron 编辑器竞态并污染剪贴板历史，或经由 AppleScript 触发多余授权弹窗。 | **前置写入授权 + AX 直写回读校验 + 4 步私有源 HID `⌘V`**：写入前核验焦点与安全输入状态，`TransientType` 标记防污染历史；注入失败则弹出醒目警告并保留一键复制与本地历史。 |
 
 ---
 
@@ -160,7 +160,7 @@ sequenceDiagram
 | **最低系统版本** | **macOS 14.0+（Sonoma 及以上）** | 原生支持 `@Observable` 细粒度视图刷新、`UnevenRoundedRectangle` / 高性能 SwiftUI `Canvas`，以及 `NSScreen.auxiliaryTopLeftArea` 刘海几何 API。 |
 | **构建工具与依赖** | **纯 Swift Package Manager（`Package.swift`），零第三方包依赖，零 Xcode** | 彻底脱离 `.xcodeproj` / `xcodebuild`；零供应链漏洞面（`G2: Dependencies = N/A`），极速增量编译，二进制体积可控在 `< 20 MB`。 |
 | **UI 技术栈** | **AppKit 生命周期与窗口宿主（`NSApplication`、`NSStatusItem`、`NSPanel`） + SwiftUI / CoreAnimation 声明式渲染（严格 MVVM）** | 手写 15 行 AppKit `@main` 规避 SwiftUI `MenuBarExtra` 焦点/快捷键顽疾；`NSPanel` 精准控制 `.nonactivatingPanel` 与全屏空间穿透；视图销毁时可确定性回收内存。 |
-| **APFS 产物命名** | 外层应用包 `Quill.app`，主程序二进制 **`QuillApp`**，伴生 CLI 二进制 **`quill`** | macOS 默认大小写不敏感 APFS 下，`.build/release/` 与 `Contents/MacOS/` 中 `Quill` 与 `quill` 会互相覆盖；遵循 `loft` 已验证的 `<Name>App` + `<name>` 分离规范。 |
+| **APFS 产物命名** | 外层应用包 `Quill.app`，主程序二进制 **`QuillApp`**，伴生 CLI 二进制 **`quill`** | macOS 默认大小写不敏感 APFS 下，`.build/release/` 与 `Contents/MacOS/` 中 `Quill` 与 `quill` 会互相覆盖；采用 `<Name>App` + `<name>` 分离命名规避冲突。 |
 | **沙盒与运行时** | **禁用 App Sandbox + 启用 Hardened Runtime** | `CGEventTap` 全局快捷键拦截、跨进程 `AXUIElement` 光标读写与合成 `⌘V` 均被 App Sandbox 禁止；采用开发者签名 + Hardened Runtime 直发。 |
 
 ### 5.2 资源占用、二进制体积与分模式延迟硬预算
@@ -177,4 +177,4 @@ sequenceDiagram
 | **热键响应** | 已授权态按下快捷键 → 灵动岛首帧上屏 | **`< 16 ms`** | 固定上界透明画布预布局，避免逐帧 `NSPanel.setFrame` 重排阻塞；麦克风首帧有效样本独立计量。 |
 | **上屏延迟（M2 `rtOnly`）** | 松开快捷键 → 光标完成上屏（热连接 WebSocket EOS 排空，关闭 LLM） | **P50 `< 500 ms`** / P95 `< 1,100 ms` | 基于 `Central US` 跨洋实测（`469 ms`）；说话期间前序音频已完成流式解码。 |
 | **上屏延迟（M3 `hybrid`）** | 松开快捷键 → 光标完成上屏（等待 `MAI-2.5` 万词热词定稿，关闭 LLM） | **P50 `< 1,800 ms`** / P95 `< 3,200 ms` | 基于 `Central US` `4.5s–9.3s` 语音实测（`1,440–2,109 ms`）；用户显式以 ~1.5s 等待换取万词热词与 65 语种校准精度，超预算上限立即回退已就绪的 RT 定稿。 |
-| **LLM 整理增量（M3/M4）** | 开启本机 Magpie（`group/coding` + `"reasoning": {"effort": "low"}`）叠加耗时 | **P50 `+1,800 ms`** / 硬超时 `5,000 ms` | 基于本机 Magpie `group/coding` 实测（`1.6s–2.3s`）；若用户在 Magpie 配置非推理 Flash 模型组可压至 `+300~700 ms`，超时 0ms 取消（听写态回退 ASR 稿，命令态零写入保原文）。 |
+| **LLM 整理增量（M3/M4）** | 开启本机 Magpie（默认 `group/fast` 关闭推理）叠加耗时 | **P50 `+300~700 ms`** / 硬超时 `5,000 ms` | 默认使用非推理快速模型组 `group/fast` 压缩首字与尾字延迟，超时 0ms 取消（听写态回退 ASR 稿，命令态零写入保原文）。 |

@@ -1,6 +1,6 @@
 # 04 · 灵动岛动效架构、视觉质感与原生界面设计（MVVM）
 
-> 状态：`v0.2-reviewed`（2026-12-19，定义硬件级灵动岛几何、120Hz 物理弹簧编排与严格 MVVM 界面架构）
+> 状态：`v0.3-reviewed`（2026-12-21，定义硬件级灵动岛几何、120Hz 物理弹簧编排与严格 MVVM 界面架构）
 
 ---
 
@@ -14,18 +14,18 @@ Quill 的界面设计遵循三条最高准则：
 
 ---
 
-## 2. GitHub 顶级动效与灵动岛开源库调研及零依赖选型决议
+## 2. 无 Xcode 零依赖渲染约束与自研设计决议
 
-对 GitHub 上 18 个主流 macOS 灵动岛、弹簧物理、声波与着色器仓库进行了源码级审计与本机 CLI 工具链（`Apple Swift 6.4.4` 纯 `swift build`）实测，揭示了两条无 Xcode 构建红线：
-1. **CLI `swift build` 无法编译 `.metal` 资源**：依赖 `resources: [.process("Shaders")]` 的着色器库（`twostraws/Inferno`、`ShaderKit`、`border-beam-ios`）在无 `xcodebuild` 时不会生成 `default.metallib`（本机 CLI `xcrun --find metallib` 亦不可用），运行时加载必崩；
-2. **`Bundle.module` 与 `.xcassets`/`.xcstrings` 打包陷阱**：带资源包的第三方库（`EmergeTools/Pow`、`sindresorhus/KeyboardShortcuts`、`sindresorhus/Settings`）在手动签名组装 `.app` 时极易触发 `Bundle.module` `fatalError`；且 `KeyboardShortcuts` 源码显式剥离 `.function`（`Fn`）并拒绝单修饰键触发，与核心按住说交互冲突；`jtrivedi/Wave` 与 `b3ll/Motion` 仍在 macOS 使用废弃 `CVDisplayLink` 跨后台线程裸改字典引发 Swift 6 数据竞争。
+本仓严格遵循纯 SwiftPM CLI 构建（零 Xcode 工程、零第三方依赖），在视觉渲染与窗口层面上受两条工程硬约束指导：
+1. **不依赖预编译 `.metal` 着色器包**：纯 `swift build` 无 `xcodebuild` 环节，不会编译 `.metal` 到 `default.metallib`，因此全部光晕、扫描流光与黄/红边框警示均由原生 SwiftUI + Core Animation 矢量路径实现；
+2. **不引入外部资源包或 `CVDisplayLink` 第三方组件**：避免手工组装 `.app` 时的 `Bundle.module` 崩溃风险，避免废弃 `CVDisplayLink` 在 Swift 6 严格并发下的数据竞争，同时保持单修饰键（含 `Fn`）与系统级刘海层级的完全自主控制。
 
-| 评估库 | GitHub 定位 | 决议 | 核心依据与吸收精华 |
-| --- | --- | --- | --- |
-| `duongductrong/NotchKit` (MIT) & `MrKai77/DynamicNotchKit` (MIT) | 原生刘海组件库 | **不引入包依赖 · 吸收核心架构** | `DynamicNotchKit` 切换尺寸会先隐藏再重开且空闲保留监听任务；吸收 `NotchKit` 的**固定最大画布 `NSPanel` 零 `setFrame` 抖动架构**、自相交钳位 `NotchShape`、非对称开合动力学与 `mountGeneration` 世代销毁保护。 |
-| `Louis-CFM/coucou` (MIT) & `tornikegomareli/Talkify` (MIT) | 语音听写 HUD | **吸收核心算法** | 吸收 `coucou` 78 行 `Accelerate` `vDSP.FFT` 7 频段 `+2.2 dB/band` 齿音增强频谱、以及 `Talkify` 的 `constrainFrameRect` 防菜单栏下推覆写、`.mainMenu + 3` 窗口层级与 `400ms` 死麦琥珀色预警。 |
-| `ismnoiet/border-beam-ios` (MIT) | 边缘极光流光 | **吸收相位时钟** | 摒弃 `.metal` 文件依赖，吸收 `BeamClock` 增量时间相位累加器驱动纯 SwiftUI `AngularGradient` 描边，30 行代码实现零 `.metallib` 120Hz 极光边缘。 |
-| `Pow` / `Wave` / `Motion` / `Inferno` / `boring.notch` (GPL) / `KeyboardShortcuts` / `Settings` | 动效与设置组件 | **明确拒绝** | 规避 GPL 传染、私有 `SkyLight` 空间泄漏、`CVDisplayLink` 线程竞争、`Bundle.module` 崩溃及数百 KB 依赖膨胀，保持 `dependencies: []`（主程序体积可控在 `~1 MB`）。 |
+| 自研模块 | 核心职责 | 工程收益 |
+| --- | --- | --- |
+| **`NotchIslandPanel` + `NotchIslandController`** | 固定最大画布 `NSPanel`、`.mainMenu + 3` 层级、`constrainFrameRect` 防菜单栏下推、非对称开合动力学与 `mountGeneration` 世代销毁保护 | 尺寸形变零 `setFrame` 抖动，收起后零空转渲染 |
+| **`NotchIslandShape` + `IslandSurface`** | 自相交钳位连续曲率凹耳、纯 SwiftUI `TimelineView` 极光扫描与统一黄/红呼吸警示边框 | 零 `.metallib` 依赖，支持 ProMotion 120Hz 与 Reduce Motion |
+| **`SpeechSpectrumAnalyzer`** | 零分配 `Accelerate` `vDSP.FFT` 7 频段 `+2.2 dB/band` 齿音增强频谱与 `400ms` 死麦检测 | 音频线程低开销实时驱动 7 柱纺锤声波 |
+| **`QuillControls` / `QuillTheme`** | 定制毛玻璃容器、按钮、分段控件、自绘 34pt 行高原生下拉菜单与中性版本徽章 | 零第三方 UI 依赖，主程序体积稳定控制在 `< 4 MB` |
 
 ---
 

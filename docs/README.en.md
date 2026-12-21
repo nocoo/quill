@@ -1,6 +1,6 @@
 <p align="center"><img src="../assets/brand/readme-logo.png" width="128" alt="Quill logo" /></p>
 <h1 align="center">Quill</h1>
-<p align="center">Ultra-lightweight macOS native cloud dictation app with Dynamic Island integration (Typeless alternative).</p>
+<p align="center">Ultra-lightweight macOS native cloud dictation app with Dynamic Island integration.</p>
 <p align="center"><a href="../README.md">简体中文</a></p>
 
 ## What it does
@@ -11,11 +11,11 @@ The repository uses pure SwiftPM with zero third-party dependencies and zero Xco
 
 ## Features
 
-- **Dynamic Island & native feel**: Axially symmetric spindle waveform, frosted-glass UI with custom controls, quantized cached menu bar animation, multiline transcript layout, one-click copy on insertion failure, ready/connection and 4.5s no-audio alerts, and calm dismissal with zero flicker.
+- **Dynamic Island & native feel**: Axially symmetric spindle waveform, frosted-glass UI with custom controls, quantized cached menu bar animation, multiline transcript layout, unified amber/red pulsing border cues, prominent amber insertion-failure alert (`Esc` dismiss, 10s auto-dismiss, one-click copy, dedicated warning cue), instant silent exit on empty quick taps, and calm dismissal with zero flicker.
 - **Multiple engine modes**: `rtOnly` (`MAI-Transcribe-2-RT` streaming with warm WebSocket reuse), `batchOnly` (`MAI-Transcribe-2.5` batch only), and `hybrid` (default dual-engine RT + Batch).
 - **Hybrid merge, output language & skip-wait commit**: Supports `llmMerge`, `decisionSelect` (`gemini-decision-2` sentence selection), and `preferBatch`, plus `auto` / `english` / `chinese` output language and spoken language directives handled directly by the LLM. Pressing the shortcut or clicking the island during `.refining` commits the streaming preview immediately without translating while background hotword extraction finishes silently.
-- **Permanent local Magpie & auto hotwords**: Bound to `http://127.0.0.1:3425/v1` by default (`group/fast` with reasoning disabled for cleanup/merge and bilingual term extraction; `gemini-decision-2` filters entries into `0600` `vocabulary.json`, capped at 500 terms) with explicit `wrong -> right` correction mappings.
-- **Shortcuts, anti-interference & permission recovery**: Custom single-modifier or chord recording (default `Fn`, `toggle` or `hold` mode), automatic speaker mute and restore while recording, 5-dimension permission model, pre-paste target verification via `Cmd+V`, and clipboard safety diagnostics.
+- **Permanent local Magpie, auto hotwords & history**: Bound to `http://127.0.0.1:3425/v1` by default (`group/fast` with reasoning disabled for cleanup/merge and bilingual term extraction; `gemini-decision-2` filters entries into `0600` `vocabulary.json`, capped at 500 terms) with explicit `wrong -> right` correction mappings; local dictation history (default 100 entries, set `0` for incognito) retains speech, LLM cleanup, and Decision traces with one-click copy.
+- **Shortcuts, hardware & anti-interference**: Custom single-modifier or chord recording (default `Fn`, `toggle` or `hold`), spectral + streaming silence auto-stop, selection-aware voice commands, prefix trigger words for direct CLI execution, microphone pinning plus native Xiaomi Bluetooth Remote 2 Pro support (voice-key mapping, confirm-key stop, direct BLE 16kHz mic, and ~60s countdown guard), automatic speaker mute and restore, 5-dimension permission model, and verified `Cmd+V` cursor insertion.
 - **Diagnostic CLI**: `quill --version`, `--skill`, `config show|set`, `doctor [--strict]`, and `probe` (supporting `--json` and `--config-dir`).
 
 **Prerequisites**: macOS 14.0+; a single Larky Gateway API key (`lky_...`) for cloud speech recognition; local Magpie gateway (`http://127.0.0.1:3425/v1`) for `batchOnly` / `hybrid` refinement and hotword extraction.
@@ -91,7 +91,7 @@ bash scripts/bump-version.sh minor --dry-run
 bash scripts/bump-version.sh patch
 bash scripts/bump-version.sh minor
 bash scripts/bump-version.sh major
-bash scripts/bump-version.sh 0.2.0
+bash scripts/bump-version.sh 0.3.1
 ```
 
 Release history is maintained in [CHANGELOG.md](../CHANGELOG.md).
