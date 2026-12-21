@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum QuillButtonRole {
@@ -151,55 +152,109 @@ struct QuillSelectMenu<Value: Hashable>: View {
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     var width: CGFloat?
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
+    @State private var isOpen = false
+    @State private var anchorView: NSView?
 
     private var currentTitle: String {
         options.first { $0.value == selection }?.title ?? String(describing: selection)
     }
 
     var body: some View {
-        Menu {
-            ForEach(options, id: \.value) { option in
-                Button {
-                    selection = option.value
-                } label: {
-                    if option.value == selection {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
+        Button(action: presentNativeMenu) {
             HStack(spacing: 8) {
                 Text(currentTitle)
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(enabled ? Color.primary : QuillTheme.detail.opacity(0.62))
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(QuillTheme.detail)
+                    .foregroundStyle(isOpen ? QuillTheme.accent : QuillTheme.detail)
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 14)
             .frame(maxWidth: width ?? .infinity, minHeight: QuillTheme.controlHeight)
             .background(
-                QuillTheme.inset.opacity(hovered ? 0.95 : 0.78),
+                QuillTheme.surface.opacity(enabled ? (hovered || isOpen ? 1.0 : 0.9) : 0.55),
                 in: .rect(cornerRadius: 12, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(QuillTheme.edge, lineWidth: 0.7)
+                    .strokeBorder(
+                        isOpen ? QuillTheme.accent.opacity(0.72) : QuillTheme.edge,
+                        lineWidth: isOpen ? 1.5 : 0.8
+                    )
             }
+            .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
             .contentShape(.rect(cornerRadius: 12, style: .continuous))
+            .background(SelectMenuAnchor { view in
+                if anchorView !== view { anchorView = view }
+            })
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .frame(width: width)
         .accessibilityLabel(title)
         .accessibilityValue(currentTitle)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.14), value: hovered)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.14), value: isOpen)
         .onHover { hovered = $0 }
+    }
+
+    private func presentNativeMenu() {
+        guard enabled, let anchor = anchorView, !options.isEmpty else { return }
+        let menu = NSMenu(title: title)
+        menu.minimumWidth = anchor.bounds.width
+        var targets: [SelectMenuActionTarget] = []
+        for option in options {
+            let value = option.value
+            let target = SelectMenuActionTarget {
+                selection = value
+            }
+            targets.append(target)
+            let item = NSMenuItem(
+                title: option.title,
+                action: #selector(SelectMenuActionTarget.invoke(_:)),
+                keyEquivalent: ""
+            )
+            item.target = target
+            item.state = option.value == selection ? .on : .off
+            menu.addItem(item)
+        }
+        isOpen = true
+        withExtendedLifetime(targets) {
+            _ = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
+        }
+        isOpen = false
+    }
+}
+
+private struct SelectMenuAnchor: NSViewRepresentable {
+    let onResolve: (NSView) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onResolve(view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { onResolve(nsView) }
+    }
+}
+
+@MainActor
+private final class SelectMenuActionTarget: NSObject {
+    private let handler: () -> Void
+
+    init(handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: NSMenuItem) {
+        handler()
     }
 }
 

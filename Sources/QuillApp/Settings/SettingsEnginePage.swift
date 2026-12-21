@@ -61,7 +61,7 @@ struct SettingsEnginePage: View {
         var options = vm.availableMicrophones.map { device -> (String, String) in
             var tags: [String] = []
             if device.isRemoteBLE {
-                tags.append(device.isAlive ? "BLE 直通" : "BLE · 未连接")
+                tags.append(device.isAlive ? "BLE" : "未连接")
             } else {
                 if device.isBuiltIn { tags.append("内建") }
                 if device.isDefault { tags.append("默认") }

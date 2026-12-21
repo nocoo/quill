@@ -38,7 +38,7 @@ public struct AudioInputDeviceInfo: Sendable, Equatable, Identifiable {
     public var isRemoteBLE: Bool { uid == Self.xiaomiRemoteBLEUID }
 
     public static func xiaomiRemoteBLE(
-        name: String = "小米遥控器麦克风",
+        name: String = "小米遥控器",
         isAlive: Bool
     ) -> AudioInputDeviceInfo {
         AudioInputDeviceInfo(

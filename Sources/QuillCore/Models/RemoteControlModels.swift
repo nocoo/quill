@@ -306,10 +306,9 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
         let batterySuffix = batteryPercent.map { " · 电量 \($0)%" } ?? ""
         switch audioLinkState {
         case .ready:
-            let name = audioDeviceName ?? "小米遥控器"
-            return "\(name) · 16kHz BLE 直通就绪\(batterySuffix)"
+            return "小米遥控器 · 16kHz BLE 就绪\(batterySuffix)"
         case .streaming:
-            return "正在通过 BLE 16kHz 采集遥控器语音\(batterySuffix)"
+            return "小米遥控器 · 正在采集语音\(batterySuffix)"
         case .unauthorized:
             return "请在「系统设置 → 隐私与安全性 → 蓝牙」允许 Quill"
         case .bluetoothOff:

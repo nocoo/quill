@@ -49,8 +49,7 @@ final class RemoteControlManager {
     var bleMicrophoneDevice: AudioInputDeviceInfo? {
         guard currentConfig.remoteControlEnabled else { return nil }
         let ble = bleAudioAdapter.currentStatus
-        let label = ble.deviceName.map { "\($0)（BLE）" } ?? "小米遥控器麦克风（BLE）"
-        return AudioInputDeviceInfo.xiaomiRemoteBLE(name: label, isAlive: ble.isReady)
+        return AudioInputDeviceInfo.xiaomiRemoteBLE(name: "小米遥控器", isAlive: ble.isReady)
     }
 
     func reconnectAudio() {

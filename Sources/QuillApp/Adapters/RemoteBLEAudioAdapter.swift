@@ -164,7 +164,7 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
             if !isStreaming && !microphoneOpened {
                 _ = requestMicrophoneOpenLocked()
             }
-            return peripheral?.name ?? "小米遥控器麦克风"
+            return "小米遥控器"
         }
     }
 
