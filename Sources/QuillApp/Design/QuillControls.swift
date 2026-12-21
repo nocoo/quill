@@ -206,27 +206,27 @@ struct QuillSelectMenu<Value: Hashable>: View {
     private func presentNativeMenu() {
         guard enabled, let anchor = anchorView, !options.isEmpty else { return }
         let menu = NSMenu(title: title)
-        menu.minimumWidth = anchor.bounds.width
-        var targets: [SelectMenuActionTarget] = []
+        let font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        let maxTextWidth = options
+            .map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
+            .max() ?? 0
+        let menuWidth = min(360, max(anchor.bounds.width, maxTextWidth + 52))
+        menu.minimumWidth = menuWidth
         for option in options {
             let value = option.value
-            let target = SelectMenuActionTarget {
+            let item = NSMenuItem()
+            let row = SelectMenuRowView(
+                title: option.title,
+                isSelected: option.value == selection,
+                width: menuWidth
+            ) {
                 selection = value
             }
-            targets.append(target)
-            let item = NSMenuItem(
-                title: option.title,
-                action: #selector(SelectMenuActionTarget.invoke(_:)),
-                keyEquivalent: ""
-            )
-            item.target = target
-            item.state = option.value == selection ? .on : .off
+            item.view = row
             menu.addItem(item)
         }
         isOpen = true
-        withExtendedLifetime(targets) {
-            _ = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
-        }
+        _ = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
         isOpen = false
     }
 }
@@ -246,15 +246,102 @@ private struct SelectMenuAnchor: NSViewRepresentable {
 }
 
 @MainActor
-private final class SelectMenuActionTarget: NSObject {
-    private let handler: () -> Void
+private final class SelectMenuRowView: NSView {
+    private static let rowHeight: CGFloat = 34
 
-    init(handler: @escaping () -> Void) {
-        self.handler = handler
+    private let title: String
+    private let isSelected: Bool
+    private let onSelect: () -> Void
+    private var isHovered = false {
+        didSet {
+            if oldValue != isHovered { needsDisplay = true }
+        }
     }
 
-    @objc func invoke(_ sender: NSMenuItem) {
-        handler()
+    init(title: String, isSelected: Bool, width: CGFloat, onSelect: @escaping () -> Void) {
+        self.title = title
+        self.isSelected = isSelected
+        self.onSelect = onSelect
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.rowHeight))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel(title)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var allowsVibrancy: Bool { true }
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        addTrackingArea(NSTrackingArea(rect: bounds, options: options, owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        enclosingMenuItem?.menu?.cancelTracking()
+        onSelect()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pillRect = bounds.insetBy(dx: 6, dy: 2)
+        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 8, yRadius: 8)
+        if isHovered {
+            NSColor.controlAccentColor.setFill()
+            pillPath.fill()
+        } else if isSelected {
+            NSColor.labelColor.withAlphaComponent(0.06).setFill()
+            pillPath.fill()
+        }
+
+        let fgColor: NSColor = isHovered ? .white : .labelColor
+        let font = NSFont.systemFont(ofSize: 13.5, weight: isSelected ? .semibold : .medium)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fgColor,
+            .paragraphStyle: style
+        ]
+        let textSize = (title as NSString).size(withAttributes: attrs)
+        let trailingReserve: CGFloat = isSelected ? 34 : 16
+        let textRect = NSRect(
+            x: 16,
+            y: round((bounds.height - textSize.height) * 0.5),
+            width: max(20, bounds.width - 16 - trailingReserve),
+            height: ceil(textSize.height)
+        )
+        (title as NSString).draw(in: textRect, withAttributes: attrs)
+
+        if isSelected,
+           let symbol = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+                .applying(.init(paletteColors: [isHovered ? .white : .controlAccentColor]))
+            if let tinted = symbol.withSymbolConfiguration(cfg) {
+                let iconSize = tinted.size
+                let iconRect = NSRect(
+                    x: bounds.maxX - 16 - iconSize.width,
+                    y: round((bounds.height - iconSize.height) * 0.5),
+                    width: iconSize.width,
+                    height: iconSize.height
+                )
+                tinted.draw(in: iconRect)
+            }
+        }
     }
 }
 
