@@ -6,11 +6,13 @@ final class AudioCueAdapter {
     enum Cue {
         case start
         case stop
+        case warning
     }
 
     private let isTestMode: Bool
     private var startSound: NSSound?
     private var stopSound: NSSound?
+    private var warningSound: NSSound?
     private var didLoad = false
     private var previewTask: Task<Void, Never>?
 
@@ -32,7 +34,13 @@ final class AudioCueAdapter {
         loadIfNeeded()
         startSound?.stop()
         stopSound?.stop()
-        let sound = cue == .start ? startSound : stopSound
+        warningSound?.stop()
+        let sound: NSSound?
+        switch cue {
+        case .start: sound = startSound
+        case .stop: sound = stopSound
+        case .warning: sound = warningSound
+        }
         sound?.currentTime = 0
         sound?.play()
     }
@@ -53,6 +61,7 @@ final class AudioCueAdapter {
         previewTask = nil
         startSound?.stop()
         stopSound?.stop()
+        warningSound?.stop()
     }
 
     private func loadIfNeeded() {
@@ -61,5 +70,6 @@ final class AudioCueAdapter {
         guard let resourceURL = Bundle.main.resourceURL else { return }
         startSound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-start.wav"), byReference: true)
         stopSound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-stop.wav"), byReference: true)
+        warningSound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-warning.wav"), byReference: true)
     }
 }

@@ -52,6 +52,30 @@ def render_cue(
     return [max(-32_768, min(32_767, int(round(s * scale)))) for s in samples]
 
 
+def render_warning_cue() -> list[int]:
+    # Gentle two-beat descending marimba alert (F5 -> D5) for insertion failure.
+    first = render_cue(
+        duration_ms=82.0,
+        freq_start=698.46,
+        freq_end=690.0,
+        peak_dbfs=-11.5,
+        attack_ms=4.5,
+        decay_tau_ms=30.0,
+        fifth_gain=0.16,
+    )
+    gap = [0] * int(SAMPLE_RATE * 48.0 / 1_000.0)
+    second = render_cue(
+        duration_ms=135.0,
+        freq_start=587.33,
+        freq_end=580.0,
+        peak_dbfs=-12.0,
+        attack_ms=4.5,
+        decay_tau_ms=48.0,
+        fifth_gain=0.14,
+    )
+    return first + gap + second
+
+
 def write_wav(path: str, pcm: list[int]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with wave.open(path, "wb") as wf:
@@ -86,9 +110,12 @@ def main() -> None:
         fifth_gain=0.08,
     )
 
+    warning_pcm = render_warning_cue()
+
     write_wav(os.path.join(out_dir, "cue-start.wav"), start_pcm)
     write_wav(os.path.join(out_dir, "cue-stop.wav"), stop_pcm)
-    for name in ("cue-start.wav", "cue-stop.wav"):
+    write_wav(os.path.join(out_dir, "cue-warning.wav"), warning_pcm)
+    for name in ("cue-start.wav", "cue-stop.wav", "cue-warning.wav"):
         full = os.path.join(out_dir, name)
         print(f"{name}: {os.path.getsize(full)} bytes")
 

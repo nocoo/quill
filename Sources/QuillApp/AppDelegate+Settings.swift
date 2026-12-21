@@ -24,17 +24,29 @@ extension AppDelegate {
         }
     }
 
-    func presentFinishOutcome(_ outcome: InsertionOutcome) {
-        if coordinator.currentShortcutState == .idle {
+    func applyFeedbackPresentation(tone: FeedbackTone) {
+        if coordinator.islandVM.isPersistentFeedback {
+            hotkeyAdapter.setEscapeActive(true)
+            if (tone == .warning || tone == .error) && snapshotCache.config().soundEffectsEnabled {
+                audioCueAdapter.play(.warning)
+            }
+        } else if coordinator.currentShortcutState == .idle {
             hotkeyAdapter.setEscapeActive(false)
         }
+        islandController.presentIfNeeded()
+        islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+    }
+
+    func presentFinishOutcome(_ outcome: InsertionOutcome) {
         pasteboardAdapter.recordOutcomeDiagnostic(outcome)
         activeSettingsVM?.refreshPermissions()
         refreshMenuBarIcon()
-        if case .feedback = coordinator.islandVM.phase {
-            islandController.presentIfNeeded()
-            islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
+        if case .feedback(_, let tone) = coordinator.islandVM.phase {
+            applyFeedbackPresentation(tone: tone)
             return
+        }
+        if coordinator.currentShortcutState == .idle {
+            hotkeyAdapter.setEscapeActive(false)
         }
         if case .insertedAX = outcome {
             islandController.scheduleCollapse(after: 0.04)

@@ -144,8 +144,16 @@ struct IslandTranscript: View {
     }
 }
 
+enum IslandControlStyle {
+    case normal
+    case stop
+    case warningPrimary
+    case warningSecondary
+}
+
 struct IslandCopyButton: View {
     var label = "复制"
+    var warningStyle = false
     let action: () -> Void
     @State private var copied = false
 
@@ -157,9 +165,9 @@ struct IslandCopyButton: View {
             Label(copied ? "已复制" : label, systemImage: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(copied ? IslandPalette.mint : .white)
-                .padding(.horizontal, 10)
-                .frame(minWidth: 74, minHeight: 24)
-                .islandControl()
+                .padding(.horizontal, 9)
+                .frame(minWidth: 70, minHeight: 24)
+                .islandControl(style: warningStyle ? .warningPrimary : .normal)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? "已复制" : "复制识别结果")
@@ -168,31 +176,64 @@ struct IslandCopyButton: View {
 
 extension View {
     func islandControl(stop: Bool = false) -> some View {
-        modifier(IslandControl(stop: stop))
+        modifier(IslandControl(style: stop ? .stop : .normal))
+    }
+
+    func islandControl(style: IslandControlStyle) -> some View {
+        modifier(IslandControl(style: style))
     }
 }
 
 private struct IslandControl: ViewModifier {
-    let stop: Bool
+    let style: IslandControlStyle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var hovering = false
 
-    private var tint: Color { stop ? Color(red: 0.94, green: 0.23, blue: 0.28) : IslandPalette.sky }
+    private var tint: Color {
+        switch style {
+        case .stop: Color(red: 0.94, green: 0.23, blue: 0.28)
+        case .normal: IslandPalette.sky
+        case .warningPrimary: IslandPalette.warningInk
+        case .warningSecondary: IslandPalette.warningInk
+        }
+    }
+
+    private var foreground: Color {
+        style == .warningSecondary ? IslandPalette.warningInk : .white
+    }
+
+    @ViewBuilder
+    private var backgroundShape: some View {
+        switch style {
+        case .normal:
+            Capsule().fill(Color(red: 0.15, green: 0.22, blue: 0.36).gradient)
+            glassOverlay(opacity: 0.22)
+        case .stop:
+            Capsule().fill(tint.gradient)
+            glassOverlay(opacity: 0.86)
+        case .warningPrimary:
+            Capsule().fill(IslandPalette.warningInk.opacity(0.92))
+        case .warningSecondary:
+            Capsule().fill(IslandPalette.warningInk.opacity(hovering ? 0.22 : 0.13))
+        }
+    }
+
+    @ViewBuilder
+    private func glassOverlay(opacity: Double) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), !reduceTransparency {
+            Color.clear.glassEffect(.regular.tint(tint.opacity(opacity)).interactive(!reduceMotion))
+        }
+        #endif
+    }
 
     func body(content: Content) -> some View {
         content
-            .foregroundStyle(.white)
-            .background {
-                Capsule().fill((stop ? tint : Color(red: 0.15, green: 0.22, blue: 0.36)).gradient)
-                #if compiler(>=6.2)
-                if #available(macOS 26, *), !reduceTransparency {
-                    Color.clear.glassEffect(.regular.tint(tint.opacity(stop ? 0.86 : 0.22)).interactive(!reduceMotion))
-                }
-                #endif
-            }
+            .foregroundStyle(foreground)
+            .background { backgroundShape }
             .contentShape(Capsule())
-            .brightness(hovering ? 0.12 : 0)
+            .brightness(hovering && style != .warningSecondary ? 0.12 : 0)
             .scaleEffect(hovering && !reduceMotion ? 1.05 : 1)
             .animation(reduceMotion ? nil : .smooth(duration: 0.14), value: hovering)
             .onHover { hovering = $0 }

@@ -32,19 +32,19 @@ extension DictationSessionCoordinator {
         case .deniedNoWrite(.securityBlocked):
             return ("安全输入已锁定 · 未自动写入", .warning)
         case .deniedNoWrite(.targetFocusChanged), .deniedNoWrite(.targetSnapshotDrifted):
-            return ("焦点已切换 · 点击复制识别结果", .info)
+            return ("焦点已切换 · 未能自动写入", .warning)
         case .deniedNoWrite(.commandReplacementUnprovable):
-            return ("未能验证原选区 · 可直接复制", .warning)
+            return ("未能验证原选区 · 请手动复制", .warning)
         case .deniedNoWrite(.permissionMissing):
-            return ("缺少辅助功能/发键权限 · 可直接复制", .warning)
+            return ("缺少辅助功能/发键权限 · 请手动复制", .warning)
         case .deniedNoWrite(.unknownTarget):
-            return ("未检测到活跃输入框 · 可直接复制", .warning)
+            return ("未检测到活跃输入框 · 请手动复制", .warning)
         case .abortedModifiersHeld:
-            return ("修饰键未松开 · 可直接复制", .warning)
+            return ("修饰键未松开 · 请手动复制", .warning)
         case .heldOnClipboardUnverified:
-            return ("输入框未确认写入 · 可直接复制", .info)
+            return ("输入框未确认写入 · 请手动复制", .warning)
         default:
-            return ("未能自动写入 · 可直接复制", .warning)
+            return ("未能自动写入 · 请手动复制", .warning)
         }
     }
 

@@ -45,6 +45,10 @@ enum IslandPalette {
     static let mint = Color(red: 0.34, green: 0.96, blue: 0.75)
     static let amber = Color(red: 1, green: 0.78, blue: 0.44)
     static let coral = Color(red: 1, green: 0.45, blue: 0.44)
+    static let warningTop = Color(red: 0.99, green: 0.78, blue: 0.16)
+    static let warningBottom = Color(red: 0.91, green: 0.63, blue: 0.05)
+    static let warningInk = Color(red: 0.12, green: 0.08, blue: 0.015)
+    static let warningRim = Color(red: 1.0, green: 0.93, blue: 0.65)
     static let spectrum = LinearGradient(colors: [ice, sky, violet], startPoint: .leading, endPoint: .trailing)
 }
 
@@ -109,21 +113,42 @@ struct IslandSurface: View {
 
     var body: some View {
         ZStack {
-            outline.fill(.black)
-                .shadow(color: .black.opacity(open ? 0.26 : 0), radius: 6, y: 3)
-            lowerLight
-                .mask {
-                    VStack(spacing: 0) {
-                        if outline.topRadius > 0 {
-                            Color.clear.frame(height: vm.geometry?.notchHeight ?? 36)
+            if open && vm.isWarningAlert {
+                warningSurface
+            } else {
+                outline.fill(.black)
+                    .shadow(color: .black.opacity(open ? 0.26 : 0), radius: 6, y: 3)
+                lowerLight
+                    .mask {
+                        VStack(spacing: 0) {
+                            if outline.topRadius > 0 {
+                                Color.clear.frame(height: vm.geometry?.notchHeight ?? 36)
+                            }
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                         }
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                     }
-                }
-                .opacity(open ? 1 : 0)
+                    .opacity(open ? 1 : 0)
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private var warningSurface: some View {
+        let gradient = LinearGradient(
+            colors: [IslandPalette.warningTop, IslandPalette.warningBottom],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        let borderColor = contrast == .increased
+            ? IslandPalette.warningInk
+            : IslandPalette.warningRim.opacity(0.78)
+        return ZStack {
+            outline.fill(gradient)
+                .shadow(color: IslandPalette.warningBottom.opacity(0.45), radius: 12, y: 4)
+            outline.stroke(borderColor, lineWidth: contrast == .increased ? 2.0 : 1.3)
+                .clipShape(outline)
+        }
     }
 
     private var lowerLight: some View {

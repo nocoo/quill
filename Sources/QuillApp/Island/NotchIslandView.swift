@@ -16,6 +16,13 @@ extension IslandViewModel {
         case .hidden, .committed: nil
         }
     }
+
+    var isWarningAlert: Bool {
+        if case .feedback(_, .warning) = phase {
+            return isPersistentFeedback
+        }
+        return false
+    }
 }
 
 struct NotchIslandView: View {
@@ -38,7 +45,10 @@ struct NotchIslandView: View {
     private var width: CGFloat {
         if !open { return notchWidth + 2 * shoulder }
         if compact { return notched ? notchWidth + 208 : 348 }
-        if withPreview || vm.islandAction == .copy {
+        if vm.islandAction == .copy {
+            return min(536, max(464, notchWidth + 300))
+        }
+        if withPreview {
             return min(520, max(448, notchWidth + 284))
         }
         return max(392, notchWidth + 224)
@@ -132,9 +142,11 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var leadingWing: some View {
         if case .feedback(_, let tone) = vm.phase {
-            Label(tone.title, systemImage: tone.symbol)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(tone.color)
+            let title = vm.isWarningAlert ? "未能上屏" : tone.title
+            let fg = vm.isWarningAlert ? IslandPalette.warningInk : tone.color
+            Label(title, systemImage: tone.symbol)
+                .font(.system(size: 12.5, weight: vm.isWarningAlert ? .bold : .semibold))
+                .foregroundStyle(fg)
         } else {
             IslandSpectrum(vm: vm)
             if withPreview, let count = vm.selectedTextCount {
@@ -167,6 +179,7 @@ struct NotchIslandView: View {
             HStack(spacing: 6) {
                 IslandCopyButton(
                     label: vm.isPersistentFeedback ? "一键复制" : "复制",
+                    warningStyle: vm.isWarningAlert,
                     action: onCopyTapped
                 )
                 .id(vm.toastGeneration)
@@ -175,10 +188,10 @@ struct NotchIslandView: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
                             .frame(width: 24, height: 24)
-                            .islandControl()
+                            .islandControl(style: vm.isWarningAlert ? .warningSecondary : .normal)
                     }
                     .buttonStyle(.plain)
-                    .help("关闭悬浮提示")
+                    .help("关闭悬浮提示 (Esc)")
                     .accessibilityLabel("关闭悬浮提示")
                 }
             }
@@ -219,35 +232,58 @@ struct NotchIslandView: View {
                 .padding(.top, 5)
                 .padding(.bottom, 17)
         } else if case .feedback(let message, _) = vm.phase {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(message)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.white)
-                if let copyText = vm.pendingCopyText {
-                    Text(copyText)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .lineLimit(vm.isPersistentFeedback ? 4 : 2)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
-                        }
-                }
-            }
-            .lineSpacing(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-            .padding(.bottom, 16)
+            feedbackTray(message: message)
         } else if notched {
             IslandPrompt(vm: vm)
                 .frame(height: 22)
                 .padding(.bottom, 13)
         }
+    }
+
+    private func feedbackTray(message: String) -> some View {
+        let isWarn = vm.isWarningAlert
+        let primaryFG: Color = isWarn ? IslandPalette.warningInk : .white
+        let secondaryFG: Color = isWarn ? IslandPalette.warningInk.opacity(0.92) : .white.opacity(0.88)
+        let cardBG: Color = isWarn ? IslandPalette.warningInk.opacity(0.10) : Color.white.opacity(0.08)
+        let cardStroke: Color = isWarn ? IslandPalette.warningInk.opacity(0.18) : Color.white.opacity(0.12)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(message)
+                    .font(.system(size: 13.5, weight: isWarn ? .semibold : .medium))
+                    .foregroundStyle(primaryFG)
+                if vm.isPersistentFeedback {
+                    Spacer(minLength: 4)
+                    Text("Esc 关闭")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isWarn ? IslandPalette.warningInk.opacity(0.76) : .white.opacity(0.65))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            isWarn ? IslandPalette.warningInk.opacity(0.12) : Color.white.opacity(0.10),
+                            in: Capsule()
+                        )
+                }
+            }
+            if let copyText = vm.pendingCopyText {
+                Text(copyText)
+                    .font(.system(size: 13, weight: isWarn ? .medium : .regular))
+                    .foregroundStyle(secondaryFG)
+                    .lineLimit(vm.isPersistentFeedback ? 4 : 2)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(cardBG, in: .rect(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(cardStroke, lineWidth: 0.75)
+                    }
+            }
+        }
+        .lineSpacing(3)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
+        .padding(.bottom, 16)
     }
 }

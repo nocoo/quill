@@ -62,6 +62,11 @@ struct DictationHistoryCoordinatorTests {
         )
         #expect(outcome == .deniedNoWrite(.targetFocusChanged))
         #expect(coordinator.islandVM.isPersistentFeedback)
+        if case .feedback(_, let tone) = coordinator.islandVM.phase {
+            #expect(tone == .warning)
+        } else {
+            Issue.record("expected warning feedback phase on insertion failure")
+        }
         #expect(coordinator.islandVM.pendingCopyText == "使用 Quill 连接 Magpie")
         #expect(recorded.count == 1 && !recorded[0].insertionSucceeded)
         #expect(recorded[0].realtimeText == "使用 quill 连接")

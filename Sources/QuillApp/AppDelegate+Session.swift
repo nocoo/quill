@@ -19,6 +19,10 @@ extension AppDelegate {
         coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
         coordinator.onTriggerCompleted = { [weak self] in
             guard let self else { return }
+            if case .feedback(_, let tone) = self.coordinator.islandVM.phase {
+                self.applyFeedbackPresentation(tone: tone)
+                return
+            }
             self.islandController.presentIfNeeded()
             self.islandController.scheduleToastDismiss(toastGeneration: self.coordinator.islandVM.toastGeneration)
         }
@@ -47,9 +51,7 @@ extension AppDelegate {
 
     func makeIslandController() -> NotchIslandController {
         let cache = snapshotCache
-        return NotchIslandController(
-            vm: coordinator.islandVM,
-            modeProvider: { cache.config().islandDisplayMode },
+        let actions = IslandControllerActions(
             onStopTapped: { [weak self] in self?.handleShortcut(.uiStopTap) },
             onCopyTapped: { [weak self] in
                 guard let self, let text = self.coordinator.islandVM.pendingCopyText else { return }
@@ -61,7 +63,16 @@ extension AppDelegate {
             },
             onDismissTapped: { [weak self] in
                 self?.islandController.dismissFeedbackNow()
+            },
+            onFeedbackDismissed: { [weak self] in
+                guard let self, self.coordinator.currentShortcutState == .idle else { return }
+                self.hotkeyAdapter.setEscapeActive(false)
             }
+        )
+        return NotchIslandController(
+            vm: coordinator.islandVM,
+            modeProvider: { cache.config().islandDisplayMode },
+            actions: actions
         )
     }
 
@@ -203,7 +214,20 @@ extension AppDelegate {
         }
     }
 
+    private func handleIdleFeedbackEscape(_ event: ShortcutEvent) -> Bool {
+        guard case .escapeDown(let isAutoRepeat) = event,
+              coordinator.currentShortcutState == .idle,
+              case .feedback = coordinator.islandVM.phase else {
+            return false
+        }
+        if !isAutoRepeat {
+            islandController.dismissFeedbackNow()
+        }
+        return true
+    }
+
     func handleShortcut(_ event: ShortcutEvent) {
+        if handleIdleFeedbackEscape(event) { return }
         let effectiveEvent = enrichCommandEventIfNeeded(event)
         let wasIdle = coordinator.currentShortcutState == .idle
         let action = coordinator.handleShortcutEvent(effectiveEvent)
@@ -211,6 +235,10 @@ extension AppDelegate {
             activeFinishTask = nil
             finishGeneration &+= 1
         }
+        applyShortcutAction(action)
+    }
+
+    private func applyShortcutAction(_ action: ShortcutAction) {
         switch action {
         case .startLocalBufferOnly(let graceWindowMs):
             pendingPCMFrames.removeAll(keepingCapacity: true)
@@ -234,23 +262,27 @@ extension AppDelegate {
         case .rejectCommandBeforeNetwork:
             presentStartFailure()
         case .abortAsComboKey, .discardAccidentalTap, .cancelImmediately:
-            activeFinishTask?.cancel()
-            activeFinishTask = nil
-            finishGeneration &+= 1
-            activeCaptureGeneration = 0
-            stopTimers()
-            pendingPCMFrames.removeAll(keepingCapacity: true)
-            hotkeyAdapter.setEscapeActive(false)
-            deferredMuteTask?.cancel()
-            deferredMuteTask = nil
-            audioAdapter.abort()
-            audioMuteAdapter.restoreIfNeeded()
-            isAudioRunning = false
-            refreshMenuBarIcon()
-            islandController.scheduleCollapse()
+            abortShortcutSession()
         default:
             break
         }
+    }
+
+    private func abortShortcutSession() {
+        activeFinishTask?.cancel()
+        activeFinishTask = nil
+        finishGeneration &+= 1
+        activeCaptureGeneration = 0
+        stopTimers()
+        pendingPCMFrames.removeAll(keepingCapacity: true)
+        hotkeyAdapter.setEscapeActive(false)
+        deferredMuteTask?.cancel()
+        deferredMuteTask = nil
+        audioAdapter.abort()
+        audioMuteAdapter.restoreIfNeeded()
+        isAudioRunning = false
+        refreshMenuBarIcon()
+        islandController.scheduleCollapse()
     }
 
     func presentStartFailure() {

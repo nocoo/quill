@@ -83,7 +83,7 @@ struct SettingsGeneralPage: View {
                 .labelsHidden()
             }
             Divider()
-            PreferenceRow("提示音", detail: "开始与结束时播放轻柔短音，取消保持静音", symbol: "waveform") {
+            PreferenceRow("提示音", detail: "开始、结束及上屏失败时播放轻柔提示音，取消保持静音", symbol: "waveform") {
                 HStack(spacing: 12) {
                     Button("试听", action: onPreviewCue)
                         .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))

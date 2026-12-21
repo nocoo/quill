@@ -3,12 +3,18 @@ import QuillCore
 import SwiftUI
 
 @MainActor
+struct IslandControllerActions {
+    let onStopTapped: () -> Void
+    let onCopyTapped: () -> Void
+    let onDismissTapped: () -> Void
+    let onFeedbackDismissed: () -> Void
+}
+
+@MainActor
 final class NotchIslandController {
     private let vm: IslandViewModel
     private let modeProvider: () -> IslandDisplayMode
-    private let onStopTapped: () -> Void
-    private let onCopyTapped: () -> Void
-    private let onDismissTapped: () -> Void
+    private let actions: IslandControllerActions
     private var panel: NotchIslandPanel?
     private weak var hostingView: PassThroughHostingView<NotchIslandView>?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -16,15 +22,11 @@ final class NotchIslandController {
     init(
         vm: IslandViewModel,
         modeProvider: @escaping () -> IslandDisplayMode,
-        onStopTapped: @escaping () -> Void,
-        onCopyTapped: @escaping () -> Void,
-        onDismissTapped: @escaping () -> Void
+        actions: IslandControllerActions
     ) {
         self.vm = vm
         self.modeProvider = modeProvider
-        self.onStopTapped = onStopTapped
-        self.onCopyTapped = onCopyTapped
-        self.onDismissTapped = onDismissTapped
+        self.actions = actions
     }
 
     func prewarmIfNeeded() {
@@ -98,9 +100,9 @@ final class NotchIslandController {
         let window = NotchIslandPanel(contentRect: NSRect(origin: origin, size: size))
         let root = NotchIslandView(
             vm: vm,
-            onStopTapped: onStopTapped,
-            onCopyTapped: onCopyTapped,
-            onDismissTapped: onDismissTapped
+            onStopTapped: actions.onStopTapped,
+            onCopyTapped: actions.onCopyTapped,
+            onDismissTapped: actions.onDismissTapped
         ) { [weak self] path in
             self?.hostingView?.hitPath = path
             self?.updateMousePassthrough()
@@ -133,17 +135,17 @@ final class NotchIslandController {
     func dismissFeedbackNow() {
         vm.dismissFeedback()
         panel?.ignoresMouseEvents = true
+        actions.onFeedbackDismissed()
         teardownAfterAnimation()
     }
 
     func scheduleToastDismiss(toastGeneration: UInt64, after delaySeconds: Double? = nil) {
-        if delaySeconds == nil && vm.isPersistentFeedback {
-            return
-        }
-        let delay = delaySeconds ?? (vm.pendingCopyText != nil ? 8.0 : 2.6)
+        let defaultDelay = vm.isPersistentFeedback ? 10.0 : (vm.pendingCopyText != nil ? 8.0 : 2.6)
+        let delay = delaySeconds ?? defaultDelay
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.vm.finalizeToastIfCurrent(toastGeneration: toastGeneration) else { return }
             self.panel?.ignoresMouseEvents = true
+            self.actions.onFeedbackDismissed()
             self.teardownAfterAnimation()
         }
     }
