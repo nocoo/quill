@@ -1,6 +1,6 @@
 # Quill
 
-Pure SwiftPM macOS 14.0+ cloud dictation app with Dynamic Island UI, zero third-party deps, and zero Xcode (`.xcodeproj`, `project.yml`, `xcodebuild` forbidden). M1–M3 shipped (`demo`, `rtOnly`, `batchOnly`, `hybrid` + local Magpie); M4 (selection commands) and history UI planned.
+Pure SwiftPM macOS 14.0+ cloud dictation app with Dynamic Island UI, zero third-party deps, and zero Xcode (`.xcodeproj`, `project.yml`, `xcodebuild` forbidden). M1–M3, selection commands, dictation history, and Xiaomi Remote 2 Pro support shipped.
 
 Docs: [docs/README.md](docs/README.md) · [README.md](README.md) · [CHANGELOG.md](CHANGELOG.md) · [Retrospective](Retrospective.md)
 
@@ -10,6 +10,7 @@ Docs: [docs/README.md](docs/README.md) · [README.md](README.md) · [CHANGELOG.m
 - Bump version: `bash scripts/bump-version.sh [patch|minor|major|X.Y.Z] [--dry-run]`.
 - Tests: pass `QUILL_TEST_MODE=1`; `L4` (`scripts/test-e2e.sh <b1-quill>`) reuses the `B1` binary without rebuilding.
 - Package: `scripts/build.sh --prebuilt-dir <dir> --no-sign` (CI) or `scripts/package-release.sh --sign "<id>"` (release); never fall back to ad-hoc `-`.
+- Post-release local install: after publishing a new release, install the signed app globally (`scripts/install.sh --sign "<id>" --no-launch`), symlink the bundled CLI (`ln -sfn /Applications/Quill.app/Contents/MacOS/quill ~/.local/bin/quill`), verify `quill --version`, then ask the user whether to quit the local DEV instance and launch `/Applications/Quill.app`.
 - Size caps: stripped `QuillApp < 20 MB` (`B1`); `Quill.app < 20 MB` + non-empty `NSMicrophoneUsageDescription` (`P1`).
 - Coverage: `bash scripts/check-coverage.sh 90 90 85` after `QuillCoreTests --enable-code-coverage`.
 
