@@ -301,7 +301,9 @@ extension AppDelegate {
 
     func showTransientAudioNotice(_ message: String) {
         let noticeGen = coordinator.islandVM.showTransientNotice(message)
-        islandController.presentIfNeeded()
+        if coordinator.islandVM.phase != .hidden {
+            islandController.presentIfNeeded()
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
             self?.coordinator.islandVM.clearTransientNoticeIfCurrent(noticeGen)
         }

@@ -32,7 +32,7 @@ final class NotchIslandPanel: NSPanel {
         isMovable = false
         hidesOnDeactivate = false
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         ignoresMouseEvents = true
     }
 

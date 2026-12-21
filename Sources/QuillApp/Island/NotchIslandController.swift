@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QuillCore
 import SwiftUI
 
@@ -12,12 +13,15 @@ struct IslandControllerActions {
 
 @MainActor
 final class NotchIslandController {
+    private static let logger = Logger(subsystem: "com.nocoo.quill", category: "island")
+
     private let vm: IslandViewModel
     private let modeProvider: () -> IslandDisplayMode
     private let actions: IslandControllerActions
     private var panel: NotchIslandPanel?
     private weak var hostingView: PassThroughHostingView<NotchIslandView>?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    private var pendingRebuild = false
 
     init(
         vm: IslandViewModel,
@@ -46,25 +50,57 @@ final class NotchIslandController {
         if wasHidden || vm.geometry == nil {
             if let fresh = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) {
                 vm.geometry = fresh
+            } else {
+                Self.logger.warning("presentIfNeeded: resolveCurrentGeometry returned nil")
             }
         }
-        let origin = vm.geometry.map { NSPoint(x: $0.panelFrame.x, y: $0.panelFrame.y) } ?? .zero
-        if let existing = panel, existing.windowNumber > 0 {
-            if existing.frame.origin != origin {
-                existing.setFrameOrigin(origin)
+        let targetFrame = targetPanelFrame()
+        let canReuse = !pendingRebuild
+            && panel.map { $0.windowNumber > 0 && $0.contentView === hostingView } == true
+        if canReuse, let existing = panel {
+            if existing.frame != targetFrame {
+                existing.setFrame(targetFrame, display: true)
             }
         } else {
+            if panel != nil {
+                Self.logger.notice("rebuilding island panel (pending=\(self.pendingRebuild, privacy: .public))")
+            }
+            pendingRebuild = false
             teardownPanel()
-            mount(at: origin)
+            mount(at: targetFrame.origin)
         }
+        bringPanelFront(targetFrame: targetFrame, wasHidden: wasHidden)
+    }
+
+    private func targetPanelFrame() -> NSRect {
+        let origin = vm.geometry.map { NSPoint(x: $0.panelFrame.x, y: $0.panelFrame.y) } ?? .zero
+        let size = NSSize(width: NotchGeometryResolver.panelWidth, height: NotchGeometryResolver.panelHeight)
+        return NSRect(origin: origin, size: size)
+    }
+
+    private func bringPanelFront(targetFrame: NSRect, wasHidden: Bool) {
         guard let panel else { return }
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         panel.alphaValue = 1
         updateMousePassthrough()
         // Always re-assert front ordering; cached isVisible can lie after Space/fullscreen/wake transitions.
         panel.orderFrontRegardless()
+        if !panel.isOnActiveSpace {
+            Self.logger.warning("island panel not on active Space (win=\(panel.windowNumber)); rebuilding once")
+            teardownPanel()
+            mount(at: targetFrame.origin)
+            guard let rebuilt = self.panel else { return }
+            rebuilt.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            rebuilt.alphaValue = 1
+            updateMousePassthrough()
+            rebuilt.orderFrontRegardless()
+            hostingView?.layoutSubtreeIfNeeded()
+            rebuilt.displayIfNeeded()
+            return
+        }
         if wasHidden {
-            hostingView?.needsDisplay = true
+            hostingView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
         }
     }
 
@@ -83,12 +119,16 @@ final class NotchIslandController {
 
     private func rebuildWarmPanelIfIdle() {
         guard vm.phase == .hidden else {
+            pendingRebuild = true
+            Self.logger.notice("deferring island panel rebuild until idle")
             repositionForCurrentScreen(forceFront: true)
             return
         }
+        pendingRebuild = false
         teardownPanel()
         guard let fresh = NSScreenGeometryAdapter.resolveCurrentGeometry(mode: modeProvider()) else {
             vm.geometry = nil
+            Self.logger.warning("rebuildWarmPanelIfIdle: resolveCurrentGeometry returned nil")
             return
         }
         vm.geometry = fresh
@@ -154,8 +194,12 @@ final class NotchIslandController {
         let generation = vm.mountGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
             guard let self, self.vm.finalizeTeardownIfCurrent(generation: generation) else { return }
-            // Keep the borderless panel warm across sessions so repeated openings avoid cold NSHostingView stalls.
-            self.panel?.orderOut(nil)
+            if self.pendingRebuild {
+                self.rebuildWarmPanelIfIdle()
+            } else {
+                // Keep the borderless panel warm across sessions so repeated openings avoid cold NSHostingView stalls.
+                self.panel?.orderOut(nil)
+            }
         }
     }
 
