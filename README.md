@@ -80,7 +80,7 @@ bash scripts/build.sh --sign "<codesigning-identity>"
 
 ### 版本号维护
 
-根目录 [VERSION](VERSION) 为唯一版本权威源（当前 `v0.4.3`），同步驱动 `QuillVersion.swift`、`Info.plist`、CLI `--version`、设置页页脚与 E2E 校验：
+根目录 [VERSION](VERSION) 为唯一版本权威源（当前 `v0.5.0`），同步驱动 `QuillVersion.swift`、`Info.plist`、CLI `--version`、设置页页脚与 E2E 校验：
 
 ```sh
 # 预览下一个版本（不改文件）

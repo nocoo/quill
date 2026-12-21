@@ -101,7 +101,7 @@ Quill v${VERSION_STR} (${ARCH}, Apple Silicon, macOS 14.0+)
    xattr -dr com.apple.quarantine /Applications/Quill.app && open /Applications/Quill.app
 
 3. 打开 Quill，按引导授予「麦克风」与「辅助功能」权限。
-4. 在设置页「双擎与纠错」填入 Larky API Key（写入钥匙串），如需批处理精校与自动热词，请确保本机 Magpie 网关运行于 http://127.0.0.1:3425/v1。
+4. 在设置页「云端与模型」填入 Larky API Key（写入钥匙串），如需批处理精校与自动热词，请确保本机 Magpie 网关运行于 http://127.0.0.1:3425/v1。
 5. 内置 CLI 路径：/Applications/Quill.app/Contents/MacOS/quill
 
 English Install Notes

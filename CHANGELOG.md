@@ -3,6 +3,28 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.5.0] - 2026-12-21
+
+Minor feature release adding native Xiaomi Bluetooth Remote 2 Pro integration (shortcut mapping, 13-key capture, direct BLE 16kHz voice mic, confirm-key stop, and 60s countdown guard), full local dictation history with speech/LLM/Decision traces, insertion-failure recovery alerts, unified pulsing Dynamic Island border cues, and a grouped Settings sidebar separating local hardware from cloud/model configuration.
+
+### Added
+
+- **Xiaomi Bluetooth Remote 2 Pro Native Support**: Added `RemoteKeyMappingAdapter`, `RemoteHIDCaptureAdapter`, `RemoteControlManager`, `RemoteATVVProtocol`, and `RemoteBLEAudioAdapter` to remap the top-right voice button directly to Quill (or Fn/F19) without affecting the Mac keyboard, stop active dictation with the center confirm button, capture all 13 remote keys for future bindings, stream 16kHz BLE ADPCM voice audio natively without third-party virtual soundcards, and display a ~60s countdown guard (yellow border warning during the final 10s).
+- **Dictation History & Traces**: Added `DictationHistoryModels`, atomic `0600` `history.json` persistence (default 100 entries, configurable `0` for incognito), `SettingsHistoryPage`, and `HistoryEntryCard` displaying raw speech transcripts, LLM cleanup output, Decision hotword traces, and one-click copy, plus unified centered `QuillEmptyState` views across empty pages.
+- **Insertion-Failure Recovery Alert**: Added a prominent amber floating copy alert when cursor insertion fails due to focus loss (`Esc` dismiss, 10s auto-dismiss, one-click copy button, and dedicated warning cue `cue-warning.wav`).
+- **Grouped Settings Sidebar & Devices Page**: Refactored `SettingsTab` with `SettingsSection` (`工作台` / `本机与硬件` / `远程与智能`, `⌘1`–`⌘8`, bottom utility links for permissions and About), extracted `SettingsDevicesPage` (`音频与外设`), `SettingsControlsPage` (`操控与灵动岛`), `SettingsSystemPage` (`系统与权限`), and `SettingsCloudPage` (`云端与模型`).
+- **Local Dev Badge**: Added `QuillVersionBadge` showing a neutral `DEV` pill when launched from local build paths outside `/Applications` while displaying `vX.Y.Z` for installed releases.
+
+### Changed
+
+- **Unified Pulsing Border Cues, Audio-Reactive Voice Waves & Select Controls**: Replaced height-expanding island notice banners with pulsing yellow/red border alerts; upgraded `VoiceField` in Menu Bar and Settings Overview to 60Hz multi-band audio-reactive traveling silk waves with asymmetric attack/release smoothing and idle pause; unified custom `QuillSelectMenu` styling (34pt dropdown rows, shortened Xiaomi Remote mic label), accent blue consistency across Menu Bar and Settings, and centered red stop button icons across Island and Menu Bar.
+- **Documentation Refresh**: Refreshed `README.md`, `docs/README.en.md`, and architecture docs to reflect current features and tab names cleanly.
+
+### Fixed
+
+- **Silent Quick-Tap Abort**: Aborted empty/silent double-taps immediately without invoking ASR or LLM recognition.
+- **Non-Notch Island Stop Hit Area**: Kept Dynamic Island panel hit bounds synchronized so the stop button remains reliably clickable in floating (non-notch) mode.
+
 ## [0.4.3] - 2026-12-20
 
 Patch release hardening CoreAudio/Bluetooth microphone lifecycle, candidate fallback ordering, and teardown safety without changing architecture or adding dependencies.
