@@ -89,8 +89,8 @@ private struct LatencyMetric: View {
                     }
                 }
                 .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .frame(width: compact ? 72 : 108, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: compact ? 76 : 108, alignment: .leading)
                 curve
             }
             Text(hovered.map { "样本 \($0 + 1) / \(samples.count)" } ?? caption)

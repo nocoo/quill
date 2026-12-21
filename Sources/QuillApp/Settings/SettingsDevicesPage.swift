@@ -58,7 +58,7 @@ struct SettingsDevicesPage: View {
                     }
                 )
             )
-            .frame(width: 298)
+            .frame(width: 348)
         }
         if vm.config.microphoneMode == .specific {
             Divider()
