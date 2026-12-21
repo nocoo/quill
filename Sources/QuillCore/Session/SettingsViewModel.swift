@@ -33,6 +33,7 @@ public final class SettingsViewModel {
     public var magpieChecker: (@Sendable (QuillConfig) async -> Bool)?
     public var remoteStatusRefresher: (@Sendable () -> RemoteConnectionStatus)?
     public var remoteInputMonitoringRequester: (@Sendable () -> Void)?
+    public var remoteAudioReconnectRequester: (@Sendable () -> Void)?
     var magpieCheckGeneration: UInt64 = 0
 
     private let store: any QuillConfigStoreProviding

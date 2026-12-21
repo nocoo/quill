@@ -458,7 +458,7 @@ extension AppDelegate {
             historyStore: store,
             onConfigUpdated: { [weak self] cfg in self?.snapshotCache.setConfig(cfg) },
             onVocabularyUpdated: { [weak self] vocab in self?.snapshotCache.setVocabulary(vocab) },
-            microphonesReader: { AudioInputDeviceManager.listInputDevices() }
+            microphonesReader: { [weak self] in self?.readCombinedMicrophones() ?? [] }
         )
         attachSystemHooks(to: vm)
         return vm

@@ -60,8 +60,12 @@ struct SettingsEnginePage: View {
     private var microphoneOptions: [(value: String, title: String)] {
         var options = vm.availableMicrophones.map { device -> (String, String) in
             var tags: [String] = []
-            if device.isBuiltIn { tags.append("内建") }
-            if device.isDefault { tags.append("默认") }
+            if device.isRemoteBLE {
+                tags.append(device.isAlive ? "BLE 直通" : "BLE · 未连接")
+            } else {
+                if device.isBuiltIn { tags.append("内建") }
+                if device.isDefault { tags.append("默认") }
+            }
             let suffix = tags.isEmpty ? "" : " · \(tags.joined(separator: "/"))"
             return (device.uid, "\(device.name)\(suffix)")
         }

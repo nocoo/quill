@@ -32,7 +32,8 @@ enum AudioInputDeviceManager {
                   seen.insert(uid).inserted else {
                 return nil
             }
-            let kind = transportKind(for: id)
+            let rawKind = transportKind(for: id)
+            let kind: AudioDeviceTransportKind = uid == "MiRemoteV2ch_UID" ? .virtual : rawKind
             let name = deviceName(for: id) ?? uid
             let hoggedByOther = hoggingPID(for: id).map { $0 != currentPID } ?? false
             return AudioInputDeviceInfo(

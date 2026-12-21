@@ -225,6 +225,30 @@ public struct RemoteButtonBinding: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public enum RemoteAudioLinkState: String, Sendable, Equatable {
+    case disabled
+    case bluetoothOff
+    case unauthorized
+    case searching
+    case connecting
+    case ready
+    case streaming
+    case failed
+
+    public var title: String {
+        switch self {
+        case .disabled: "未启用"
+        case .bluetoothOff: "蓝牙已关闭"
+        case .unauthorized: "未授予蓝牙权限"
+        case .searching: "正在搜索遥控器…"
+        case .connecting: "正在连接语音通道…"
+        case .ready: "BLE 麦克风已就绪"
+        case .streaming: "正在接收遥控器语音"
+        case .failed: "语音通道连接失败"
+        }
+    }
+}
+
 public struct RemoteConnectionStatus: Sendable, Equatable {
     public let isDeviceConnected: Bool
     public let matchedServiceCount: Int
@@ -232,6 +256,13 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
     public let inputMonitoringGranted: Bool
     public let isCapturingAllButtons: Bool
     public let lastCapturedEvent: RemoteButtonEvent?
+    public let audioLinkState: RemoteAudioLinkState
+    public let audioDeviceName: String?
+    public let batteryPercent: Int?
+
+    public var isAudioReady: Bool {
+        audioLinkState == .ready || audioLinkState == .streaming
+    }
 
     public init(
         isDeviceConnected: Bool = false,
@@ -239,7 +270,10 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
         voiceMappingApplied: Bool = false,
         inputMonitoringGranted: Bool = false,
         isCapturingAllButtons: Bool = false,
-        lastCapturedEvent: RemoteButtonEvent? = nil
+        lastCapturedEvent: RemoteButtonEvent? = nil,
+        audioLinkState: RemoteAudioLinkState = .disabled,
+        audioDeviceName: String? = nil,
+        batteryPercent: Int? = nil
     ) {
         self.isDeviceConnected = isDeviceConnected
         self.matchedServiceCount = matchedServiceCount
@@ -247,6 +281,9 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
         self.inputMonitoringGranted = inputMonitoringGranted
         self.isCapturingAllButtons = isCapturingAllButtons
         self.lastCapturedEvent = lastCapturedEvent
+        self.audioLinkState = audioLinkState
+        self.audioDeviceName = audioDeviceName
+        self.batteryPercent = batteryPercent
     }
 
     public static let disconnected = RemoteConnectionStatus()
@@ -262,5 +299,27 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
             return "已连接 · 右上角语音键已映射为 \(mappingLabel)"
         }
         return "已连接 · 等待完成语音键映射"
+    }
+
+    public func audioSummaryText(enabled: Bool) -> String {
+        guard enabled else { return "启用遥控器后自动直连 BLE 16kHz 麦克风，无需虚拟声卡" }
+        let batterySuffix = batteryPercent.map { " · 电量 \($0)%" } ?? ""
+        switch audioLinkState {
+        case .ready:
+            let name = audioDeviceName ?? "小米遥控器"
+            return "\(name) · 16kHz BLE 直通就绪\(batterySuffix)"
+        case .streaming:
+            return "正在通过 BLE 16kHz 采集遥控器语音\(batterySuffix)"
+        case .unauthorized:
+            return "请在「系统设置 → 隐私与安全性 → 蓝牙」允许 Quill"
+        case .bluetoothOff:
+            return "请先开启 Mac 蓝牙以连接遥控器麦克风"
+        case .searching, .connecting:
+            return "\(audioLinkState.title)（可按一下遥控器按键唤醒）"
+        case .failed:
+            return "蓝牙语音初始化失败，可点击重新连接"
+        case .disabled:
+            return "等待启动蓝牙语音通道"
+        }
     }
 }

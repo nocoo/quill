@@ -69,6 +69,10 @@ extension SettingsViewModel {
         remoteInputMonitoringRequester?()
     }
 
+    public func requestRemoteAudioReconnect() {
+        remoteAudioReconnectRequester?()
+    }
+
     public func refreshHistory() {
         do {
             historyEntries = try historyStore?.loadHistory() ?? []

@@ -40,6 +40,15 @@ struct RemoteControlSection: View {
         return "可选权限，不影响右上角语音键；授权后可捕获全部 13 键"
     }
 
+    private var isUsingBLEMic: Bool {
+        vm.config.microphoneMode == .specific
+            && vm.config.selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID
+    }
+
+    private var audioDetail: String {
+        vm.remoteStatus.audioSummaryText(enabled: vm.config.remoteControlEnabled)
+    }
+
     var body: some View {
         PreferenceGroup("蓝牙遥控器") {
             PreferenceRow("小米遥控器 2 Pro", detail: connectionDetail, symbol: "appletvremote.gen4") {
@@ -73,6 +82,10 @@ struct RemoteControlSection: View {
                     )
                 }
                 Divider()
+                PreferenceRow("蓝牙语音麦克风", detail: audioDetail, symbol: "mic.and.signal.meter") {
+                    audioTrailingControl
+                }
+                Divider()
                 PreferenceRow("其他按键捕获", detail: captureDetail, symbol: "gamecontroller") {
                     if vm.remoteStatus.inputMonitoringGranted {
                         Label("已就绪", systemImage: "checkmark.circle.fill")
@@ -86,5 +99,29 @@ struct RemoteControlSection: View {
             }
         }
         .onAppear { vm.refreshRemoteStatus() }
+    }
+
+    @ViewBuilder
+    private var audioTrailingControl: some View {
+        if vm.remoteStatus.isAudioReady {
+            if isUsingBLEMic {
+                Label("使用中", systemImage: "checkmark.circle.fill")
+                    .font(QuillTheme.label)
+                    .foregroundStyle(QuillTheme.success)
+            } else {
+                Button("设为当前麦") {
+                    vm.applyConfig(key: "microphoneMode", value: MicrophoneMode.specific.rawValue)
+                    vm.applyConfig(key: "selectedMicrophoneUID", value: AudioInputDeviceInfo.xiaomiRemoteBLEUID)
+                    onConfigChanged()
+                }
+                .buttonStyle(QuillButtonStyle(role: .primary, compact: true))
+            }
+        } else if vm.remoteStatus.audioLinkState == .unauthorized {
+            Button("打开蓝牙设置") { vm.requestRemoteAudioReconnect() }
+                .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+        } else {
+            Button("重新连接") { vm.requestRemoteAudioReconnect() }
+                .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+        }
     }
 }

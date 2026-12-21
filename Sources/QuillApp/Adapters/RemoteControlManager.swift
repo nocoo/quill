@@ -8,6 +8,7 @@ final class RemoteControlManager {
     private let isTestMode: Bool
     private let mapper: RemoteVoiceKeyMapper
     private let captureAdapter: RemoteHIDCaptureAdapter
+    let bleAudioAdapter: RemoteBLEAudioAdapter
     private var lifecycleWatcher: RemoteServiceLifecycleWatcher?
     private var wakeObserver: NSObjectProtocol?
     private var retryTasks: [Task<Void, Never>] = []
@@ -37,6 +38,30 @@ final class RemoteControlManager {
         self.isTestMode = isTestMode
         self.mapper = RemoteVoiceKeyMapper(profile: profile)
         self.captureAdapter = RemoteHIDCaptureAdapter(profile: profile)
+        self.bleAudioAdapter = RemoteBLEAudioAdapter(isTestMode: isTestMode)
+        self.bleAudioAdapter.onStatusChanged = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.publishStatus()
+            }
+        }
+    }
+
+    var bleMicrophoneDevice: AudioInputDeviceInfo? {
+        guard currentConfig.remoteControlEnabled else { return nil }
+        let ble = bleAudioAdapter.currentStatus
+        let label = ble.deviceName.map { "\($0)（BLE）" } ?? "小米遥控器麦克风（BLE）"
+        return AudioInputDeviceInfo.xiaomiRemoteBLE(name: label, isAlive: ble.isReady)
+    }
+
+    func reconnectAudio() {
+        guard !isTestMode else { return }
+        if bleAudioAdapter.currentStatus.state == .unauthorized,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        bleAudioAdapter.reconnectNow()
+        publishStatus()
     }
 
     func start(config: QuillConfig) {
@@ -96,6 +121,7 @@ final class RemoteControlManager {
         lifecycleWatcher?.stop()
         lifecycleWatcher = nil
         captureAdapter.stop()
+        bleAudioAdapter.stop()
         if !isTestMode {
             mapper.restore()
         }
@@ -108,6 +134,7 @@ final class RemoteControlManager {
         cancelRetryTasks()
         guard config.remoteControlEnabled else {
             captureAdapter.stop()
+            bleAudioAdapter.stop()
             mapper.restore()
             voiceMappingApplied = false
             matchedServiceCount = mapper.connectedServiceCount()
@@ -119,6 +146,10 @@ final class RemoteControlManager {
             applyVoiceMappingNow()
         }
         syncCaptureSession()
+        let wantsBLEMic = config.microphoneMode == .specific
+            && config.selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID
+        bleAudioAdapter.start(acceptsVoiceAudio: wantsBLEMic)
+        bleAudioAdapter.setAcceptsVoiceAudio(wantsBLEMic)
         publishStatus()
     }
 
@@ -166,6 +197,9 @@ final class RemoteControlManager {
 
     private func handleCapturedButtonEvent(_ event: RemoteButtonEvent) {
         lastCapturedEvent = event
+        if event.button == .voice && event.phase == .down && !bleAudioAdapter.currentStatus.isReady {
+            bleAudioAdapter.reconnectNow()
+        }
         publishStatus()
         onButtonEvent?(event)
 
@@ -219,6 +253,9 @@ final class RemoteControlManager {
             }
             scheduleBoundedReapply()
             syncCaptureSession()
+            if !bleAudioAdapter.currentStatus.isReady {
+                bleAudioAdapter.reconnectNow()
+            }
         } else {
             matchedServiceCount = mapper.connectedServiceCount()
             if matchedServiceCount == 0 {
@@ -265,6 +302,9 @@ final class RemoteControlManager {
                 }
                 self.applyVoiceMappingNow()
                 self.syncCaptureSession()
+                if !self.bleAudioAdapter.currentStatus.isReady {
+                    self.bleAudioAdapter.reconnectNow()
+                }
                 self.publishStatus()
             }
             retryTasks.append(task)
@@ -280,13 +320,17 @@ final class RemoteControlManager {
 
     private func publishStatus() {
         let granted = !isTestMode && RemoteHIDCaptureAdapter.isInputMonitoringGranted
+        let ble = bleAudioAdapter.currentStatus
         status = RemoteConnectionStatus(
-            isDeviceConnected: matchedServiceCount > 0,
+            isDeviceConnected: matchedServiceCount > 0 || ble.isReady,
             matchedServiceCount: matchedServiceCount,
             voiceMappingApplied: voiceMappingApplied,
             inputMonitoringGranted: granted,
             isCapturingAllButtons: captureAdapter.isRunning,
-            lastCapturedEvent: lastCapturedEvent
+            lastCapturedEvent: lastCapturedEvent,
+            audioLinkState: ble.state,
+            audioDeviceName: ble.deviceName,
+            batteryPercent: ble.batteryPercent
         )
     }
 }

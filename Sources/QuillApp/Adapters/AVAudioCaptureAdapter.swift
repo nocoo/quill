@@ -83,6 +83,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var currentActiveName: String?
     var onFallbackDevice: (@Sendable (UInt64, String) -> Void)?
     var onDeviceInterrupted: (@Sendable (UInt64, String) -> Void)?
+    var remoteAudioSource: RemoteBLEAudioAdapter?
 
     init() {
         tapScratch = .allocate(capacity: 4_096)
@@ -233,57 +234,6 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         outboxLock.withLock { currentActiveUID }
     }
 
-    private func startEngineLocked(
-        generation: UInt64,
-        sessionEpoch: UInt64,
-        microphoneMode: MicrophoneMode,
-        selectedMicrophoneUID: String?,
-        onStartResult: @escaping @Sendable (UInt64, Result<Void, Error>) -> Void
-    ) {
-        teardownEngineLocked()
-        do {
-            let session = halSession ?? HALInputSession(scratch: tapScratch)
-            halSession = session
-            let context = HALInputSession.StartContext(
-                ring: ring,
-                sessionEpoch: sessionEpoch,
-                generation: generation
-            ) { [weak self] gen, reason in
-                self?.onDeviceInterrupted?(gen, reason)
-            }
-            let report = try session.start(
-                mode: microphoneMode,
-                selectedUID: selectedMicrophoneUID,
-                context: context
-            )
-            outboxLock.withLock {
-                currentActiveUID = report.deviceUID
-                currentActiveName = report.deviceName
-            }
-            if let uid = report.deviceUID,
-               let id = AudioInputDeviceManager.deviceID(forUID: uid),
-               !AudioInputDeviceManager.isDeviceAlive(id) {
-                onDeviceInterrupted?(generation, "麦克风已断开 · 已自动收尾")
-            }
-            if report.didFallback, let name = report.deviceName {
-                onFallbackDevice?(generation, name)
-            }
-            onStartResult(generation, .success(()))
-        } catch let err as AudioCaptureStartError {
-            onStartResult(generation, .failure(err))
-        } catch {
-            onStartResult(generation, .failure(AudioCaptureStartError.engineStartFailed(error.localizedDescription)))
-        }
-    }
-
-    private func teardownEngineLocked() {
-        halSession?.stopAndDispose()
-        outboxLock.withLock {
-            currentActiveUID = nil
-            currentActiveName = nil
-        }
-    }
-
     private func startConsumerTimer(generation: UInt64, sessionEpoch: UInt64) {
         stopConsumerTimer()
         let timer = DispatchSource.makeTimerSource(queue: consumerQueue)
@@ -374,6 +324,92 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
 }
 
 private extension AVAudioCaptureAdapter {
+    func startEngineLocked(
+        generation: UInt64,
+        sessionEpoch: UInt64,
+        microphoneMode: MicrophoneMode,
+        selectedMicrophoneUID: String?,
+        onStartResult: @escaping @Sendable (UInt64, Result<Void, Error>) -> Void
+    ) {
+        teardownEngineLocked()
+        if tryStartRemoteBLELocked(
+            generation: generation,
+            sessionEpoch: sessionEpoch,
+            microphoneMode: microphoneMode,
+            selectedMicrophoneUID: selectedMicrophoneUID
+        ) {
+            onStartResult(generation, .success(()))
+            return
+        }
+        do {
+            let session = halSession ?? HALInputSession(scratch: tapScratch)
+            halSession = session
+            let context = HALInputSession.StartContext(
+                ring: ring,
+                sessionEpoch: sessionEpoch,
+                generation: generation
+            ) { [weak self] gen, reason in
+                self?.onDeviceInterrupted?(gen, reason)
+            }
+            let report = try session.start(
+                mode: microphoneMode,
+                selectedUID: selectedMicrophoneUID,
+                context: context
+            )
+            outboxLock.withLock {
+                currentActiveUID = report.deviceUID
+                currentActiveName = report.deviceName
+            }
+            if let uid = report.deviceUID,
+               let id = AudioInputDeviceManager.deviceID(forUID: uid),
+               !AudioInputDeviceManager.isDeviceAlive(id) {
+                onDeviceInterrupted?(generation, "麦克风已断开 · 已自动收尾")
+            }
+            if report.didFallback, let name = report.deviceName {
+                onFallbackDevice?(generation, name)
+            }
+            onStartResult(generation, .success(()))
+        } catch let err as AudioCaptureStartError {
+            onStartResult(generation, .failure(err))
+        } catch {
+            onStartResult(generation, .failure(AudioCaptureStartError.engineStartFailed(error.localizedDescription)))
+        }
+    }
+
+    func tryStartRemoteBLELocked(
+        generation: UInt64,
+        sessionEpoch: UInt64,
+        microphoneMode: MicrophoneMode,
+        selectedMicrophoneUID: String?
+    ) -> Bool {
+        guard microphoneMode == .specific,
+              selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID,
+              let remoteName = remoteAudioSource?.beginCapture(
+                ring: ring,
+                sessionEpoch: sessionEpoch,
+                generation: generation,
+                onInterrupt: { [weak self] gen, reason in
+                    self?.onDeviceInterrupted?(gen, reason)
+                }
+              ) else {
+            return false
+        }
+        outboxLock.withLock {
+            currentActiveUID = AudioInputDeviceInfo.xiaomiRemoteBLEUID
+            currentActiveName = remoteName
+        }
+        return true
+    }
+
+    func teardownEngineLocked() {
+        remoteAudioSource?.endCapture()
+        halSession?.stopAndDispose()
+        outboxLock.withLock {
+            currentActiveUID = nil
+            currentActiveName = nil
+        }
+    }
+
     func emitAvailableChunksLocked() {
         guard let cb = callbacks else { return }
         while pendingPCMBytes.count - pendingPCMReadOffset >= Self.chunkByteCount {

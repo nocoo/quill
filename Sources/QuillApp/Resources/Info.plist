@@ -26,5 +26,7 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Quill needs microphone access while you hold the dictation shortcut to capture live audio levels and speech.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Quill uses Bluetooth to connect to your Xiaomi Bluetooth Voice Remote and stream voice audio directly for dictation.</string>
 </dict>
 </plist>

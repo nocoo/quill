@@ -118,13 +118,28 @@ extension AppDelegate {
         }
     }
 
+    nonisolated func readCombinedMicrophones() -> [AudioInputDeviceInfo] {
+        MainActor.assumeIsolated { combinedInputDevices() }
+    }
+
+    func combinedInputDevices(coreAudio: [AudioInputDeviceInfo]? = nil) -> [AudioInputDeviceInfo] {
+        var list = coreAudio ?? AudioInputDeviceManager.listInputDevices()
+        if let bleMic = remoteControlManager.bleMicrophoneDevice {
+            list.append(bleMic)
+        }
+        return list
+    }
+
     func startRemoteControlManager() {
+        audioAdapter.remoteAudioSource = remoteControlManager.bleAudioAdapter
         remoteControlManager.isSessionActive = { [weak self] in
             guard let self else { return false }
             return self.isAudioRunning || self.coordinator.currentShortcutState != .idle
         }
         remoteControlManager.onStatusChanged = { [weak self] status in
-            self?.activeSettingsVM?.applyRemoteStatus(status)
+            guard let self else { return }
+            self.activeSettingsVM?.applyRemoteStatus(status)
+            self.activeSettingsVM?.applyMicrophones(self.combinedInputDevices())
         }
         remoteControlManager.onFallbackDictationEvent = { [weak self] event in
             self?.handleShortcut(event)
@@ -182,6 +197,9 @@ extension AppDelegate {
         }
         vm.remoteInputMonitoringRequester = { [weak self] in
             Task { @MainActor in self?.remoteControlManager.requestInputMonitoringPermission() }
+        }
+        vm.remoteAudioReconnectRequester = { [weak self] in
+            Task { @MainActor in self?.remoteControlManager.reconnectAudio() }
         }
     }
 

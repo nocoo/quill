@@ -96,9 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputDeviceWatcher?.stop()
         let watcher = InputDeviceWatcher { [weak self] devices in
             guard let self else { return }
-            self.activeSettingsVM?.applyMicrophones(devices)
+            self.activeSettingsVM?.applyMicrophones(self.combinedInputDevices(coreAudio: devices))
             if self.isAudioRunning,
                let activeUID = self.audioAdapter.currentActiveDeviceUID(),
+               activeUID != AudioInputDeviceInfo.xiaomiRemoteBLEUID,
                !devices.contains(where: { $0.uid == activeUID }) {
                 self.finishSession()
                 self.showTransientAudioNotice("麦克风已断开 · 已自动收尾")

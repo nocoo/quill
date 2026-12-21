@@ -23,6 +23,8 @@ public enum AudioDeviceTransportKind: String, Sendable, Equatable {
 }
 
 public struct AudioInputDeviceInfo: Sendable, Equatable, Identifiable {
+    public static let xiaomiRemoteBLEUID = "com.nocoo.quill.remote.ble.xiaomi"
+
     public let uid: String
     public let name: String
     public let isBuiltIn: Bool
@@ -33,6 +35,22 @@ public struct AudioInputDeviceInfo: Sendable, Equatable, Identifiable {
 
     public var id: String { uid }
     public var isBluetooth: Bool { transport == .bluetooth }
+    public var isRemoteBLE: Bool { uid == Self.xiaomiRemoteBLEUID }
+
+    public static func xiaomiRemoteBLE(
+        name: String = "小米遥控器麦克风",
+        isAlive: Bool
+    ) -> AudioInputDeviceInfo {
+        AudioInputDeviceInfo(
+            uid: xiaomiRemoteBLEUID,
+            name: name,
+            isBuiltIn: false,
+            isDefault: false,
+            transport: .bluetooth,
+            isAlive: isAlive,
+            isHoggedByOther: false
+        )
+    }
 
     public init(
         uid: String,
