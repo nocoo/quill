@@ -87,16 +87,19 @@ struct NotchIslandView: View {
         .clipShape(outline)
         .background { IslandSurface(vm: vm, outline: outline, open: open) }
         .opacity(open || notched ? 1 : 0)
-        .contentShape(outline)
-        .onTapGesture {
-            if vm.islandAction == .insertPreview { onStopTapped() }
+        .overlay {
+            if vm.islandAction == .insertPreview {
+                Color.clear
+                    .contentShape(outline)
+                    .onTapGesture { onStopTapped() }
+            }
         }
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .named("islandCanvas"))
         } action: { newBounds in
-            if vm.islandAction != nil { bounds = newBounds }
+            bounds = newBounds
         }
-        .onChange(of: hitPath) { _, path in onHitPathChange(path) }
+        .onChange(of: hitPath, initial: true) { _, path in onHitPathChange(path) }
         .animation(motion, value: open)
         .animation(motion, value: vm.phase)
         .frame(
@@ -121,6 +124,7 @@ struct NotchIslandView: View {
             if open && compact && !notched {
                 IslandPrompt(vm: vm)
                     .padding(.horizontal, 72)
+                    .allowsHitTesting(false)
             }
         }
     }
