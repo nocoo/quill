@@ -147,10 +147,20 @@ extension AppDelegate {
             guard let self else { return false }
             return self.isAudioRunning || self.coordinator.currentShortcutState != .idle
         }
+        remoteControlManager.shouldFallbackConfirmStop = { [weak self] in
+            guard let self, self.hotkeyAdapter.backendStatus == .unavailable else { return false }
+            return RemoteConfirmStopPolicy.shouldInterceptReturn(
+                remoteEnabled: self.snapshotCache.config().remoteControlEnabled,
+                remoteConnected: true,
+                shortcutState: self.coordinator.currentShortcutState,
+                hasCommitablePreview: self.coordinator.islandVM.islandAction == .insertPreview
+            )
+        }
         remoteControlManager.onStatusChanged = { [weak self] status in
             guard let self else { return }
             self.activeSettingsVM?.applyRemoteStatus(status)
             self.activeSettingsVM?.applyMicrophones(self.combinedInputDevices())
+            self.syncConfirmKeyInterception()
         }
         remoteControlManager.onFallbackDictationEvent = { [weak self] event in
             self?.handleShortcut(event)
@@ -169,6 +179,20 @@ extension AppDelegate {
         )
         hotkeyAdapter.updateRemoteTriggerKeyCode(resolved?.directTriggerKeyCode)
         remoteControlManager.updateConfiguration(cfg)
+        syncConfirmKeyInterception()
+    }
+
+    func syncConfirmKeyInterception() {
+        let cfg = snapshotCache.config()
+        let connected = remoteControlManager.status.isDeviceConnected
+            || audioAdapter.currentActiveDeviceUID() == AudioInputDeviceInfo.xiaomiRemoteBLEUID
+        let active = RemoteConfirmStopPolicy.shouldInterceptReturn(
+            remoteEnabled: cfg.remoteControlEnabled,
+            remoteConnected: connected,
+            shortcutState: coordinator.currentShortcutState,
+            hasCommitablePreview: coordinator.islandVM.islandAction == .insertPreview
+        )
+        hotkeyAdapter.setConfirmStopActive(active)
     }
 
     func attachSystemHooks(to vm: SettingsViewModel) {
@@ -236,6 +260,7 @@ extension AppDelegate {
             finishGeneration &+= 1
         }
         applyShortcutAction(action)
+        syncConfirmKeyInterception()
     }
 
     private func applyShortcutAction(_ action: ShortcutAction) {
@@ -276,6 +301,7 @@ extension AppDelegate {
         stopTimers()
         pendingPCMFrames.removeAll(keepingCapacity: true)
         hotkeyAdapter.setEscapeActive(false)
+        hotkeyAdapter.setConfirmStopActive(false)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioAdapter.abort()
@@ -290,6 +316,7 @@ extension AppDelegate {
         stopTimers()
         pendingPCMFrames.removeAll(keepingCapacity: true)
         hotkeyAdapter.setEscapeActive(false)
+        hotkeyAdapter.setConfirmStopActive(false)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioAdapter.abort()
@@ -314,6 +341,7 @@ extension AppDelegate {
         flushPendingPCMIfRealtime()
         startAudioAndElapsed()
         refreshMenuBarIcon()
+        syncConfirmKeyInterception()
     }
 
     private func flushPendingPCMIfRealtime() {

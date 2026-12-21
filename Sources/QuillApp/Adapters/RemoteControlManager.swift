@@ -19,6 +19,7 @@ final class RemoteControlManager {
     private var matchedServiceCount = 0
 
     var isSessionActive: (() -> Bool)?
+    var shouldFallbackConfirmStop: (() -> Bool)?
     var onStatusChanged: ((RemoteConnectionStatus) -> Void)?
     var onButtonEvent: ((RemoteButtonEvent) -> Void)?
     var onFallbackDictationEvent: ((ShortcutEvent) -> Void)?
@@ -201,6 +202,11 @@ final class RemoteControlManager {
         }
         publishStatus()
         onButtonEvent?(event)
+
+        if event.button == .select, event.phase == .down, shouldFallbackConfirmStop?() == true {
+            onFallbackDictationEvent?(.uiStopTap)
+            return
+        }
 
         let effect = RemoteControlActionDispatcher.dispatch(
             event: event,

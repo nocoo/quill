@@ -208,9 +208,10 @@ struct NotchIslandView: View {
             IslandTimerReadout(vm: vm)
             if vm.islandAction == .stop {
                 Button(action: onStopTapped) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .frame(width: 24, height: 24)
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(.white)
+                        .frame(width: 8.5, height: 8.5)
+                        .frame(width: 24, height: 24, alignment: .center)
                         .islandControl(stop: true)
                 }
                 .buttonStyle(.plain)

@@ -15,6 +15,8 @@ final class CGEventTapAdapter: @unchecked Sendable {
     private var pressedPrimaryKeyCode: Int?
     private var pressedCommandKeyCode: Int?
     private var isEscapeActive = false
+    private var isConfirmStopActive = false
+    private var suppressedConfirmKeyCode: Int?
     private var isRecordingShortcut = false
     private var onEvent: (@Sendable (ShortcutEvent) -> Void)?
 
@@ -105,6 +107,10 @@ final class CGEventTapAdapter: @unchecked Sendable {
         }
     }
 
+    func setConfirmStopActive(_ active: Bool) {
+        isConfirmStopActive = active
+    }
+
     func setRecordingShortcut(_ active: Bool) {
         guard active != isRecordingShortcut else { return }
         isRecordingShortcut = active
@@ -129,6 +135,8 @@ final class CGEventTapAdapter: @unchecked Sendable {
         pressedPrimaryKeyCode = nil
         pressedCommandKeyCode = nil
         isEscapeActive = false
+        isConfirmStopActive = false
+        suppressedConfirmKeyCode = nil
         isRecordingShortcut = false
         pendingBindings = nil
         backendStatus = .unavailable
@@ -162,6 +170,9 @@ final class CGEventTapAdapter: @unchecked Sendable {
             onEvent?(.escapeDown(isAutoRepeat: isRepeat))
             return nil
         }
+        if handleConfirmStopKey(type: type, keyCode: keyCode, event: event) {
+            return nil
+        }
         if type == .flagsChanged {
             return handleFlagsChanged(keyCode: keyCode, flags: event.flags, nowMs: nowMs, event: event)
         }
@@ -169,6 +180,28 @@ final class CGEventTapAdapter: @unchecked Sendable {
             return handleKeyEvent(type: type, keyCode: keyCode, flags: event.flags, nowMs: nowMs, event: event)
         }
         return Unmanaged.passUnretained(event)
+    }
+
+    private func handleConfirmStopKey(type: CGEventType, keyCode: Int, event: CGEvent) -> Bool {
+        if type == .keyUp, let suppressed = suppressedConfirmKeyCode, keyCode == suppressed {
+            suppressedConfirmKeyCode = nil
+            return true
+        }
+        guard type == .keyDown, isConfirmStopActive, keyCode == kVK_Return else {
+            return false
+        }
+        let masked = event.flags.rawValue & ShortcutSpec.relevantModifierMask
+        let allowedHeldModifier = primarySpec.kind == .modifierOnly
+            && masked == ShortcutSpec.modifierFlag(for: primarySpec.keyCode)
+        guard masked == 0 || allowedHeldModifier else {
+            return false
+        }
+        suppressedConfirmKeyCode = keyCode
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if !isRepeat {
+            onEvent?(.uiStopTap)
+        }
+        return true
     }
 
     private func handleFlagsChanged(

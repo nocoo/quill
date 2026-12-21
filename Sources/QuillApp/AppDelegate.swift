@@ -272,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             islandController.updateMousePassthrough()
             refreshMenuBarIcon()
+            syncConfirmKeyInterception()
         }
     }
 
@@ -294,11 +295,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if coordinator.isCloudSessionActive, !summary.passesSpeechGate && !hasRealtimeText {
             coordinator.cancelActiveSession()
             hotkeyAdapter.setEscapeActive(false)
+            hotkeyAdapter.setConfirmStopActive(false)
             refreshMenuBarIcon()
             islandController.scheduleCollapse(after: 0.02)
             prewarmRealtimeIfNeeded()
             return
         }
+        syncConfirmKeyInterception()
         if snapshotCache.config().soundEffectsEnabled {
             audioCueAdapter.play(.stop)
         }

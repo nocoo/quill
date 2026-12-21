@@ -315,3 +315,27 @@ struct RemoteControlTests {
         #expect(flag.requested)
     }
 }
+
+extension RemoteControlTests {
+    @Test("RemoteConfirmStopPolicy intercepts Return only while remote is active and dictating")
+    func confirmStopPolicy() {
+        let check = { (enabled: Bool, connected: Bool, state: ShortcutSessionState, preview: Bool) in
+            RemoteConfirmStopPolicy.shouldInterceptReturn(
+                remoteEnabled: enabled,
+                remoteConnected: connected,
+                shortcutState: state,
+                hasCommitablePreview: preview
+            )
+        }
+        #expect(!check(false, true, .latchedListening, false))
+        #expect(!check(true, false, .latchedListening, false))
+        #expect(!check(true, true, .idle, false))
+        #expect(!check(true, true, .holdPendingChord, false))
+        #expect(!check(true, true, .awaitDoubleTap, false))
+        #expect(check(true, true, .latchedListening, false))
+        #expect(check(true, true, .holdListening(isCommand: false), false))
+        #expect(check(true, true, .refining(isCommand: false), true))
+        #expect(!check(true, true, .refining(isCommand: false), false))
+        #expect(!check(true, true, .refining(isCommand: true), true))
+    }
+}

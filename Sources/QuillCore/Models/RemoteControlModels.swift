@@ -304,7 +304,7 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
             return "未检测到遥控器（小米 2 Pro）· 蓝牙连接后自动映射右上角语音键"
         }
         if voiceMappingApplied, let mappingLabel {
-            return "已连接 · 右上角语音键已映射为 \(mappingLabel)"
+            return "已连接 · 语音键已映射为 \(mappingLabel) · 录音中按确认键可结束"
         }
         return "已连接 · 等待完成语音键映射"
     }

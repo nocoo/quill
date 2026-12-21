@@ -200,13 +200,21 @@ private struct DictationButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 13) {
-                Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(island.phase.isListening ? .white : QuillTheme.action)
-                    .frame(width: 46, height: 46)
-                    .background(island.phase.isListening ? Color.red.gradient : Color.white.gradient, in: Circle())
-                    .shadow(color: .cyan.opacity(hovered ? 0.38 : 0.16), radius: 10, y: 3)
-                    .contentTransition(.symbolEffect(.replace))
+                ZStack {
+                    Circle().fill(island.phase.isListening ? Color.red.gradient : Color.white.gradient)
+                    if island.phase.isListening {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(.white)
+                            .frame(width: 15, height: 15)
+                    } else {
+                        Image(systemName: symbol)
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(QuillTheme.action)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                }
+                .frame(width: 46, height: 46)
+                .shadow(color: .cyan.opacity(hovered ? 0.38 : 0.16), radius: 10, y: 3)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title).font(.system(size: 18, weight: .semibold))
                     Text(detail)

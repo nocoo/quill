@@ -167,3 +167,22 @@ public enum RemoteControlActionDispatcher {
         return button == .voice ? .dictationTrigger : .none
     }
 }
+
+public enum RemoteConfirmStopPolicy {
+    public static func shouldInterceptReturn(
+        remoteEnabled: Bool,
+        remoteConnected: Bool,
+        shortcutState: ShortcutSessionState,
+        hasCommitablePreview: Bool
+    ) -> Bool {
+        guard remoteEnabled && remoteConnected else { return false }
+        switch shortcutState {
+        case .holdListening, .latchedListening:
+            return true
+        case .refining(let isCommand):
+            return !isCommand && hasCommitablePreview
+        case .idle, .holdPendingChord, .awaitDoubleTap:
+            return false
+        }
+    }
+}

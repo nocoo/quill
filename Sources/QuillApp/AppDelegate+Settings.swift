@@ -41,6 +41,7 @@ extension AppDelegate {
         pasteboardAdapter.recordOutcomeDiagnostic(outcome)
         activeSettingsVM?.refreshPermissions()
         refreshMenuBarIcon()
+        syncConfirmKeyInterception()
         if case .feedback(_, let tone) = coordinator.islandVM.phase {
             applyFeedbackPresentation(tone: tone)
             return
