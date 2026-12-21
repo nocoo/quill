@@ -248,7 +248,7 @@ enum AudioInputDeviceManager {
 }
 
 final class InputDeviceWatcher: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.nocoo.quill.audio.devices", qos: .utility)
+    private let queue = DispatchQueue(label: "ai.hexly.quill.audio.devices", qos: .utility)
     private let onDevicesChanged: @MainActor ([AudioInputDeviceInfo]) -> Void
     private var devicesBlock: AudioObjectPropertyListenerBlock?
     private var defaultBlock: AudioObjectPropertyListenerBlock?

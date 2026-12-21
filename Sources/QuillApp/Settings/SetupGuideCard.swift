@@ -64,7 +64,7 @@ struct SetupGuideCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(needsKey ? "Larky API Key · 未配置" : "Larky API Key · \(vm.larkyKeyStatus)")
                     .font(QuillTheme.label)
-                Text("按顺序读取：1. 钥匙串 com.nocoo.quill → 2. 环境变量 LARKY_API_KEY → 3. 0600 文件 ~/.config/larky/keys/quill.env")
+                Text("按顺序读取：1. 钥匙串 ai.hexly.quill → 2. 环境变量 LARKY_API_KEY → 3. 0600 文件 ~/.config/larky/keys/quill.env")
                     .font(QuillTheme.caption)
                     .foregroundStyle(QuillTheme.detail)
                     .fixedSize(horizontal: false, vertical: true)

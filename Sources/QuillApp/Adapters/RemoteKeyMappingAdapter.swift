@@ -174,7 +174,7 @@ private func serviceTerminatedCallback(refCon: UnsafeMutableRawPointer?, iterato
 // device or requiring Input Monitoring permission.
 final class RemoteServiceLifecycleWatcher: @unchecked Sendable {
     private let profile: RemoteHardwareProfile
-    private let queue = DispatchQueue(label: "com.nocoo.quill.remote.lifecycle", qos: .utility)
+    private let queue = DispatchQueue(label: "ai.hexly.quill.remote.lifecycle", qos: .utility)
     private let onServiceChange: @Sendable (Bool) -> Void
     private var notificationPort: IONotificationPortRef?
     private var matchedIterator: io_iterator_t = IO_OBJECT_NULL

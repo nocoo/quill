@@ -8,7 +8,7 @@ public enum CredentialStoreError: Error, Sendable, Equatable {
 }
 
 public final class LarkyCredentialStore: LarkyCredentialProviding, @unchecked Sendable {
-    public static let keychainService = "com.nocoo.quill"
+    public static let keychainService = "ai.hexly.quill"
     public static let defaultEnvFileURL = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent(".config/larky/keys/quill.env")
 

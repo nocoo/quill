@@ -24,7 +24,7 @@ The repository uses pure SwiftPM with zero third-party dependencies and zero Xco
 
 ### Credentials
 
-Quill reads Larky credentials from macOS Keychain (`com.nocoo.quill`) or the `0600` file `~/.config/larky/keys/quill.env`:
+Quill reads Larky credentials from macOS Keychain (`ai.hexly.quill`) or the `0600` file `~/.config/larky/keys/quill.env`:
 
 ```sh
 mkdir -p ~/.config/larky/keys

@@ -90,19 +90,19 @@ if [[ "$NO_SIGN" -eq 0 ]]; then
     TIMESTAMP_FLAG="--timestamp"
     if ! codesign --force --options runtime \
         --sign "$SIGN_IDENTITY" \
-        --identifier "com.nocoo.quill.cli" \
+        --identifier "ai.hexly.quill.cli" \
         "$TIMESTAMP_FLAG" \
         "$MACOS_DIR/quill" 2>/dev/null; then
         TIMESTAMP_FLAG="--timestamp=none"
         codesign --force --options runtime \
             --sign "$SIGN_IDENTITY" \
-            --identifier "com.nocoo.quill.cli" \
+            --identifier "ai.hexly.quill.cli" \
             "$TIMESTAMP_FLAG" \
             "$MACOS_DIR/quill"
     fi
     codesign --force --options runtime \
         --sign "$SIGN_IDENTITY" \
-        --identifier "com.nocoo.quill" \
+        --identifier "ai.hexly.quill" \
         --entitlements "$ENTITLEMENTS" \
         "$TIMESTAMP_FLAG" \
         "$APP_BUNDLE"

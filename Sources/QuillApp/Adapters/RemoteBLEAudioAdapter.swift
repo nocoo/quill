@@ -28,7 +28,7 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
     static let maxReopensPerCapture = 8
     static let reconnectDelays: [TimeInterval] = [2, 4, 8, 15]
 
-    let bleQueue = DispatchQueue(label: "com.nocoo.quill.remote.ble", qos: .userInteractive)
+    let bleQueue = DispatchQueue(label: "ai.hexly.quill.remote.ble", qos: .userInteractive)
     private let statusLock = NSLock()
     private let isTestMode: Bool
 

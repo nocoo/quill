@@ -232,7 +232,7 @@ private struct GatewaySettings: View {
         HStack(spacing: 12) {
             Label("\(vm.gatewayHost) · \(vm.larkyKeyStatus)", systemImage: "key.horizontal")
                 .lineLimit(1)
-                .help("读取顺序：钥匙串 com.nocoo.quill → 环境变量 LARKY_API_KEY → 0600 文件 ~/.config/larky/keys/quill.env")
+                .help("读取顺序：钥匙串 ai.hexly.quill → 环境变量 LARKY_API_KEY → 0600 文件 ~/.config/larky/keys/quill.env")
             Spacer(minLength: 8)
             if addressChanged {
                 Text("先保存网关地址，再管理对应的 API Key。")

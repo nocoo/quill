@@ -24,7 +24,7 @@ Quill 是一款面向 macOS 14.0+ 的原生菜单栏语音听写应用与诊断 
 
 ### 凭据配置
 
-Quill 从 macOS 钥匙串（`com.nocoo.quill`）或 `0600` 权限环境文件 `~/.config/larky/keys/quill.env` 读取 Larky 凭据：
+Quill 从 macOS 钥匙串（`ai.hexly.quill`）或 `0600` 权限环境文件 `~/.config/larky/keys/quill.env` 读取 Larky 凭据：
 
 ```sh
 mkdir -p ~/.config/larky/keys
