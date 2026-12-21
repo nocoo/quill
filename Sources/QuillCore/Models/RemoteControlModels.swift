@@ -30,6 +30,7 @@ public enum RemoteRecordingLimit {
     // RC003 firmware cuts voice streaming around ~60s; reserve 2s so Quill finishes cleanly first.
     public static let safeLimitSeconds = 58
     public static let warningThresholdSeconds = 10
+    public static let criticalThresholdSeconds = 5
     public static let hardwareCutoffDetectMinSeconds: TimeInterval = 45.0
     public static let hardwareCutoffGraceMilliseconds = 250
 }

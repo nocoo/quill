@@ -82,15 +82,6 @@ struct NotchIslandView: View {
                 tray
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : -4)))
             }
-            if let notice = vm.transientNotice {
-                Text(notice)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.orange)
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 10)
-                    .background(Capsule().fill(Color.black.opacity(0.65)))
-                    .padding(.bottom, 6)
-            }
         }
         .padding(.horizontal, shoulder + 17)
         .frame(width: width)

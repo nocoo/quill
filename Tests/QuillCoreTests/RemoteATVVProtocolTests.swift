@@ -163,15 +163,40 @@ struct RemoteATVVProtocolTests {
 
         island.elapsedSeconds = RemoteRecordingLimit.safeLimitSeconds - RemoteRecordingLimit.warningThresholdSeconds
         #expect(island.remainingRecordingSeconds == RemoteRecordingLimit.warningThresholdSeconds)
-        #expect(island.isRecordingLimitWarning)
+        #expect(island.isRecordingLimitWarning && island.borderAlert == .warning)
+
+        island.elapsedSeconds = RemoteRecordingLimit.safeLimitSeconds - RemoteRecordingLimit.criticalThresholdSeconds
+        #expect(island.remainingRecordingSeconds == RemoteRecordingLimit.criticalThresholdSeconds)
+        #expect(island.isRecordingLimitWarning && island.borderAlert == .critical)
 
         island.elapsedSeconds = RemoteRecordingLimit.safeLimitSeconds + 3
-        #expect(island.remainingRecordingSeconds == 0 && island.isRecordingLimitWarning)
+        #expect(island.remainingRecordingSeconds == 0 && island.borderAlert == .critical)
+
+        island.recordingTimeLimitSeconds = nil
+        island.noAudioWarning = true
+        #expect(island.borderAlert == .warning)
+        island.noAudioWarning = false
+        island.isBatchFallback = true
+        #expect(island.borderAlert == .warning)
+        island.isBatchFallback = false
+        let noticeGen = island.showTransientNotice("fallback")
+        #expect(island.borderAlert == .warning)
+        island.clearTransientNoticeIfCurrent(noticeGen)
+        #expect(island.borderAlert == .none)
+        island.spectrum = AudioSpectrumFrame(bands: [0, 0, 0, 0, 0, 0, 0], level: 0, isAudioAlive: false)
+        #expect(island.borderAlert == .critical)
 
         island.phase = .refining
-        #expect(!island.isRecordingLimitWarning)
+        #expect(!island.isRecordingLimitWarning && island.borderAlert == .none)
 
+        _ = island.showFeedback(message: "err", tone: .error, geometry: nil)
+        #expect(island.borderAlert == .critical)
+        _ = island.showFeedback(message: "warn", tone: .warning, geometry: nil)
+        #expect(island.borderAlert == .warning)
         _ = island.showFeedback(message: "done", tone: .info, geometry: nil)
+        #expect(island.borderAlert == .none)
         #expect(island.recordingTimeLimitSeconds == nil && island.remainingRecordingSeconds == nil)
+        island.phase = .hidden
+        #expect(island.borderAlert == .none)
     }
 }

@@ -45,6 +45,7 @@ enum IslandPalette {
     static let mint = Color(red: 0.34, green: 0.96, blue: 0.75)
     static let amber = Color(red: 1, green: 0.78, blue: 0.44)
     static let coral = Color(red: 1, green: 0.45, blue: 0.44)
+    static let criticalRed = Color(red: 1.0, green: 0.28, blue: 0.28)
     static let warningTop = Color(red: 0.99, green: 0.78, blue: 0.16)
     static let warningBottom = Color(red: 0.91, green: 0.63, blue: 0.05)
     static let warningInk = Color(red: 0.12, green: 0.08, blue: 0.015)
@@ -90,10 +91,6 @@ struct IslandSurface: View {
         let colors: [Color]
         if case .feedback(_, let tone) = vm.phase {
             colors = [tone.color, tone.color.opacity(0.25)]
-        } else if vm.isRecordingLimitWarning {
-            colors = [IslandPalette.warningTop, IslandPalette.amber, IslandPalette.warningTop]
-        } else if !vm.spectrum.isAudioAlive && vm.phase != .refining {
-            colors = [IslandPalette.amber, IslandPalette.coral]
         } else {
             colors = [
                 IslandPalette.sky.opacity(0.3),
@@ -108,7 +105,6 @@ struct IslandSurface: View {
 
     private var intensity: Double {
         guard open else { return 0 }
-        if vm.isRecordingLimitWarning { return 0.92 }
         guard vm.phase == .listeningCompact || vm.phase == .listeningExpanded else { return 0.58 }
         if reduceMotion { return 0.6 }
         return 0.4 + 0.6 * min(1, max(0, Double(vm.spectrum.level)))
@@ -131,6 +127,9 @@ struct IslandSurface: View {
                         }
                     }
                     .opacity(open ? 1 : 0)
+                if open && vm.borderAlert != .none {
+                    alertBorder(for: vm.borderAlert)
+                }
             }
         }
         .allowsHitTesting(false)
@@ -143,14 +142,27 @@ struct IslandSurface: View {
             startPoint: .top,
             endPoint: .bottom
         )
-        let borderColor = contrast == .increased
-            ? IslandPalette.warningInk
-            : IslandPalette.warningRim.opacity(0.78)
-        return ZStack {
-            outline.fill(gradient)
-                .shadow(color: IslandPalette.warningBottom.opacity(0.45), radius: 12, y: 4)
-            outline.stroke(borderColor, lineWidth: contrast == .increased ? 2.0 : 1.3)
-                .clipShape(outline)
+        return TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { context in
+            let wave = reduceMotion ? 1.0 : (0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 5.2))
+            let borderColor = contrast == .increased
+                ? IslandPalette.warningInk
+                : IslandPalette.warningRim.opacity(0.45 + 0.55 * wave)
+            ZStack {
+                outline.fill(gradient)
+                    .shadow(color: IslandPalette.warningBottom.opacity(0.28 + 0.24 * wave), radius: 12, y: 4)
+                outline.stroke(borderColor, lineWidth: contrast == .increased ? 2.2 : 1.8)
+            }
+        }
+    }
+
+    private func alertBorder(for alert: IslandBorderAlert) -> some View {
+        let color = alert == .critical ? IslandPalette.criticalRed : IslandPalette.warningTop
+        let speed = alert == .critical ? 8.5 : 5.5
+        let width: CGFloat = alert == .critical ? 2.4 : 2.1
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+            let wave = reduceMotion ? 1.0 : (0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * speed))
+            outline.stroke(color.opacity(0.38 + 0.62 * wave), lineWidth: width)
+                .shadow(color: color.opacity(0.22 + 0.34 * wave), radius: 8, y: 1)
         }
     }
 

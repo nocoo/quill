@@ -20,13 +20,16 @@ struct IslandSpectrum: View {
     private static let rest: [CGFloat] = [5, 8, 12, 15, 12, 8, 5]
 
     private var alive: Bool { vm.phase == .refining || (vm.spectrum.isAudioAlive && !vm.noAudioWarning) }
+    private var alertTint: Color {
+        !vm.spectrum.isAudioAlive && vm.phase != .refining ? IslandPalette.criticalRed : IslandPalette.amber
+    }
 
     var body: some View {
         ZStack {
             if alive {
                 IslandPalette.spectrum
             } else {
-                IslandPalette.amber
+                alertTint
             }
             LinearGradient(colors: [.white.opacity(0.66), .clear], startPoint: .top, endPoint: .bottom)
         }
@@ -41,7 +44,7 @@ struct IslandSpectrum: View {
                 }
             }
         }
-        .shadow(color: (alive ? IslandPalette.sky : IslandPalette.amber).opacity(0.58), radius: 4, y: 1)
+        .shadow(color: (alive ? IslandPalette.sky : alertTint).opacity(0.58), radius: 4, y: 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(alive ? "听写波形" : "麦克风无信号")
     }
@@ -61,10 +64,11 @@ struct IslandPrompt: View {
 
     private var status: (text: String, color: Color) {
         if vm.phase == .refining { return ("正在定稿…", IslandPalette.violet) }
-        if vm.noAudioWarning { return ("未收到语音 · 请检查麦克风", IslandPalette.amber) }
-        if !vm.spectrum.isAudioAlive { return ("麦克风无信号", IslandPalette.amber) }
-        if vm.isRecordingLimitWarning, let remaining = vm.remainingRecordingSeconds {
-            return ("遥控器即将到达上限 · 剩 \(remaining) 秒", IslandPalette.warningTop)
+        if !vm.spectrum.isAudioAlive { return ("麦克风无信号", IslandPalette.criticalRed) }
+        if vm.noAudioWarning { return ("未收到语音", IslandPalette.warningTop) }
+        if vm.isRecordingLimitWarning {
+            let color = vm.borderAlert == .critical ? IslandPalette.criticalRed : IslandPalette.warningTop
+            return ("即将达到上限", color)
         }
         if vm.isConnecting {
             if let count = vm.selectedTextCount {
@@ -72,7 +76,7 @@ struct IslandPrompt: View {
             }
             return ("正在建立连接…", IslandPalette.sky)
         }
-        if vm.isBatchFallback { return ("实时中断 · 停止后转写", IslandPalette.amber) }
+        if vm.isBatchFallback { return ("停止后转写", IslandPalette.warningTop) }
         if !vm.preview.isEmpty { return ("正在听写", IslandPalette.mint) }
         if let count = vm.selectedTextCount {
             return ("已选 \(count) 字 · 说出改写指令", IslandPalette.ice)
@@ -180,21 +184,12 @@ struct IslandTimerReadout: View {
     }
 
     private var warningCountdown: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { context in
+        let color = vm.borderAlert == .critical ? IslandPalette.criticalRed : IslandPalette.warningTop
+        return TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { context in
             let wave = pulseFactor(at: context.date)
             Text(formattedTime)
                 .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(IslandPalette.warningTop.opacity(0.62 + 0.38 * wave))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    IslandPalette.warningTop.opacity(0.12 + 0.18 * wave),
-                    in: Capsule()
-                )
-                .overlay {
-                    Capsule()
-                        .strokeBorder(IslandPalette.warningTop.opacity(0.40 + 0.55 * wave), lineWidth: 1.0)
-                }
+                .foregroundStyle(color.opacity(0.55 + 0.45 * wave))
                 .contentTransition(.numericText(countsDown: true))
                 .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: displayedSeconds)
                 .accessibilityLabel(accessibilityText)

@@ -7,6 +7,12 @@ public enum FeedbackTone: Sendable, Equatable {
     case error
 }
 
+public enum IslandBorderAlert: Sendable, Equatable {
+    case none
+    case warning
+    case critical
+}
+
 public enum IslandPhase: Sendable, Equatable {
     case hidden
     case listeningCompact
@@ -53,6 +59,31 @@ public final class IslandViewModel {
             return false
         }
         return remaining <= RemoteRecordingLimit.warningThresholdSeconds
+    }
+
+    public var borderAlert: IslandBorderAlert {
+        switch phase {
+        case .hidden, .committed:
+            return .none
+        case .feedback(_, .error):
+            return .critical
+        case .feedback(_, .warning):
+            return .warning
+        case .feedback(_, .info), .refining:
+            return transientNotice != nil ? .warning : .none
+        case .listeningCompact, .listeningExpanded:
+            if !spectrum.isAudioAlive {
+                return .critical
+            }
+            if let remaining = remainingRecordingSeconds,
+               remaining <= RemoteRecordingLimit.criticalThresholdSeconds {
+                return .critical
+            }
+            if isRecordingLimitWarning || noAudioWarning || isBatchFallback || transientNotice != nil {
+                return .warning
+            }
+            return .none
+        }
     }
 
     @discardableResult

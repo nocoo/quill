@@ -195,6 +195,7 @@ private struct ListeningSummary: View {
     }
 
     private var indicator: Color {
+        if island.borderAlert == .critical { return IslandPalette.criticalRed }
         if island.isRecordingLimitWarning { return IslandPalette.warningTop }
         if sessionActive { return IslandPalette.ice }
         return needsKey || !vm.permissions.isFullyReady ? IslandPalette.amber : IslandPalette.mint

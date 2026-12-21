@@ -220,7 +220,9 @@ private struct DictationButton: View {
                     Text(detail)
                         .font(QuillTheme.caption.monospacedDigit())
                         .foregroundStyle(
-                            island.isRecordingLimitWarning ? IslandPalette.warningTop : .white.opacity(0.86)
+                            island.borderAlert == .critical
+                                ? IslandPalette.criticalRed
+                                : (island.isRecordingLimitWarning ? IslandPalette.warningTop : .white.opacity(0.86))
                         )
                         .lineLimit(1)
                         .truncationMode(.middle)
