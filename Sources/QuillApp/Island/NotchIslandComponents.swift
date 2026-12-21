@@ -63,6 +63,9 @@ struct IslandPrompt: View {
         if vm.phase == .refining { return ("正在定稿…", IslandPalette.violet) }
         if vm.noAudioWarning { return ("未收到语音 · 请检查麦克风", IslandPalette.amber) }
         if !vm.spectrum.isAudioAlive { return ("麦克风无信号", IslandPalette.amber) }
+        if vm.isRecordingLimitWarning, let remaining = vm.remainingRecordingSeconds {
+            return ("遥控器即将到达上限 · 剩 \(remaining) 秒", IslandPalette.warningTop)
+        }
         if vm.isConnecting {
             if let count = vm.selectedTextCount {
                 return ("已选 \(count) 字 · 正在连接…", IslandPalette.ice)
@@ -141,6 +144,67 @@ struct IslandTranscript: View {
                 }
             }
         }
+    }
+}
+
+struct IslandTimerReadout: View {
+    let vm: IslandViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var displayedSeconds: Int {
+        vm.remainingRecordingSeconds ?? vm.elapsedSeconds
+    }
+
+    private var formattedTime: String {
+        String(format: "%d:%02d", displayedSeconds / 60, displayedSeconds % 60)
+    }
+
+    private var accessibilityText: String {
+        if let remaining = vm.remainingRecordingSeconds {
+            return "遥控器剩余 \(remaining) 秒"
+        }
+        return "已录制 \(vm.elapsedSeconds) 秒"
+    }
+
+    var body: some View {
+        if vm.isRecordingLimitWarning {
+            warningCountdown
+        } else {
+            Text(formattedTime)
+                .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.86))
+                .contentTransition(.numericText(countsDown: vm.remainingRecordingSeconds != nil))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: displayedSeconds)
+                .accessibilityLabel(accessibilityText)
+        }
+    }
+
+    private var warningCountdown: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { context in
+            let wave = pulseFactor(at: context.date)
+            Text(formattedTime)
+                .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(IslandPalette.warningTop.opacity(0.62 + 0.38 * wave))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    IslandPalette.warningTop.opacity(0.12 + 0.18 * wave),
+                    in: Capsule()
+                )
+                .overlay {
+                    Capsule()
+                        .strokeBorder(IslandPalette.warningTop.opacity(0.40 + 0.55 * wave), lineWidth: 1.0)
+                }
+                .contentTransition(.numericText(countsDown: true))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: displayedSeconds)
+                .accessibilityLabel(accessibilityText)
+        }
+    }
+
+    private func pulseFactor(at date: Date) -> Double {
+        guard !reduceMotion else { return 1.0 }
+        let speed = displayedSeconds <= 5 ? 9.0 : 5.5
+        return 0.5 + 0.5 * sin(date.timeIntervalSinceReferenceDate * speed)
     }
 }
 

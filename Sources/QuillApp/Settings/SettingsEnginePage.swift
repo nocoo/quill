@@ -77,6 +77,13 @@ struct SettingsEnginePage: View {
         return options
     }
 
+    private var specificDeviceDetail: String {
+        if vm.config.selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID {
+            return "小米蓝牙语音遥控器 2 Pro · 断开时自动回退内建或系统默认"
+        }
+        return "断开时自动回退内建或系统默认"
+    }
+
     private var microphoneDetail: String {
         let resolved = vm.resolvedMicrophone
         let current = resolved.device?.name ?? "未检测到输入设备"
@@ -86,7 +93,11 @@ struct SettingsEnginePage: View {
         switch vm.config.microphoneMode {
         case .autoBuiltIn: return "当前：\(current)（防蓝牙抢麦与音质下降）"
         case .systemDefault: return "当前：\(current)（跟随系统默认输入）"
-        case .specific: return "当前：\(current)（按设备 UID 锁定）"
+        case .specific:
+            if resolved.device?.isRemoteBLE == true {
+                return "当前：\(current)（BLE 直连 · 单次录音上限约 60 秒）"
+            }
+            return "当前：\(current)（按设备 UID 锁定）"
         }
     }
 
@@ -112,7 +123,7 @@ struct SettingsEnginePage: View {
             }
             if vm.config.microphoneMode == .specific {
                 Divider()
-                PreferenceRow("输入设备", detail: "断开时自动回退内建或系统默认", symbol: "headphones") {
+                PreferenceRow("输入设备", detail: specificDeviceDetail, symbol: "headphones") {
                     QuillSelectMenu(
                         title: "输入设备",
                         options: microphoneOptions.isEmpty ? [("", "未检测到设备")] : microphoneOptions,

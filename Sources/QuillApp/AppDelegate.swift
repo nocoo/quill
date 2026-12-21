@@ -116,7 +116,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audioAdapter.onDeviceInterrupted = { [weak self] gen, reason in
             Task { @MainActor [weak self] in
                 guard let self, gen == self.activeCaptureGeneration, self.isAudioRunning else { return }
-                self.finishSession()
+                switch self.coordinator.currentShortcutState {
+                case .holdListening, .latchedListening:
+                    self.handleShortcut(.uiStopTap)
+                default:
+                    self.finishSession()
+                }
                 self.showTransientAudioNotice(reason)
             }
         }

@@ -27,8 +27,14 @@ enum AudioCaptureStartError: Error, Sendable, LocalizedError {
     }
 }
 
+struct AudioCaptureStartInfo: Sendable, Equatable {
+    let deviceUID: String?
+    let hardwareStartUptime: TimeInterval?
+    let recordingTimeLimitSeconds: Int?
+}
+
 struct AudioCaptureCallbacks: Sendable {
-    let onStartResult: @Sendable (UInt64, Result<Void, Error>) -> Void
+    let onStartResult: @Sendable (UInt64, Result<AudioCaptureStartInfo, Error>) -> Void
     let onSpectrum: @Sendable (UInt64, AudioSpectrumFrame) -> Void
     let onPCMChunk: @Sendable (UInt64, Data) -> Void
     let onCommitSegment: @Sendable (UInt64) -> Void
@@ -329,16 +335,16 @@ private extension AVAudioCaptureAdapter {
         sessionEpoch: UInt64,
         microphoneMode: MicrophoneMode,
         selectedMicrophoneUID: String?,
-        onStartResult: @escaping @Sendable (UInt64, Result<Void, Error>) -> Void
+        onStartResult: @escaping @Sendable (UInt64, Result<AudioCaptureStartInfo, Error>) -> Void
     ) {
         teardownEngineLocked()
-        if tryStartRemoteBLELocked(
+        if let remoteStart = tryStartRemoteBLELocked(
             generation: generation,
             sessionEpoch: sessionEpoch,
             microphoneMode: microphoneMode,
             selectedMicrophoneUID: selectedMicrophoneUID
         ) {
-            onStartResult(generation, .success(()))
+            onStartResult(generation, .success(remoteStart))
             return
         }
         do {
@@ -368,7 +374,12 @@ private extension AVAudioCaptureAdapter {
             if report.didFallback, let name = report.deviceName {
                 onFallbackDevice?(generation, name)
             }
-            onStartResult(generation, .success(()))
+            let info = AudioCaptureStartInfo(
+                deviceUID: report.deviceUID,
+                hardwareStartUptime: nil,
+                recordingTimeLimitSeconds: nil
+            )
+            onStartResult(generation, .success(info))
         } catch let err as AudioCaptureStartError {
             onStartResult(generation, .failure(err))
         } catch {
@@ -381,24 +392,26 @@ private extension AVAudioCaptureAdapter {
         sessionEpoch: UInt64,
         microphoneMode: MicrophoneMode,
         selectedMicrophoneUID: String?
-    ) -> Bool {
+    ) -> AudioCaptureStartInfo? {
         guard microphoneMode == .specific,
               selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID,
-              let remoteName = remoteAudioSource?.beginCapture(
+              let start = remoteAudioSource?.beginCapture(
                 ring: ring,
                 sessionEpoch: sessionEpoch,
                 generation: generation,
-                onInterrupt: { [weak self] gen, reason in
-                    self?.onDeviceInterrupted?(gen, reason)
-                }
+                onInterrupt: { [weak self] gen, reason in self?.onDeviceInterrupted?(gen, reason) }
               ) else {
-            return false
+            return nil
         }
         outboxLock.withLock {
             currentActiveUID = AudioInputDeviceInfo.xiaomiRemoteBLEUID
-            currentActiveName = remoteName
+            currentActiveName = start.deviceName
         }
-        return true
+        return AudioCaptureStartInfo(
+            deviceUID: AudioInputDeviceInfo.xiaomiRemoteBLEUID,
+            hardwareStartUptime: start.hardwareStreamStartUptime,
+            recordingTimeLimitSeconds: start.safeDurationLimitSeconds
+        )
     }
 
     func teardownEngineLocked() {

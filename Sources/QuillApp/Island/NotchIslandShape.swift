@@ -90,6 +90,8 @@ struct IslandSurface: View {
         let colors: [Color]
         if case .feedback(_, let tone) = vm.phase {
             colors = [tone.color, tone.color.opacity(0.25)]
+        } else if vm.isRecordingLimitWarning {
+            colors = [IslandPalette.warningTop, IslandPalette.amber, IslandPalette.warningTop]
         } else if !vm.spectrum.isAudioAlive && vm.phase != .refining {
             colors = [IslandPalette.amber, IslandPalette.coral]
         } else {
@@ -106,6 +108,7 @@ struct IslandSurface: View {
 
     private var intensity: Double {
         guard open else { return 0 }
+        if vm.isRecordingLimitWarning { return 0.92 }
         guard vm.phase == .listeningCompact || vm.phase == .listeningExpanded else { return 0.58 }
         if reduceMotion { return 0.6 }
         return 0.4 + 0.6 * min(1, max(0, Double(vm.spectrum.level)))

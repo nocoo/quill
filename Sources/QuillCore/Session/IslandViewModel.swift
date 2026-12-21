@@ -31,6 +31,7 @@ public final class IslandViewModel {
     public var pendingCopyText: String?
     public var isPersistentFeedback = false
     public var elapsedSeconds = 0
+    public var recordingTimeLimitSeconds: Int?
     public var spectrum: AudioSpectrumFrame = .silence
     public var preview = RealtimeTranscriptPreview()
     public var geometry: IslandVisualGeometry?
@@ -40,6 +41,19 @@ public final class IslandViewModel {
     private var noticeGeneration: UInt64 = 0
 
     public init() {}
+
+    public var remainingRecordingSeconds: Int? {
+        guard let limit = recordingTimeLimitSeconds else { return nil }
+        return max(0, limit - elapsedSeconds)
+    }
+
+    public var isRecordingLimitWarning: Bool {
+        guard phase == .listeningCompact || phase == .listeningExpanded,
+              let remaining = remainingRecordingSeconds else {
+            return false
+        }
+        return remaining <= RemoteRecordingLimit.warningThresholdSeconds
+    }
 
     @discardableResult
     public func showTransientNotice(_ message: String) -> UInt64 {
@@ -69,6 +83,7 @@ public final class IslandViewModel {
         self.pendingCopyText = nil
         self.isPersistentFeedback = false
         self.elapsedSeconds = 0
+        self.recordingTimeLimitSeconds = nil
         self.preview = RealtimeTranscriptPreview()
         self.spectrum = .silence
         return mountGeneration
@@ -93,6 +108,7 @@ public final class IslandViewModel {
         self.isCommandMode = false
         self.selectedTextCount = nil
         self.noAudioWarning = false
+        self.recordingTimeLimitSeconds = nil
         let normalizedCopy = copyableText.flatMap { $0.isEmpty ? nil : $0 }
         self.pendingCopyText = normalizedCopy
         self.isPersistentFeedback = persistent && normalizedCopy != nil
@@ -129,6 +145,7 @@ public final class IslandViewModel {
         outputLanguageBadge = nil
         pendingCopyText = nil
         isPersistentFeedback = false
+        recordingTimeLimitSeconds = nil
         spectrum = .silence
         preview = RealtimeTranscriptPreview()
         return true

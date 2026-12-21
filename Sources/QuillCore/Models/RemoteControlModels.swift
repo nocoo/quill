@@ -22,8 +22,16 @@ public struct RemoteHardwareProfile: Sendable, Equatable {
         vendorID: 0x2717,
         productID: 0x32B8,
         voiceKeySourceUsage: RemoteHIDUsage.keyboardF5,
-        displayName: "小米蓝牙语音遥控器"
+        displayName: "小米蓝牙语音遥控器 2 Pro"
     )
+}
+
+public enum RemoteRecordingLimit {
+    // RC003 firmware cuts voice streaming around ~60s; reserve 2s so Quill finishes cleanly first.
+    public static let safeLimitSeconds = 58
+    public static let warningThresholdSeconds = 10
+    public static let hardwareCutoffDetectMinSeconds: TimeInterval = 45.0
+    public static let hardwareCutoffGraceMilliseconds = 250
 }
 
 public enum RemoteHIDUsage {
@@ -293,7 +301,7 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
             return "已停用 · 遥控器按键保持系统默认行为"
         }
         guard isDeviceConnected else {
-            return "未检测到遥控器 · 蓝牙连接后自动映射右上角语音键"
+            return "未检测到遥控器（小米 2 Pro）· 蓝牙连接后自动映射右上角语音键"
         }
         if voiceMappingApplied, let mappingLabel {
             return "已连接 · 右上角语音键已映射为 \(mappingLabel)"
@@ -302,13 +310,15 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
     }
 
     public func audioSummaryText(enabled: Bool) -> String {
-        guard enabled else { return "启用遥控器后自动直连 BLE 16kHz 麦克风，无需虚拟声卡" }
+        guard enabled else {
+            return "仅适配小米蓝牙语音遥控器 2 Pro · 直连 BLE 16kHz 麦克风，无需虚拟声卡"
+        }
         let batterySuffix = batteryPercent.map { " · 电量 \($0)%" } ?? ""
         switch audioLinkState {
         case .ready:
-            return "小米遥控器 · 16kHz BLE 就绪\(batterySuffix)"
+            return "小米遥控器 2 Pro · 16kHz BLE 就绪 · 单次约 60 秒\(batterySuffix)"
         case .streaming:
-            return "小米遥控器 · 正在采集语音\(batterySuffix)"
+            return "小米遥控器 2 Pro · 正在采集语音（单次约 60 秒）\(batterySuffix)"
         case .unauthorized:
             return "请在「系统设置 → 隐私与安全性 → 蓝牙」允许 Quill"
         case .bluetoothOff:

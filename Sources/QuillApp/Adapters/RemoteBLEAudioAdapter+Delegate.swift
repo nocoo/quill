@@ -66,7 +66,7 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
             startDiscoveryIfPoweredOn()
             return
         }
-        updateStatus(state: .connecting, deviceName: connected.name ?? "小米遥控器")
+        updateStatus(state: .connecting, deviceName: connected.name ?? "小米遥控器 2 Pro")
         armHandshakeTimeoutLocked()
         connected.discoverServices([serviceUUID, batteryServiceUUID, deviceInfoServiceUUID])
     }
@@ -236,8 +236,8 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
             _ = requestMicrophoneOpenLocked()
         case .audioStart(let interaction, let codec, let incomingSessionID):
             handleAudioStartLocked(interaction: interaction, codec: codec, incomingSessionID: incomingSessionID)
-        case .audioStop:
-            handleAudioStopLocked()
+        case .audioStop(let isTimeout):
+            handleAudioStopLocked(isTimeout: isTimeout)
         case .audioSync(let predictor, let stepIndex):
             decoder.applySync(predictor: predictor, stepIndex: stepIndex)
         case .unknown:
@@ -257,7 +257,7 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
         handshakeTimeoutItem?.cancel()
         handshakeTimeoutItem = nil
         decoder.configure(frameSize: parsed.frameSize)
-        updateStatus(state: .ready, deviceName: peripheral?.name ?? "小米遥控器")
+        updateStatus(state: .ready, deviceName: peripheral?.name ?? "小米遥控器 2 Pro")
     }
 
     private func handleAudioStartLocked(interaction: UInt8?, codec: UInt8?, incomingSessionID: UInt8) {
@@ -278,19 +278,34 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
         }
         sessionID = incomingSessionID
         decoder.resetStream()
+        hardwareCutoffItem?.cancel()
+        hardwareCutoffItem = nil
+        if streamStartedAt == nil {
+            streamStartedAt = ProcessInfo.processInfo.systemUptime
+        }
         isStreaming = true
         updateStatus(state: .streaming)
     }
 
-    private func handleAudioStopLocked() {
+    private func handleAudioStopLocked(isTimeout: Bool) {
         isStreaming = false
         microphoneOpened = false
         decoder.resetStream()
         if capabilitiesConfirmed, peripheral?.state == .connected {
             updateStatus(state: .ready)
         }
-        // In toggle mode or after hardware voice timeout, keep streaming while Quill capture is active.
-        guard isCaptureActive, reopenAttempts < Self.maxReopensPerCapture else { return }
+        guard isCaptureActive else {
+            streamStartedAt = nil
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let streamAge = streamStartedAt.map { max(0, now - $0) } ?? 0
+        if isTimeout || streamAge >= RemoteRecordingLimit.hardwareCutoffDetectMinSeconds {
+            scheduleHardwareCutoffLocked(immediate: isTimeout)
+            return
+        }
+        // In toggle mode after early button release, try reopening while Quill capture stays active.
+        guard reopenAttempts < Self.maxReopensPerCapture else { return }
         reopenAttempts += 1
         reopenItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -301,10 +316,38 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
         bleQueue.asyncAfter(deadline: .now() + .milliseconds(60), execute: work)
     }
 
+    private func scheduleHardwareCutoffLocked(immediate: Bool) {
+        guard !didEmitHardwareCutoff else { return }
+        hardwareCutoffItem?.cancel()
+        let gen = activeGeneration
+        let interruptCB = activeOnInterrupt
+        let fire = { [weak self] in
+            guard let self, self.isCaptureActive, !self.isStreaming, !self.didEmitHardwareCutoff else { return }
+            self.didEmitHardwareCutoff = true
+            self.hardwareCutoffItem = nil
+            DispatchQueue.global(qos: .userInitiated).async {
+                interruptCB?(gen, "遥控器单次录音已达上限 · 已自动收尾")
+            }
+        }
+        if immediate {
+            fire()
+            return
+        }
+        let work = DispatchWorkItem(block: fire)
+        hardwareCutoffItem = work
+        bleQueue.asyncAfter(
+            deadline: .now() + .milliseconds(RemoteRecordingLimit.hardwareCutoffGraceMilliseconds),
+            execute: work
+        )
+    }
+
     private func handleAudioPacketLocked(_ data: Data) {
         guard capabilitiesConfirmed else { return }
         if !isStreaming {
             isStreaming = true
+            if streamStartedAt == nil {
+                streamStartedAt = ProcessInfo.processInfo.systemUptime
+            }
             updateStatus(state: .streaming)
         }
         let samples = decoder.ingestAudioPacket(data)

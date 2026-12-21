@@ -174,9 +174,16 @@ extension AppDelegate {
         )
     }
 
-    private func handleAudioStartResult(gen: UInt64, result: Result<Void, Error>) {
+    private func handleAudioStartResult(gen: UInt64, result: Result<AudioCaptureStartInfo, Error>) {
         guard gen == activeCaptureGeneration else { return }
-        if case .failure(let error) = result {
+        switch result {
+        case .success(let info):
+            if let hwStart = info.hardwareStartUptime {
+                audioSessionStartUptime = min(audioSessionStartUptime, hwStart)
+            }
+            coordinator.islandVM.recordingTimeLimitSeconds = info.recordingTimeLimitSeconds
+            handleElapsedTick()
+        case .failure(let error):
             activeCaptureGeneration = 0
             stopTimers()
             pendingPCMFrames.removeAll(keepingCapacity: true)
@@ -222,7 +229,7 @@ extension AppDelegate {
     private func startElapsedTimerIfNeeded() {
         guard elapsedTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500))
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated { self?.handleElapsedTick() }
         }
@@ -236,6 +243,13 @@ extension AppDelegate {
         let wholeSeconds = Int(elapsed)
         if wholeSeconds != coordinator.islandVM.elapsedSeconds {
             coordinator.islandVM.elapsedSeconds = wholeSeconds
+        }
+        if isAudioRunning,
+           let limit = coordinator.islandVM.recordingTimeLimitSeconds,
+           elapsed >= Double(limit) {
+            handleShortcut(.uiStopTap)
+            showTransientAudioNotice("遥控器单次录音已达上限 · 已自动收尾")
+            return
         }
         if isAudioRunning {
             coordinator.checkEndpointSilence(at: now)

@@ -188,6 +188,9 @@ private struct DictationButton: View {
 
     private var detail: String {
         if island.phase.isListening {
+            if let remaining = island.remainingRecordingSeconds {
+                return String(format: "剩余 %d:%02d  ·  Esc 取消", remaining / 60, remaining % 60)
+            }
             return String(format: "%d:%02d  ·  Esc 取消", island.elapsedSeconds / 60, island.elapsedSeconds % 60)
         }
         if canSkip { return "使用实时草稿" }
@@ -208,7 +211,9 @@ private struct DictationButton: View {
                     Text(title).font(.system(size: 18, weight: .semibold))
                     Text(detail)
                         .font(QuillTheme.caption.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.86))
+                        .foregroundStyle(
+                            island.isRecordingLimitWarning ? IslandPalette.warningTop : .white.opacity(0.86)
+                        )
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(detail)

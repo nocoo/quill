@@ -205,12 +205,7 @@ struct NotchIslandView: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { onStopTapped() }
         case .stop, nil:
-            Text(String(format: "%d:%02d", vm.elapsedSeconds / 60, vm.elapsedSeconds % 60))
-                .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.86))
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: vm.elapsedSeconds)
-                .accessibilityLabel("已录制 \(vm.elapsedSeconds) 秒")
+            IslandTimerReadout(vm: vm)
             if vm.islandAction == .stop {
                 Button(action: onStopTapped) {
                     Image(systemName: "stop.fill")

@@ -51,9 +51,9 @@ struct RemoteControlSection: View {
 
     var body: some View {
         PreferenceGroup("蓝牙遥控器") {
-            PreferenceRow("小米遥控器 2 Pro", detail: connectionDetail, symbol: "appletvremote.gen4") {
+            PreferenceRow("小米蓝牙语音遥控器 2 Pro", detail: connectionDetail, symbol: "appletvremote.gen4") {
                 Toggle(
-                    "小米遥控器 2 Pro",
+                    "小米蓝牙语音遥控器 2 Pro",
                     isOn: Binding(
                         get: { vm.config.remoteControlEnabled },
                         set: { enabled in

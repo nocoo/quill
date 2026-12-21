@@ -142,5 +142,36 @@ struct RemoteATVVProtocolTests {
             #expect(status.isAudioReady == (state == .ready || state == .streaming))
         }
         #expect(RemoteConnectionStatus.disconnected.audioSummaryText(enabled: false).contains("无需虚拟声卡"))
+        #expect(RemoteHardwareProfile.xiaomiRC003.displayName.contains("2 Pro"))
+        #expect(AudioInputDeviceInfo.xiaomiRemoteBLE(isAlive: true).name.contains("2 Pro"))
+    }
+
+    @Test("IslandViewModel computes remote recording countdown and last-10s warning boundary")
+    @MainActor
+    func islandRemoteCountdownAndWarning() {
+        let island = IslandViewModel()
+        _ = island.beginPresentation(phase: .listeningCompact, geometry: nil)
+        #expect(island.remainingRecordingSeconds == nil && !island.isRecordingLimitWarning)
+
+        island.recordingTimeLimitSeconds = RemoteRecordingLimit.safeLimitSeconds
+        island.elapsedSeconds = 0
+        #expect(island.remainingRecordingSeconds == RemoteRecordingLimit.safeLimitSeconds)
+        #expect(!island.isRecordingLimitWarning)
+
+        island.elapsedSeconds = RemoteRecordingLimit.safeLimitSeconds - RemoteRecordingLimit.warningThresholdSeconds - 1
+        #expect(!island.isRecordingLimitWarning)
+
+        island.elapsedSeconds = RemoteRecordingLimit.safeLimitSeconds - RemoteRecordingLimit.warningThresholdSeconds
+        #expect(island.remainingRecordingSeconds == RemoteRecordingLimit.warningThresholdSeconds)
+        #expect(island.isRecordingLimitWarning)
+
+        island.elapsedSeconds = RemoteRecordingLimit.safeLimitSeconds + 3
+        #expect(island.remainingRecordingSeconds == 0 && island.isRecordingLimitWarning)
+
+        island.phase = .refining
+        #expect(!island.isRecordingLimitWarning)
+
+        _ = island.showFeedback(message: "done", tone: .info, geometry: nil)
+        #expect(island.recordingTimeLimitSeconds == nil && island.remainingRecordingSeconds == nil)
     }
 }

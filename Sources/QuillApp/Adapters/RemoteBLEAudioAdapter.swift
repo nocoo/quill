@@ -2,6 +2,12 @@ import CoreBluetooth
 import Foundation
 import QuillCore
 
+struct RemoteBLECaptureStart: Sendable, Equatable {
+    let deviceName: String
+    let hardwareStreamStartUptime: TimeInterval
+    let safeDurationLimitSeconds: Int
+}
+
 struct RemoteBLEAudioStatusSnapshot: Sendable, Equatable {
     let state: RemoteAudioLinkState
     let deviceName: String?
@@ -58,12 +64,15 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
     var handshakeTimeoutItem: DispatchWorkItem?
     var reconnectItem: DispatchWorkItem?
     var reopenItem: DispatchWorkItem?
+    var hardwareCutoffItem: DispatchWorkItem?
 
     var activeRing: AudioRingBuffer?
     var activeEpoch: UInt64 = 0
     var activeGeneration: UInt64 = 0
     var activeOnInterrupt: (@Sendable (UInt64, String) -> Void)?
     var isCaptureActive = false
+    var streamStartedAt: TimeInterval?
+    var didEmitHardwareCutoff = false
     var preRollFrames: [(uptime: TimeInterval, samples: [Float])] = []
 
     private var cachedStatus: RemoteBLEAudioStatusSnapshot = .disabled
@@ -147,24 +156,43 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
         sessionEpoch: UInt64,
         generation: UInt64,
         onInterrupt: (@Sendable (UInt64, String) -> Void)?
-    ) -> String? {
+    ) -> RemoteBLECaptureStart? {
         bleQueue.sync {
             guard shouldRun, capabilitiesConfirmed, peripheral?.state == .connected else {
                 return nil
             }
+            let now = ProcessInfo.processInfo.systemUptime
             reopenItem?.cancel()
             reopenItem = nil
+            hardwareCutoffItem?.cancel()
+            hardwareCutoffItem = nil
+            didEmitHardwareCutoff = false
             reopenAttempts = 0
             activeRing = ring
             activeEpoch = sessionEpoch
             activeGeneration = generation
             activeOnInterrupt = onInterrupt
             isCaptureActive = true
+            let oldestPreRoll = preRollFrames.first { now - $0.uptime <= Self.maxPreRollAgeSeconds }?.uptime
+            let effectiveStart: TimeInterval
+            if let started = streamStartedAt, now - started <= 3.0 {
+                effectiveStart = started
+            } else if let oldestPreRoll {
+                effectiveStart = oldestPreRoll
+                streamStartedAt = oldestPreRoll
+            } else {
+                effectiveStart = now
+                if isStreaming { streamStartedAt = now }
+            }
             flushPreRollLocked(into: ring, epoch: sessionEpoch)
             if !isStreaming && !microphoneOpened {
                 _ = requestMicrophoneOpenLocked()
             }
-            return "小米遥控器"
+            return RemoteBLECaptureStart(
+                deviceName: "小米遥控器 2 Pro",
+                hardwareStreamStartUptime: effectiveStart,
+                safeDurationLimitSeconds: RemoteRecordingLimit.safeLimitSeconds
+            )
         }
     }
 
@@ -197,7 +225,9 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
         )
         publishStatus(next)
     }
+}
 
+extension RemoteBLEAudioAdapter {
     func ensureCentralAndDiscover() {
         if let central {
             if central.state == .poweredOn {
@@ -249,7 +279,7 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
         scanTimeoutItem = nil
         peripheral = candidate
         candidate.delegate = self
-        updateStatus(state: .connecting, deviceName: candidate.name ?? "小米遥控器")
+        updateStatus(state: .connecting, deviceName: candidate.name ?? "小米遥控器 2 Pro")
         armHandshakeTimeoutLocked()
         central.connect(candidate, options: nil)
     }
@@ -305,7 +335,7 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
         isStreaming = false
         if hadCapture {
             DispatchQueue.global(qos: .userInitiated).async {
-                interruptCB?(gen, "小米遥控器蓝牙已断开 · 已自动收尾")
+                interruptCB?(gen, "小米遥控器 2 Pro 蓝牙已断开 · 已自动收尾")
             }
         }
     }
@@ -319,6 +349,8 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
         reconnectItem = nil
         reopenItem?.cancel()
         reopenItem = nil
+        hardwareCutoffItem?.cancel()
+        hardwareCutoffItem = nil
     }
 
     private func flushPreRollLocked(into ring: AudioRingBuffer, epoch: UInt64) {
@@ -338,6 +370,10 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
     private func endCaptureLocked(sendClose: Bool) {
         reopenItem?.cancel()
         reopenItem = nil
+        hardwareCutoffItem?.cancel()
+        hardwareCutoffItem = nil
+        didEmitHardwareCutoff = false
+        streamStartedAt = nil
         reopenAttempts = 0
         activeRing = nil
         activeEpoch = 0

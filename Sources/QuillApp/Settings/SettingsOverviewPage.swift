@@ -115,6 +115,9 @@ private struct ListeningSummary: View {
     private var status: String {
         if island.phase == .refining { return "正在定稿" }
         if island.phase.isListening {
+            if let remaining = island.remainingRecordingSeconds {
+                return String(format: "录音中 · 剩 %d:%02d", remaining / 60, remaining % 60)
+            }
             return String(format: "录音中 %d:%02d", island.elapsedSeconds / 60, island.elapsedSeconds % 60)
         }
         if needsKey { return "待配置 API Key" }
@@ -192,6 +195,7 @@ private struct ListeningSummary: View {
     }
 
     private var indicator: Color {
+        if island.isRecordingLimitWarning { return IslandPalette.warningTop }
         if sessionActive { return IslandPalette.ice }
         return needsKey || !vm.permissions.isFullyReady ? IslandPalette.amber : IslandPalette.mint
     }
