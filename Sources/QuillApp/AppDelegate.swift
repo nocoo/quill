@@ -287,41 +287,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioMuteAdapter.restoreIfNeeded()
+        isAudioRunning = false
+        pendingPCMFrames.removeAll(keepingCapacity: true)
+        let hasRealtimeText = !coordinator.islandVM.preview.combined
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if coordinator.isCloudSessionActive, !summary.passesSpeechGate && !hasRealtimeText {
+            coordinator.cancelActiveSession()
+            hotkeyAdapter.setEscapeActive(false)
+            refreshMenuBarIcon()
+            islandController.scheduleCollapse(after: 0.02)
+            prewarmRealtimeIfNeeded()
+            return
+        }
         if snapshotCache.config().soundEffectsEnabled {
             audioCueAdapter.play(.stop)
         }
-        isAudioRunning = false
-        pendingPCMFrames.removeAll(keepingCapacity: true)
         if coordinator.isCloudSessionActive {
-            for event in summary.queuedEvents {
-                switch event {
-                case .pcm(let chunk):
-                    coordinator.appendRealtimePCM(chunk)
-                case .commitSegment:
-                    if coordinator.isRealtimeSessionActive {
-                        coordinator.commitRealtimeSegment()
-                    }
-                }
-            }
-            islandController.updateMousePassthrough()
-            activeFinishTask = Task { @MainActor in
-                guard myGen == self.finishGeneration else { return }
-                let outcome = await self.coordinator.finishActiveSession(
-                    tailPCM: summary.tailChunk,
-                    wavData: summary.wavData,
-                    passesSpeechGate: summary.passesSpeechGate,
-                    pcmByteCount: summary.pcmByteCount
-                )
-                guard myGen == self.finishGeneration else { return }
-                self.activeFinishTask = nil
-                self.refreshTelemetryUI()
-                self.presentFinishOutcome(outcome)
-                self.prewarmRealtimeIfNeeded()
-            }
+            dispatchCloudFinish(summary: summary, generation: myGen)
         } else if let outcome = coordinator.lastOutcome {
             presentFinishOutcome(outcome)
         } else {
             islandController.scheduleCollapse()
+        }
+    }
+
+    private func dispatchCloudFinish(summary: AudioCaptureFinishSummary, generation myGen: UInt64) {
+        for event in summary.queuedEvents {
+            switch event {
+            case .pcm(let chunk):
+                coordinator.appendRealtimePCM(chunk)
+            case .commitSegment:
+                if coordinator.isRealtimeSessionActive {
+                    coordinator.commitRealtimeSegment()
+                }
+            }
+        }
+        islandController.updateMousePassthrough()
+        activeFinishTask = Task { @MainActor in
+            guard myGen == self.finishGeneration else { return }
+            let outcome = await self.coordinator.finishActiveSession(
+                tailPCM: summary.tailChunk,
+                wavData: summary.wavData,
+                passesSpeechGate: summary.passesSpeechGate,
+                pcmByteCount: summary.pcmByteCount
+            )
+            guard myGen == self.finishGeneration else { return }
+            self.activeFinishTask = nil
+            self.refreshTelemetryUI()
+            self.presentFinishOutcome(outcome)
+            self.prewarmRealtimeIfNeeded()
         }
     }
 }

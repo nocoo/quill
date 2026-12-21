@@ -3,6 +3,7 @@ import Foundation
 import QuillCore
 
 struct AudioCaptureFinishSummary: Sendable, Equatable {
+    static let empty = Self(passesSpeechGate: false, pcmByteCount: 0, queuedEvents: [], tailChunk: nil, wavData: nil)
     let passesSpeechGate: Bool
     let pcmByteCount: Int
     let queuedEvents: [AVAudioCaptureAdapter.OutboxItem]
@@ -50,7 +51,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private static let segmentSilenceMs = 850.0
     private static let segmentMinSpeechMs = 320.0
     private static let segmentMaxDurationMs = 15_000.0
-    private static let speechRMSFloor: Float = 0.003
+    private static let speechRMSFloor: Float = NoAudioSpeechMonitor.speechRMSThreshold
 
     private static let controlQueueKey = DispatchSpecificKey<UInt8>()
     private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control", qos: .userInteractive)
@@ -65,6 +66,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var recordWAV = true
     private var totalPCMBytes = 0
     private var lightweightSpeechMs = 0.0
+    private var lightweightPeakRMS: Float = 0
     private var segmentDurationMs: Double = 0
     private var segmentSpeechMs: Double = 0
     private var trailingSilenceMs: Double = 0
@@ -156,13 +158,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         controlQueue.async { [weak self] in
             self?.teardownEngineLocked()
         }
-        var summary = AudioCaptureFinishSummary(
-            passesSpeechGate: false,
-            pcmByteCount: 0,
-            queuedEvents: [],
-            tailChunk: nil,
-            wavData: nil
-        )
+        var summary = AudioCaptureFinishSummary.empty
         consumerQueue.sync {
             let drained = self.ring.drain(through: sealed.sealedWriteSeq, activeSessionEpoch: sealed.sessionEpoch)
             self.processFramesLocked(drained, emitLiveChunks: false, allowSegmentCommit: false)
@@ -171,16 +167,17 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
                 self.appendResampledLocked(tail, emitLiveChunks: false, allowSegmentCommit: false)
             }
             let available = self.pendingPCMBytes.count - self.pendingPCMReadOffset
-            let remainingTail = available > 0
-                ? Data(self.pendingPCMBytes[self.pendingPCMReadOffset...])
-                : nil
+            let remainingTail = available > 0 ? Data(self.pendingPCMBytes[self.pendingPCMReadOffset...]) : nil
             let byteCount = self.recordWAV ? self.accumulator.pcmByteCount : self.totalPCMBytes
-            let speechGate = self.recordWAV
-                ? self.accumulator.passesSpeechGate
-                : self.lightweightSpeechMs >= 180.0
+            let usableMs = self.recordWAV ? self.accumulator.usableSpeechDurationMs : self.lightweightSpeechMs
+            let peak = self.recordWAV ? self.accumulator.peakRMS : self.lightweightPeakRMS
+            let speechGate = SpeechGateEvaluator.passes(
+                hadContinuousSpeech: self.speechMonitor.hadSpeech,
+                usableSpeechDurationMs: usableMs,
+                peakRMS: peak
+            )
             let wav = includeWAV && self.recordWAV && self.accumulator.pcmByteCount > 0
-                ? self.accumulator.consumeFinalizedWAVData()
-                : nil
+                ? self.accumulator.consumeFinalizedWAVData() : nil
             let queuedEvents = self.drainQueuedOutboxLocked()
             summary = AudioCaptureFinishSummary(
                 passesSpeechGate: speechGate,
@@ -317,12 +314,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         }
         pendingPCMBytes.append(contentsOf: encoded)
         totalPCMBytes += slice.count * MemoryLayout<Int16>.size
-        if emitLiveChunks {
-            emitAvailableChunksLocked()
-        }
-        if allowSegmentCommit {
-            updateSegmentTrackerLocked(sampleCount: slice.count, rms: rms)
-        }
+        if emitLiveChunks { emitAvailableChunksLocked() }
+        updateSegmentTrackerLocked(sampleCount: slice.count, rms: rms, allowSegmentCommit: allowSegmentCommit)
         if totalPCMBytes >= PCMBufferAccumulator.maxPCMByteCount {
             notifyMaxDurationIfNeeded()
         }
@@ -447,7 +440,7 @@ private extension AVAudioCaptureAdapter {
         cb.onMaxDurationReached(activeGeneration)
     }
 
-    func updateSegmentTrackerLocked(sampleCount: Int, rms: Float) {
+    func updateSegmentTrackerLocked(sampleCount: Int, rms: Float, allowSegmentCommit: Bool) {
         let durationMs = Double(sampleCount) / 16.0
         let elapsedSeconds = max(0, ProcessInfo.processInfo.systemUptime - captureStartUptime)
         let warning = speechMonitor.ingest(
@@ -455,22 +448,25 @@ private extension AVAudioCaptureAdapter {
             durationSeconds: durationMs / 1_000.0,
             elapsedSeconds: elapsedSeconds
         )
-        if warning != lastReportedWarning, let cb = callbacks {
+        if allowSegmentCommit, warning != lastReportedWarning, let cb = callbacks {
             lastReportedWarning = warning
             cb.onNoAudioWarning(activeGeneration, warning)
         }
+        if rms > lightweightPeakRMS { lightweightPeakRMS = rms }
+        if rms >= Self.speechRMSFloor {
+            lightweightSpeechMs += durationMs
+        }
+        guard allowSegmentCommit else { return }
         segmentDurationMs += durationMs
         if rms >= Self.speechRMSFloor {
             segmentSpeechMs += durationMs
-            lightweightSpeechMs += durationMs
             trailingSilenceMs = 0
         } else {
             trailingSilenceMs += durationMs
         }
         let shouldCommitSilence = segmentSpeechMs >= Self.segmentMinSpeechMs
             && trailingSilenceMs >= Self.segmentSilenceMs
-        let shouldCommitMax = segmentDurationMs >= Self.segmentMaxDurationMs
-        if shouldCommitSilence || shouldCommitMax {
+        if shouldCommitSilence || segmentDurationMs >= Self.segmentMaxDurationMs {
             segmentDurationMs = 0
             segmentSpeechMs = 0
             trailingSilenceMs = 0
@@ -488,6 +484,7 @@ private extension AVAudioCaptureAdapter {
         pendingPCMReadOffset = 0
         totalPCMBytes = 0
         lightweightSpeechMs = 0
+        lightweightPeakRMS = 0
         segmentDurationMs = 0
         segmentSpeechMs = 0
         trailingSilenceMs = 0

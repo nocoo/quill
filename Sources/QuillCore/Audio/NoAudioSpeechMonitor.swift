@@ -43,3 +43,21 @@ public struct NoAudioSpeechMonitor: Sendable, Equatable {
         return noAudioWarning
     }
 }
+
+public enum SpeechGateEvaluator {
+    public static let minUsableSpeechMs = 180.0
+    public static let fastUtterancePeakRMS: Float = 0.018
+
+    public static func passes(
+        hadContinuousSpeech: Bool,
+        usableSpeechDurationMs: Double,
+        peakRMS: Float
+    ) -> Bool {
+        guard usableSpeechDurationMs.isFinite,
+              peakRMS.isFinite,
+              usableSpeechDurationMs >= minUsableSpeechMs else {
+            return false
+        }
+        return hadContinuousSpeech || peakRMS >= fastUtterancePeakRMS
+    }
+}

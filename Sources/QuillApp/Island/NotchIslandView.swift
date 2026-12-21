@@ -191,7 +191,7 @@ struct NotchIslandView: View {
                             .islandControl(style: vm.isWarningAlert ? .warningSecondary : .normal)
                     }
                     .buttonStyle(.plain)
-                    .help("关闭悬浮提示 (Esc)")
+                    .help("关闭悬浮提示")
                     .accessibilityLabel("关闭悬浮提示")
                 }
             }
@@ -242,23 +242,9 @@ struct NotchIslandView: View {
         let cardBG: Color = isWarn ? IslandPalette.warningInk.opacity(0.10) : Color.white.opacity(0.08)
         let cardStroke: Color = isWarn ? IslandPalette.warningInk.opacity(0.18) : Color.white.opacity(0.12)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(message)
-                    .font(.system(size: 13.5, weight: isWarn ? .semibold : .medium))
-                    .foregroundStyle(primaryFG)
-                if vm.isPersistentFeedback {
-                    Spacer(minLength: 4)
-                    Text("Esc 关闭")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(isWarn ? IslandPalette.warningInk.opacity(0.76) : .white.opacity(0.65))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            isWarn ? IslandPalette.warningInk.opacity(0.12) : Color.white.opacity(0.10),
-                            in: Capsule()
-                        )
-                }
-            }
+            Text(message)
+                .font(.system(size: 13.5, weight: isWarn ? .semibold : .medium))
+                .foregroundStyle(primaryFG)
             if let copyText = vm.pendingCopyText {
                 Text(copyText)
                     .font(.system(size: 13, weight: isWarn ? .medium : .regular))

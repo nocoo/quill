@@ -187,4 +187,17 @@ struct AudioPipelineTests {
         #expect(analyzer.analyze(samples: sine, sampleRate: .nan) == .silence)
         #expect(analyzer.analyze(samples: sine, sampleRate: .infinity) == .silence)
     }
+
+    @Test("SpeechGateEvaluator rejects silent quick double-taps and clicks while admitting real speech")
+    func speechGateEvaluator() {
+        #expect(!SpeechGateEvaluator.passes(hadContinuousSpeech: false, usableSpeechDurationMs: 0, peakRMS: 0))
+        #expect(!SpeechGateEvaluator.passes(hadContinuousSpeech: false, usableSpeechDurationMs: 60, peakRMS: 0.12))
+        #expect(!SpeechGateEvaluator.passes(hadContinuousSpeech: false, usableSpeechDurationMs: 220, peakRMS: 0.008))
+        #expect(!SpeechGateEvaluator.passes(hadContinuousSpeech: true, usableSpeechDurationMs: 120, peakRMS: 0.01))
+        #expect(!SpeechGateEvaluator.passes(hadContinuousSpeech: true, usableSpeechDurationMs: .nan, peakRMS: 0.1))
+        #expect(!SpeechGateEvaluator.passes(hadContinuousSpeech: true, usableSpeechDurationMs: 240, peakRMS: .infinity))
+
+        #expect(SpeechGateEvaluator.passes(hadContinuousSpeech: true, usableSpeechDurationMs: 180, peakRMS: 0.007))
+        #expect(SpeechGateEvaluator.passes(hadContinuousSpeech: false, usableSpeechDurationMs: 200, peakRMS: 0.025))
+    }
 }
