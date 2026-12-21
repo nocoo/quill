@@ -3,7 +3,6 @@ import SwiftUI
 
 enum MenuBarAction: Equatable {
     case toggleDictation
-    case copyLast
     case settings(SettingsTab)
     case modeChanged
     case quit
@@ -13,7 +12,6 @@ struct MenuBarPopoverView: View {
     static let width: CGFloat = 396
     let vm: SettingsViewModel
     let island: IslandViewModel
-    let hasResult: () -> Bool
     let perform: (MenuBarAction) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -62,13 +60,7 @@ struct MenuBarPopoverView: View {
                 Text("Quill").font(.system(size: 18, weight: .bold))
                 Text(readiness).font(QuillTheme.caption).foregroundStyle(QuillTheme.detail)
                 Spacer()
-                ToolbarAction(
-                    title: "复制上次结果",
-                    symbol: "doc.on.doc",
-                    feedback: { ToolbarFeedback(symbol: "checkmark", color: QuillTheme.success) },
-                    action: { perform(.copyLast) }
-                )
-                    .disabled(!hasResult())
+                ToolbarAction(title: "历史记录", symbol: "clock.arrow.circlepath") { perform(.settings(.history)) }
                 ToolbarAction(title: "偏好设置", symbol: "gearshape") { perform(.settings(.overview)) }
                     .keyboardShortcut(",")
             }

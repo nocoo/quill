@@ -411,15 +411,4 @@ extension AppDelegate {
         coordinator.setPendingCommandProbe(probe)
         return true
     }
-
-    var lastResult: String? {
-        coordinator.lastTranscript ?? pasteboardAdapter.heldText
-    }
-
-    func copyLastResult() {
-        guard let text = lastResult else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-    }
 }

@@ -66,10 +66,10 @@ extension AppDelegate {
             guard let self else { return nil }
             return MenuBarPopoverView(
                 vm: self.makePopulatedSettingsVM(),
-                island: self.coordinator.islandVM,
-                hasResult: { [weak self] in self?.lastResult != nil },
-                perform: { [weak self] action in self?.performMenuAction(action) }
-            )
+                island: self.coordinator.islandVM
+            ) { [weak self] action in
+                self?.performMenuAction(action)
+            }
         }
     }
 
@@ -78,7 +78,6 @@ extension AppDelegate {
         switch action {
         case .toggleDictation:
             handleShortcut(coordinator.currentShortcutState == .idle ? .uiStartTap : .uiStopTap)
-        case .copyLast: copyLastResult()
         case .settings(let tab): openSettingsWindow(tab: tab)
         case .modeChanged: configurationChanged()
         case .quit: NSApp.terminate(nil)
