@@ -35,7 +35,7 @@ EOF
 chmod 600 ~/.config/larky/keys/quill.env
 ```
 
-也可在应用设置页「云端双擎与纠错」中直接将 Key 写入钥匙串。
+也可在应用设置页「云端与模型」中直接将 Key 写入钥匙串。
 
 ### 启动与 CLI 示例
 

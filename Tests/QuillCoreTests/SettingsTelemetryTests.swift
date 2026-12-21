@@ -31,8 +31,18 @@ struct SettingsTelemetryTests {
 
     @Test("SettingsTelemetrySummary aggregates series without leaking older round values")
     func summaryAggregationAndFilter() {
-        #expect(SettingsTab.allCases.count == 8)
+        #expect(SettingsSection.allCases.count == 3)
+        #expect(SettingsSection.allCases.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && !$0.tabs.isEmpty })
+        #expect(SettingsTab.allCases.count == 9)
+        #expect(SettingsTab.primaryTabs == SettingsSection.allCases.flatMap(\.tabs))
+        #expect(SettingsTab.primaryTabs.count == 8)
         #expect(SettingsTab.allCases.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && !$0.symbolName.isEmpty })
+        #expect(SettingsTab.about.section == nil)
+        #expect(SettingsSection.localHardware.tabs == [.devices, .controls, .system])
+        #expect(SettingsSection.cloudIntelligence.tabs == [.cloud, .vocabulary, .triggers])
+        for section in SettingsSection.allCases {
+            #expect(section.tabs.allSatisfy { $0.section == section })
+        }
         let empty = SettingsTelemetrySummary.empty
         #expect(empty.latestPrimaryMs == nil && empty.peakPrimaryMs == nil && empty.secondarySamples.isEmpty)
 

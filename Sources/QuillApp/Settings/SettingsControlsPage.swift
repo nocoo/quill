@@ -2,10 +2,9 @@ import AppKit
 import QuillCore
 import SwiftUI
 
-struct SettingsShortcutsPage: View {
+struct SettingsControlsPage: View {
     let vm: SettingsViewModel
     let sessionActive: Bool
-    let onConfigChanged: () -> Void
     let onRecordingChanged: (Bool) -> Void
 
     @State private var recorder = ShortcutRecorder()
@@ -13,11 +12,10 @@ struct SettingsShortcutsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            PageHeader("快捷键") { EmptyView() }
+            PageHeader("操控与灵动岛") { EmptyView() }
             shortcuts
                 .disabled(sessionActive)
-            RemoteControlSection(vm: vm, onConfigChanged: onConfigChanged)
-                .disabled(sessionActive)
+            island
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             recorder.stop()
@@ -27,7 +25,7 @@ struct SettingsShortcutsPage: View {
     }
 
     private var shortcuts: some View {
-        PreferenceGroup("听写") {
+        PreferenceGroup("快捷键与听写节奏") {
             PreferenceRow("听写快捷键", detail: "支持单个修饰键或组合键", symbol: "keyboard") {
                 HStack(spacing: 10) {
                     Button("恢复 Fn") {
@@ -89,6 +87,33 @@ struct SettingsShortcutsPage: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.activationMode)
+    }
+
+    private var island: some View {
+        PreferenceGroup("灵动岛") {
+            PreferenceRow("显示位置", symbol: "display") {
+                QuillSegmentedPicker(
+                    options: [
+                        (IslandDisplayMode.followFocusedScreen, "跟随焦点屏幕"),
+                        (IslandDisplayMode.primaryScreen, "固定主屏幕")
+                    ],
+                    selection: Binding(
+                        get: { vm.config.islandDisplayMode },
+                        set: { vm.applyConfig(key: "islandDisplayMode", value: $0.rawValue) }
+                    )
+                )
+                .frame(width: 238)
+            }
+            Divider()
+            PreferenceRow("显示实时草稿", detail: "说话时展开识别文字", symbol: "text.bubble") {
+                Toggle("显示实时草稿", isOn: Binding(
+                    get: { vm.config.showLiveTranscript },
+                    set: { vm.applyConfig(key: "showLiveTranscript", value: String($0)) }
+                ))
+                .toggleStyle(QuillToggleStyle())
+                .labelsHidden()
+            }
+        }
     }
 
     private var autoStopDetail: String {

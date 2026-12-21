@@ -153,7 +153,7 @@ private struct ListeningSummary: View {
             HStack(spacing: 16) {
                 Button {
                     if needsKey {
-                        vm.selectedTab = .engine
+                        vm.selectedTab = .cloud
                     } else {
                         onPrewarmTapped()
                     }
@@ -169,10 +169,10 @@ private struct ListeningSummary: View {
                 .buttonStyle(PressFeedback())
                 .disabled(sessionActive)
                 Button {
-                    vm.selectedTab = .general
+                    vm.selectedTab = .system
                 } label: {
                     HStack(spacing: 5) {
-                        Text("通用与权限")
+                        Text("系统与权限")
                         Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold))
                     }
                     .font(QuillTheme.label)

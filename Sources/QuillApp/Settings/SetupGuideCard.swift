@@ -71,7 +71,7 @@ struct SetupGuideCard: View {
             }
             Spacer(minLength: 8)
             if needsKey && showConfigureButton {
-                Button("去填入 Key") { vm.selectedTab = .engine }
+                Button("去填入 Key") { vm.selectedTab = .cloud }
                     .buttonStyle(QuillButtonStyle(role: .primary, compact: true))
             }
         }

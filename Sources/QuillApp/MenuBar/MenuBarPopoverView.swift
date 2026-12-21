@@ -109,25 +109,25 @@ struct MenuBarPopoverView: View {
                 name: "麦克风",
                 value: vm.permissions.canCaptureRealAudio ? vm.resolvedMicrophoneName : "待授权",
                 color: vm.permissions.canCaptureRealAudio ? QuillTheme.detail : QuillTheme.caution
-            ) { perform(.settings(vm.permissions.canCaptureRealAudio ? .engine : .general)) }
+            ) { perform(.settings(vm.permissions.canCaptureRealAudio ? .devices : .system)) }
             MenuDetail(
                 symbol: "accessibility",
                 name: "辅助功能与文字插入",
                 value: vm.permissions.canInsertAtCursor ? "已就绪" : "待授权",
                 color: vm.permissions.canInsertAtCursor ? QuillTheme.success : QuillTheme.caution
-            ) { perform(.settings(.general)) }
+            ) { perform(.settings(.system)) }
             MenuDetail(
                 symbol: "bolt.horizontal",
                 name: "Larky 长连接",
                 value: vm.warmStatusState.title,
                 color: vm.warmStatusState.color
-            ) { perform(.settings(.engine)) }
+            ) { perform(.settings(.cloud)) }
             MenuDetail(
                 symbol: "globe",
                 name: "输出语言",
                 value: vm.config.outputLanguage.title,
                 color: vm.config.outputLanguage == .auto ? QuillTheme.detail : QuillTheme.accent
-            ) { perform(.settings(.engine)) }
+            ) { perform(.settings(.cloud)) }
             MenuDetail(
                 symbol: "character.book.closed",
                 name: "热词词典",

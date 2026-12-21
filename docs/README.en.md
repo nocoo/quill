@@ -35,7 +35,7 @@ EOF
 chmod 600 ~/.config/larky/keys/quill.env
 ```
 
-You can also save the key directly to Keychain from the Settings cloud engine tab.
+You can also save the key directly to Keychain from the Settings Cloud & Models tab.
 
 ### Launch & CLI examples
 

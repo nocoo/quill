@@ -13,16 +13,16 @@ struct OverviewServices: View {
             }
             .padding(.top, 14)
             Button {
-                vm.selectedTab = .engine
+                vm.selectedTab = .cloud
             } label: {
                 services
                     .padding(.vertical, 14)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressFeedback())
-            .help("查看双擎设置与诊断")
+            .help("查看云端与模型设置与诊断")
             Divider()
-            link(to: .engine, title: "网关与凭据", detail: gatewayDetail, symbol: "key.horizontal") {
+            link(to: .cloud, title: "网关与凭据", detail: gatewayDetail, symbol: "key.horizontal") {
                 Text(vm.gatewayHost)
                     .font(QuillTheme.label)
                     .lineLimit(1)
