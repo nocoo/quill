@@ -47,7 +47,7 @@ struct MenuBarPopoverView: View {
                 .strokeBorder(QuillTheme.edge.opacity(0.8), lineWidth: 0.8)
         }
         .clipShape(.rect(cornerRadius: 28, style: .continuous))
-        .tint(QuillTheme.action)
+        .tint(QuillTheme.accent)
         .scaleEffect(presented || reduceMotion ? 1 : 0.97, anchor: .topTrailing)
         .opacity(presented || reduceMotion ? 1 : 0)
         .onAppear {
@@ -86,15 +86,16 @@ struct MenuBarPopoverView: View {
             Divider()
             HStack(spacing: 12) {
                 Button { perform(.settings(.about)) } label: { Label("关于 Quill", systemImage: "info.circle") }
+                    .foregroundStyle(QuillTheme.accent)
+                    .buttonStyle(PressFeedback())
                 Spacer()
-                Text(QuillVersion.displayVersionText)
-                    .font(QuillTheme.caption)
-                    .foregroundStyle(QuillVersion.isLocalDevLaunch ? QuillTheme.caution : QuillTheme.detail)
+                QuillVersionBadge(compact: true)
                 Button { perform(.quit) } label: { Label("退出", systemImage: "power") }
+                    .foregroundStyle(QuillTheme.accent)
+                    .buttonStyle(PressFeedback())
                     .keyboardShortcut("q")
             }
             .font(QuillTheme.label)
-            .buttonStyle(.borderless)
             .padding(.horizontal, 6)
         }
         .padding(14)

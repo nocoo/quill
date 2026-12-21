@@ -301,7 +301,7 @@ private final class SelectMenuRowView: NSView {
         let pillRect = bounds.insetBy(dx: 6, dy: 2)
         let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 8, yRadius: 8)
         if isHovered {
-            NSColor.controlAccentColor.setFill()
+            QuillTheme.actionNSColor.setFill()
             pillPath.fill()
         } else if isSelected {
             NSColor.labelColor.withAlphaComponent(0.06).setFill()
@@ -330,7 +330,7 @@ private final class SelectMenuRowView: NSView {
         if isSelected,
            let symbol = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-                .applying(.init(paletteColors: [isHovered ? .white : .controlAccentColor]))
+                .applying(.init(paletteColors: [isHovered ? .white : QuillTheme.accentNSColor]))
             if let tinted = symbol.withSymbolConfiguration(cfg) {
                 let iconSize = tinted.size
                 let iconRect = NSRect(

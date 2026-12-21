@@ -38,7 +38,7 @@ struct SettingsRootView: View {
                 }
             }
         }
-        .tint(QuillTheme.action)
+        .tint(QuillTheme.accent)
         .ignoresSafeArea(.container, edges: .top)
     }
 
@@ -111,11 +111,9 @@ private struct SettingsSidebar: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 11) {
                 BrandLogoView(size: 42)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Quill").font(.system(size: 20, weight: .bold))
-                    Text(QuillVersion.displayVersionText)
-                        .font(QuillTheme.caption.monospacedDigit())
-                        .foregroundStyle(QuillVersion.isLocalDevLaunch ? QuillTheme.caution : QuillTheme.detail)
+                    QuillVersionBadge(compact: true)
                 }
             }
             .padding(.leading, 6)

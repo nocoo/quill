@@ -11,11 +11,13 @@ enum QuillTheme {
     static let edge = color(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.55, darkAlpha: 0.11)
     static let detail = color(0x4E5970, 0xBAC3D6)
     static let accent = color(0x364CD1, 0xA4B9FF)
+    static let accentNSColor = dynamicNSColor(0x364CD1, 0xA4B9FF)
     static let violet = color(0x7940C5, 0xC7A4FF)
     static let success = color(0x007456, 0x58DDB8)
     static let caution = color(0x975006, 0xFFBD69)
     static let danger = color(0xBF2945, 0xFF8598)
     static let action = Color(red: 0.25, green: 0.33, blue: 0.88)
+    static let actionNSColor = NSColor(srgbRed: 0.25, green: 0.33, blue: 0.88, alpha: 1)
     static let title = Font.system(size: 26, weight: .bold)
     static let heading = Font.system(size: 15.5, weight: .semibold)
     static let label = Font.system(size: 13.5, weight: .medium)
@@ -24,13 +26,13 @@ enum QuillTheme {
     static let controlHeight: CGFloat = 38
     static let compactControlHeight: CGFloat = 34
 
-    private static func color(
+    private static func dynamicNSColor(
         _ light: UInt32,
         _ dark: UInt32,
         lightAlpha: CGFloat = 1,
         darkAlpha: CGFloat = 1
-    ) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let value = isDark ? dark : light
             let alpha = isDark ? darkAlpha : lightAlpha
@@ -40,7 +42,44 @@ enum QuillTheme {
                 blue: CGFloat(value & 255) / 255,
                 alpha: alpha
             )
-        })
+        }
+    }
+
+    private static func color(
+        _ light: UInt32,
+        _ dark: UInt32,
+        lightAlpha: CGFloat = 1,
+        darkAlpha: CGFloat = 1
+    ) -> Color {
+        Color(nsColor: dynamicNSColor(light, dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha))
+    }
+}
+
+struct QuillVersionBadge: View {
+    var compact = true
+    var alwaysCapsule = false
+
+    var body: some View {
+        let isDev = QuillVersion.isLocalDevLaunch
+        if isDev || alwaysCapsule {
+            Text(QuillVersion.displayVersionText)
+                .font(
+                    isDev
+                        ? .system(size: compact ? 10 : 11, weight: .semibold, design: .rounded)
+                        : QuillTheme.label.monospacedDigit()
+                )
+                .foregroundStyle(QuillTheme.detail)
+                .padding(.horizontal, isDev ? (compact ? 7 : 10) : 12)
+                .frame(height: isDev ? (compact ? 19 : 26) : 30)
+                .background(QuillTheme.inset.opacity(0.85), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(QuillTheme.edge, lineWidth: 0.6)
+                }
+        } else {
+            Text(QuillVersion.displayVersionText)
+                .font(QuillTheme.caption.monospacedDigit())
+                .foregroundStyle(QuillTheme.detail)
+        }
     }
 }
 
