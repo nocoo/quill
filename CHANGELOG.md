@@ -3,6 +3,14 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.5.1] - 2026-12-23
+
+Patch release migrating the macOS bundle identifier, Keychain service, and internal identifiers from `com.nocoo.quill` to `ai.hexly.quill`.
+
+### Changed
+
+- **Bundle & Service Identifier Migration (`ai.hexly.quill`)**: Updated `CFBundleIdentifier` (`Info.plist`), `QuillVersion.bundleIdentifier` / `cliBundleIdentifier`, `codesign` identifiers (`scripts/build.sh`), Keychain service (`LarkyCredentialStore`), Xiaomi Remote BLE microphone UID (`ai.hexly.quill.remote.ble.xiaomi`), pasteboard session type, `NSError` domain, `DispatchQueue` labels, CI/pre-push assertions, tests, and documentation to `ai.hexly.quill`.
+
 ## [0.5.0] - 2026-12-21
 
 Minor feature release adding native Xiaomi Bluetooth Remote 2 Pro integration (shortcut mapping, 13-key capture, direct BLE 16kHz voice mic, confirm-key stop, and 60s countdown guard), full local dictation history with speech/LLM/Decision traces, insertion-failure recovery alerts, unified pulsing Dynamic Island border cues, and a grouped Settings sidebar separating local hardware from cloud/model configuration.

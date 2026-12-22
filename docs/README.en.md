@@ -80,7 +80,7 @@ bash scripts/build.sh --sign "<codesigning-identity>"
 
 ### Versioning
 
-Root [VERSION](../VERSION) is the single authoritative version (`v0.5.0`), synced across `QuillVersion.swift`, `Info.plist`, CLI `--version`, the Settings footer, and E2E checks:
+Root [VERSION](../VERSION) is the single authoritative version (`v0.5.1`), synced across `QuillVersion.swift`, `Info.plist`, CLI `--version`, the Settings footer, and E2E checks:
 
 ```sh
 # Preview the next version without modifying files
