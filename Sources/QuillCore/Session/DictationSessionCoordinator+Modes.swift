@@ -27,6 +27,7 @@ extension DictationSessionCoordinator {
         islandVM.isLatched = isLatched
         islandVM.isConnecting = false
         onPhaseChanged?()
+        notifyReadyToSpeakIfListening(token: realtimeSessionToken)
     }
 
     func finishRealtimeOnlySession(

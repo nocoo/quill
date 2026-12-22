@@ -15,6 +15,7 @@ Minor feature release adding local lossless audio recording cache synchronized w
 
 - **LLM Fallback Diagnostics**: Populated explicit `failureReason` classifications in `MagpieCleanupClient` (`HTTP <status>`, `超时 <ms>ms`, `连接失败`, `响应解析失败`, `安全护栏拦截`, `分块超时`) and persisted/displayed `HistoryLLMTrace.failureReason` in `HistoryEntryCard` summaries and details.
 - **CoreAudio Deprecated API Cleanup**: Replaced deprecated `kAudioHardwarePropertyDeviceForUID` in `AudioMuteAdapter` with `kAudioHardwarePropertyTranslateUIDToDevice`.
+- **Start Cue Readiness Timing**: Deferred the start audio cue (and post-cue background mute) until both microphone capture and speech service readiness (`session.updated` for realtime/hybrid, fallback activation, or batch readiness) complete, preventing premature start tones during connection setup or chord grace windows.
 
 ## [0.5.3] - 2026-12-23
 

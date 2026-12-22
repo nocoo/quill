@@ -356,3 +356,95 @@ struct BatchAndHybridCoordinatorTests {
         #expect(box.saved == ["灵动岛", "飞书"])
     }
 }
+
+extension BatchAndHybridCoordinatorTests {
+    @Test("onReadyToSpeak waits for realtime session.updated and skips cancelled sessions")
+    @MainActor
+    func readyToSpeakWaitsForSessionUpdated() async {
+        let snap = Self.makeSnapshot()
+        let session = ScriptedRealtimeSession()
+        let transport = ScriptedRealtimeTransport()
+        transport.session = session
+        let coord = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .toggle) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { cfg, onPreview in
+                MaiRealtimeStreamClient(config: cfg, transport: transport, onPreview: onPreview)
+            },
+            credentialProvider: Self.okCreds
+        )
+        var readyCount = 0
+        coord.onReadyToSpeak = { readyCount += 1 }
+
+        coord.handleShortcutEvent(.uiStartTap)
+        try? await Task.sleep(for: .milliseconds(25))
+        #expect(coord.islandVM.isConnecting && !coord.isReadyToSpeak && readyCount == 0)
+
+        session.push(#"{"type":"session.updated"}"#)
+        for _ in 0..<40 where readyCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(!coord.islandVM.isConnecting && coord.isReadyToSpeak && readyCount == 1)
+        coord.cancelActiveSession()
+
+        let session2 = ScriptedRealtimeSession()
+        transport.session = session2
+        coord.handleShortcutEvent(.uiStartTap)
+        try? await Task.sleep(for: .milliseconds(15))
+        coord.cancelActiveSession()
+        session2.push(#"{"type":"session.updated"}"#)
+        try? await Task.sleep(for: .milliseconds(25))
+        #expect(readyCount == 1)
+    }
+
+    @Test("onReadyToSpeak fires for batchOnly and hybrid fallback, never on rtOnly failure or grace window")
+    @MainActor
+    func readyToSpeakBatchOnlyAndFallbacks() async {
+        let snap = Self.makeSnapshot()
+        var readyCount = 0
+        let batchCoord = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .hold) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
+            credentialProvider: Self.okCreds
+        )
+        batchCoord.onReadyToSpeak = { readyCount += 1 }
+        _ = batchCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        #expect(!batchCoord.isReadyToSpeak && readyCount == 0)
+        _ = batchCoord.handleShortcutEvent(.chordGraceTimeout(nowMs: 150))
+        #expect(batchCoord.isReadyToSpeak && readyCount == 1)
+        batchCoord.cancelActiveSession()
+
+        var rtFailReady = 0
+        let rtFail = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .toggle) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .failed("err"), failHandshake: true) },
+            credentialProvider: Self.okCreds
+        )
+        rtFail.onReadyToSpeak = { rtFailReady += 1 }
+        rtFail.handleShortcutEvent(.uiStartTap)
+        for _ in 0..<40 where rtFail.islandVM.isConnecting { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(rtFailReady == 0)
+
+        var hybridReady = 0
+        let hybrid = DictationSessionCoordinator(
+            insertionBackend: FakeInsertionBackend(snapshot: snap),
+            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
+            snapshotProvider: { snap },
+            geometryProvider: { nil },
+            realtimeClientFactory: { _, _ in CoordRTStub(result: .failed("err"), failHandshake: true) },
+            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
+            credentialProvider: Self.okCreds
+        )
+        hybrid.onReadyToSpeak = { hybridReady += 1 }
+        hybrid.handleShortcutEvent(.uiStartTap)
+        for _ in 0..<40 where hybrid.islandVM.isConnecting { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(hybrid.islandVM.isBatchFallback && hybridReady == 1)
+        hybrid.cancelActiveSession()
+    }
+}

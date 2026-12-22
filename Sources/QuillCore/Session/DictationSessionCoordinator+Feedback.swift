@@ -1,5 +1,9 @@
 import Foundation
 
+public extension RealtimeDictationClient {
+    func waitUntilReady() async throws {}
+}
+
 extension DictationSessionCoordinator {
     func presentInsertionFeedback(outcome: InsertionOutcome, text: String, partialWarning: Bool) {
         lastTranscript = text
@@ -219,13 +223,26 @@ extension DictationSessionCoordinator {
         }
     }
 
+    public var isReadyToSpeak: Bool {
+        let isListening = islandVM.phase == .listeningCompact || islandVM.phase == .listeningExpanded
+        return isListening && isCloudSessionActive && !islandVM.isConnecting
+    }
+
+    func notifyReadyToSpeakIfListening(token: UInt64) {
+        guard token == realtimeSessionToken, isReadyToSpeak, readyNotifiedToken != token else { return }
+        readyNotifiedToken = token
+        onReadyToSpeak?()
+    }
+
     func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
         Task { [weak self] in
             do {
                 try await client.start()
+                try await client.waitUntilReady()
                 await MainActor.run {
                     guard let self, token == self.realtimeSessionToken else { return }
                     self.islandVM.isConnecting = false
+                    self.notifyReadyToSpeakIfListening(token: token)
                 }
             } catch {
                 await MainActor.run {
@@ -233,6 +250,7 @@ extension DictationSessionCoordinator {
                     self.islandVM.isConnecting = false
                     if self.activeEngineMode == .hybrid && self.batchClientFactory != nil {
                         self.islandVM.isBatchFallback = true
+                        self.notifyReadyToSpeakIfListening(token: token)
                         Task { await client.abort() }
                         return
                     }

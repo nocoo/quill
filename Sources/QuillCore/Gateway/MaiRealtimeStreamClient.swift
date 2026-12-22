@@ -145,6 +145,10 @@ public actor MaiRealtimeStreamClient {
         try await startColdSession()
     }
 
+    public func waitUntilReady() async throws {
+        try await waitForSessionReady()
+    }
+
     public func appendPCM(_ data: Data) async {
         guard phase != .closed, phase != .finishing, !data.isEmpty else { return }
         if phase == .connecting && outboundQueue.count >= Self.maxPrebufferFrames {

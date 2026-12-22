@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
+    var audioCaptureReady = false
+    var didPlayStartCueForCapture = false
     private var configDirWatcher: ConfigDirectoryWatcher?
     private var inputDeviceWatcher: InputDeviceWatcher?
     var appActivationObserver: NSObjectProtocol?
@@ -285,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deferredMuteTask = nil
         audioMuteAdapter.restoreIfNeeded()
         isAudioRunning = false
+        resetCaptureReadiness()
         pendingPCMFrames.removeAll(keepingCapacity: true)
         let hasRealtimeText = !coordinator.islandVM.preview.combined
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

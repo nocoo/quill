@@ -2,6 +2,7 @@ import Foundation
 
 public protocol RealtimeDictationClient: Sendable {
     func start() async throws
+    func waitUntilReady() async throws
     func appendPCM(_ data: Data) async
     func commitSegment() async
     func finish() async -> RealtimeTranscriptResult
@@ -31,6 +32,7 @@ public final class DictationSessionCoordinator {
     var pendingRealtimeMetrics: RealtimeLatencyMetrics?
     var activeMetricsSession: (token: UInt64, mode: EngineMode)?
     public var onPhaseChanged: (@MainActor () -> Void)?
+    public var onReadyToSpeak: (@MainActor () -> Void)?
 
     private var shortcutController = ShortcutSessionController()
     private let insertionEngine: TextInsertionEngine
@@ -67,6 +69,7 @@ public final class DictationSessionCoordinator {
     var rtOutboundTask: Task<Void, Never>?
     var realtimeStartError: String?
     var realtimeSessionToken: UInt64 = 0
+    var readyNotifiedToken: UInt64 = 0
     var activeSessionAPIKey: String = ""
     var endedReasons: [UInt64: SessionEndReason] = [:]
     var pendingAudioByToken: [UInt64: Data] = [:]
@@ -356,6 +359,7 @@ extension DictationSessionCoordinator {
                     return
                 }
                 self.islandVM.isConnecting = false
+                self.notifyReadyToSpeakIfListening(token: token)
                 self.islandVM.preview = prev
                 self.endpointDetector.recordStreamingText(prev.combined, at: ProcessInfo.processInfo.systemUptime)
                 if self.configProvider().showLiveTranscript && !prev.combined.isEmpty {

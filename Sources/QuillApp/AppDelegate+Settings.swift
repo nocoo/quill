@@ -112,6 +112,7 @@ extension AppDelegate {
         let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid || cfg.historyLimit > 0
         let callbacks = makeAudioCallbacks()
         isAudioRunning = true
+        resetCaptureReadiness()
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         let gen = audioAdapter.start(
@@ -121,19 +122,7 @@ extension AppDelegate {
             callbacks: callbacks
         )
         activeCaptureGeneration = gen
-        if cfg.soundEffectsEnabled {
-            audioCueAdapter.play(.start)
-            if cfg.muteBackgroundAudio {
-                deferredMuteTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 140_000_000)
-                    guard !Task.isCancelled,
-                          let self,
-                          self.isAudioRunning,
-                          self.activeCaptureGeneration == gen else { return }
-                    self.audioMuteAdapter.muteForRecordingIfNeeded(enabled: true)
-                }
-            }
-        } else {
+        if !cfg.soundEffectsEnabled {
             audioMuteAdapter.muteForRecordingIfNeeded(enabled: cfg.muteBackgroundAudio)
         }
     }
@@ -183,6 +172,8 @@ extension AppDelegate {
                 audioSessionStartUptime = min(audioSessionStartUptime, hwStart)
             }
             coordinator.islandVM.recordingTimeLimitSeconds = info.recordingTimeLimitSeconds
+            audioCaptureReady = true
+            tryPlayStartCueAndMuteIfReady()
             handleElapsedTick()
         case .failure(let error):
             activeCaptureGeneration = 0
@@ -192,6 +183,7 @@ extension AppDelegate {
             audioAdapter.abort()
             audioMuteAdapter.restoreIfNeeded()
             isAudioRunning = false
+            resetCaptureReadiness()
             coordinator.cancelActiveSession()
             _ = coordinator.islandVM.showFeedback(
                 message: error.localizedDescription,
