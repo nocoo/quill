@@ -20,6 +20,8 @@ public final class SettingsViewModel {
     public private(set) var hotwordStatusText: String = "暂无提取记录"
     public private(set) var availableMicrophones: [AudioInputDeviceInfo] = []
     public internal(set) var historyEntries: [DictationHistoryEntry] = []
+    public internal(set) var playingHistoryEntryID: UUID?
+    public internal(set) var retryingHistoryEntryIDs: Set<UUID> = []
     public internal(set) var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
     public internal(set) var magpieReachable: Bool?
     public internal(set) var isCheckingMagpie = false
@@ -34,14 +36,26 @@ public final class SettingsViewModel {
     public var remoteStatusRefresher: (@Sendable () -> RemoteConnectionStatus)?
     public var remoteInputMonitoringRequester: (@Sendable () -> Void)?
     public var remoteAudioReconnectRequester: (@Sendable () -> Void)?
+    public var historyAudioToggler: (@MainActor (DictationHistoryEntry) -> Void)?
+    public var historyAudioStopper: (@MainActor () -> Void)?
+    public var historyFolderOpener: (@MainActor () -> Void)?
+    public var historyRetranscriber: (
+        @Sendable (
+            DictationHistoryEntry,
+            Data,
+            QuillConfig,
+            [String],
+            [VocabularyMapping]
+        ) async -> DualEnginePostProcessor.HistoryRetranscribeResult
+    )?
     var magpieCheckGeneration: UInt64 = 0
 
     private let store: any QuillConfigStoreProviding
-    private let hotwordStore: (any HotwordStoreProviding)?
+    let hotwordStore: (any HotwordStoreProviding)?
     let historyStore: (any HistoryStoreProviding)?
     private let onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)?
     private let onConfigUpdated: ((QuillConfig) -> Void)?
-    private let onVocabularyUpdated: ((HotwordVocabulary) -> Void)?
+    let onVocabularyUpdated: ((HotwordVocabulary) -> Void)?
     private let permissionsReader: @Sendable () -> PermissionsSnapshot
     let micRequester: @Sendable () -> Void
     let axPrompter: @Sendable () -> Void

@@ -19,6 +19,22 @@ public final class FileLockAndAtomicStore:
         self.decoder = JSONDecoder()
     }
 
+    public var recordingsDirectoryURL: URL? {
+        paths.recordingsDirectory
+    }
+
+    public func audioFileURL(fileName: String) -> URL? {
+        guard DictationHistoryEntry.isSafeAudioFileName(fileName) else { return nil }
+        return paths.recordingsDirectory.appendingPathComponent(fileName)
+    }
+
+    public func loadHistoryAudio(fileName: String) throws -> Data {
+        guard let url = audioFileURL(fileName: fileName) else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        return try Data(contentsOf: url)
+    }
+
     public func loadConfig() throws -> QuillConfig {
         try withExclusiveLock {
             try loadConfigUnlocked()
@@ -70,7 +86,36 @@ public final class FileLockAndAtomicStore:
     }
 
     @discardableResult
-    public func appendHistory(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry] {
+    public func appendHistory(_ entry: DictationHistoryEntry, audioData: Data?) throws -> [DictationHistoryEntry] {
+        try withExclusiveLock {
+            let limit = try loadConfigUnlocked().historyLimit
+            guard limit > 0 else {
+                try purgeHistoryFilesUnlocked()
+                return []
+            }
+            var storedEntry = entry
+            if let audioData, audioData.count > DictationHistoryEntry.wavHeaderBytes {
+                let candidate = storedEntry.audioFileName
+                    ?? DictationHistoryEntry.makeAudioFileName(createdAt: storedEntry.createdAt, id: storedEntry.id)
+                if saveAudioUnlocked(audioData, fileName: candidate) {
+                    storedEntry.audioFileName = candidate
+                    storedEntry.audioDurationSeconds = storedEntry.audioDurationSeconds
+                        ?? DictationHistoryEntry.wavDurationSeconds(for: audioData)
+                } else {
+                    storedEntry.audioFileName = nil
+                    storedEntry.audioDurationSeconds = nil
+                }
+            }
+            var archive = try loadHistoryArchiveUnlocked()
+            archive.append(storedEntry, limit: limit)
+            try writeHistoryArchiveUnlocked(archive)
+            syncRecordingsWithArchiveUnlocked(archive)
+            return archive.entries
+        }
+    }
+
+    @discardableResult
+    public func replaceHistoryEntry(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry] {
         try withExclusiveLock {
             let limit = try loadConfigUnlocked().historyLimit
             guard limit > 0 else {
@@ -78,8 +123,10 @@ public final class FileLockAndAtomicStore:
                 return []
             }
             var archive = try loadHistoryArchiveUnlocked()
-            archive.append(entry, limit: limit)
-            try writeHistoryArchiveUnlocked(archive)
+            if archive.replace(entry) {
+                try writeHistoryArchiveUnlocked(archive)
+                syncRecordingsWithArchiveUnlocked(archive)
+            }
             return archive.entries
         }
     }
@@ -116,6 +163,7 @@ public final class FileLockAndAtomicStore:
             var archive = try loadHistoryArchiveUnlocked()
             archive.remove(id: id)
             try writeHistoryArchiveUnlocked(archive)
+            syncRecordingsWithArchiveUnlocked(archive)
             return archive.entries
         }
     }
@@ -213,18 +261,64 @@ public final class FileLockAndAtomicStore:
     private func trimHistoryUnlocked(to limit: Int) throws {
         guard FileManager.default.fileExists(atPath: paths.historyFile.path) else { return }
         var archive = try loadHistoryArchiveUnlocked()
-        guard archive.entries.count > limit else { return }
-        archive.trim(to: limit)
-        try writeHistoryArchiveUnlocked(archive)
+        if archive.entries.count > limit {
+            archive.trim(to: limit)
+            try writeHistoryArchiveUnlocked(archive)
+        }
+        syncRecordingsWithArchiveUnlocked(archive)
     }
 
     private func writeConfigUnlocked(_ config: QuillConfig) throws {
         let data = try encoder.encode(config)
         try writeAtomicUnlocked(data: data, to: paths.configFile, tempPrefix: ".config.tmp-")
     }
+}
 
-    private func writeAtomicUnlocked(data: Data, to destination: URL, tempPrefix: String) throws {
-        let tempURL = paths.configDirectory.appendingPathComponent("\(tempPrefix)\(UUID().uuidString)")
+private extension FileLockAndAtomicStore {
+    func saveAudioUnlocked(_ data: Data, fileName: String) -> Bool {
+        guard DictationHistoryEntry.isSafeAudioFileName(fileName) else { return false }
+        do {
+            try paths.ensureRecordingsDirectoryExists()
+            let destination = paths.recordingsDirectory.appendingPathComponent(fileName)
+            try writeAtomicUnlocked(
+                data: data,
+                to: destination,
+                inDirectory: paths.recordingsDirectory,
+                tempPrefix: ".rec.tmp-"
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func syncRecordingsWithArchiveUnlocked(_ archive: DictationHistoryArchive) {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: paths.recordingsDirectory.path),
+              let items = try? manager.contentsOfDirectory(
+                at: paths.recordingsDirectory,
+                includingPropertiesForKeys: nil
+              ) else {
+            return
+        }
+        let keep = archive.referencedAudioFileNames
+        for item in items {
+            let name = item.lastPathComponent
+            let isManagedAudio = DictationHistoryEntry.isSafeAudioFileName(name) || name.hasPrefix(".rec.tmp-")
+            if isManagedAudio && !keep.contains(name) {
+                try? manager.removeItem(at: item)
+            }
+        }
+    }
+
+    func writeAtomicUnlocked(
+        data: Data,
+        to destination: URL,
+        inDirectory directory: URL? = nil,
+        tempPrefix: String
+    ) throws {
+        let dir = directory ?? paths.configDirectory
+        let tempURL = dir.appendingPathComponent("\(tempPrefix)\(UUID().uuidString)")
         let fd = open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -254,7 +348,7 @@ public final class FileLockAndAtomicStore:
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
     }
 
-    private func purgeHistoryFilesUnlocked() throws {
+    func purgeHistoryFilesUnlocked() throws {
         let manager = FileManager.default
         let items = try manager.contentsOfDirectory(at: paths.configDirectory, includingPropertiesForKeys: nil)
         for item in items {
@@ -263,5 +357,6 @@ public final class FileLockAndAtomicStore:
                 try manager.removeItem(at: item)
             }
         }
+        syncRecordingsWithArchiveUnlocked(DictationHistoryArchive())
     }
 }

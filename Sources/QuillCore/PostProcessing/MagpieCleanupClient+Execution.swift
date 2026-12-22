@@ -17,42 +17,41 @@ extension MagpieCleanupClient {
     }
 
     func runSingleCleanup(_ req: SingleCleanupRequest, timeoutOverride: TimeInterval? = nil) async -> CleanupResult {
-        let userMessage = Self.buildUserMessage(for: req)
-        var payload: [String: Any] = [
-            "model": req.batch.config.llmModel,
-            "temperature": 0,
-            "messages": [
-                ["role": "system", "content": Self.systemPrompt],
-                ["role": "user", "content": userMessage]
-            ]
-        ]
-        if Self.supportsReasoningNone(model: req.batch.config.llmModel) {
-            payload["reasoning_effort"] = "none"
-        }
         let start = Date()
         let timeout = timeoutOverride ?? (TimeInterval(req.batch.config.llmTimeoutMs) / 1_000.0)
-        guard timeout > 0.05, !Task.isCancelled,
-              let body = try? JSONSerialization.data(withJSONObject: payload),
-              let response = try? await transport.post(
+        guard timeout > 0.05, !Task.isCancelled else {
+            return fallbackResult(req, since: start, reason: Task.isCancelled ? "已取消" : "超时预算不足")
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: Self.buildChatPayload(for: req)) else {
+            return fallbackResult(req, since: start, reason: "请求编码失败")
+        }
+        let response: (statusCode: Int, body: Data)
+        do {
+            response = try await transport.post(
                 url: req.batch.url,
                 headers: ["Content-Type": "application/json"],
                 body: body,
                 timeoutSeconds: timeout
-              ),
-              !Task.isCancelled,
-              response.statusCode == 200,
-              let content = Self.parseChatContent(from: response.body) else {
-            return CleanupResult(text: req.fallback, outcome: .rawFallback, latencyMs: elapsedMs(since: start))
+            )
+        } catch {
+            let reason = Self.classifyTransportError(error, timeoutMs: req.batch.config.llmTimeoutMs)
+            return fallbackResult(req, since: start, reason: reason)
+        }
+        guard !Task.isCancelled else { return fallbackResult(req, since: start, reason: "已取消") }
+        guard response.statusCode == 200 else {
+            return fallbackResult(req, since: start, reason: "HTTP \(response.statusCode)")
+        }
+        guard let content = Self.parseChatContent(from: response.body) else {
+            return fallbackResult(req, since: start, reason: "响应解析失败")
         }
         let parsed = Self.parseCleanupPayload(from: content)
         let normalized = TextNormalizer.cleanRealtimeOutput(parsed.text)
-        let guarded = Self.applySafetyGuard(
+        guard let safeText = Self.applySafetyGuard(
             candidate: normalized,
             rawReference: req.fallback,
             outputLanguage: req.batch.config.outputLanguage
-        )
-        guard let safeText = guarded else {
-            return CleanupResult(text: req.fallback, outcome: .rawFallback, latencyMs: elapsedMs(since: start))
+        ) else {
+            return fallbackResult(req, since: start, reason: "安全护栏拦截")
         }
         return CleanupResult(
             text: safeText,
@@ -61,6 +60,42 @@ extension MagpieCleanupClient {
             model: req.batch.config.llmModel,
             candidateTerms: parsed.terms
         )
+    }
+
+    private static func buildChatPayload(for req: SingleCleanupRequest) -> [String: Any] {
+        var payload: [String: Any] = [
+            "model": req.batch.config.llmModel,
+            "temperature": 0,
+            "messages": [
+                ["role": "system", "content": Self.systemPrompt],
+                ["role": "user", "content": Self.buildUserMessage(for: req)]
+            ]
+        ]
+        if Self.supportsReasoningNone(model: req.batch.config.llmModel) {
+            payload["reasoning_effort"] = "none"
+        }
+        return payload
+    }
+
+    private func fallbackResult(_ req: SingleCleanupRequest, since start: Date, reason: String) -> CleanupResult {
+        CleanupResult(
+            text: req.fallback,
+            outcome: .rawFallback,
+            latencyMs: elapsedMs(since: start),
+            model: req.batch.config.llmModel,
+            failureReason: reason
+        )
+    }
+
+    static func classifyTransportError(_ error: Error, timeoutMs: Int) -> String {
+        if let urlError = error as? URLError, urlError.code == .timedOut {
+            return "超时 \(timeoutMs)ms"
+        }
+        let desc = "\(error)".lowercased()
+        if desc.contains("timeout") || desc.contains("timed out") {
+            return "超时 \(timeoutMs)ms"
+        }
+        return "连接失败"
     }
 
     func runChunkedCleanup(
@@ -83,15 +118,21 @@ extension MagpieCleanupClient {
             monoDeadline: monoDeadline,
             batch: batch
         )
-        let failed = await collectChunks(plan: plan, ordered: &ordered, terms: &terms)
+        let failureReason = await collectChunks(plan: plan, ordered: &ordered, terms: &terms)
         let elapsed = elapsedMs(since: start)
         let merged = TranscriptChunker.merge(
             chunks: chunks,
             outputs: ordered,
             outputLanguage: batch.config.outputLanguage
         )
-        guard !failed, !merged.isEmpty else {
-            return CleanupResult(text: fallback, outcome: .rawFallback, latencyMs: elapsed)
+        guard failureReason == nil, !merged.isEmpty else {
+            return CleanupResult(
+                text: fallback,
+                outcome: .rawFallback,
+                latencyMs: elapsed,
+                model: batch.config.llmModel,
+                failureReason: failureReason ?? "分块输出为空"
+            )
         }
         return CleanupResult(
             text: merged,
@@ -114,14 +155,14 @@ extension MagpieCleanupClient {
         plan: ChunkCollectionPlan,
         ordered: inout [String],
         terms: inout [String]
-    ) async -> Bool {
+    ) async -> String? {
         let clock = ContinuousClock()
         var nextIndex = 0
-        var failed = false
+        var failureReason: String?
         await withTaskGroup(of: (Int, CleanupResult).self) { group in
             group.addTask {
                 try? await clock.sleep(until: plan.monoDeadline)
-                return (-1, CleanupResult(text: "", outcome: .skipped))
+                return (-1, CleanupResult(text: "", outcome: .skipped, failureReason: "分块超时"))
             }
             let addNext: (inout TaskGroup<(Int, CleanupResult)>) -> Void = { grp in
                 guard nextIndex < plan.chunks.count else { return }
@@ -138,7 +179,7 @@ extension MagpieCleanupClient {
             for _ in 0..<min(Self.maxConcurrentChunks, plan.chunks.count) { addNext(&group) }
             while let (idx, res) = await group.next() {
                 guard idx >= 0, res.outcome == .cleaned, clock.now < plan.monoDeadline else {
-                    failed = true
+                    failureReason = res.failureReason ?? "分块超时"
                     group.cancelAll()
                     break
                 }
@@ -152,7 +193,7 @@ extension MagpieCleanupClient {
                 }
             }
         }
-        return failed
+        return failureReason
     }
 
     func enqueueChunk(

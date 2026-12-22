@@ -4,6 +4,10 @@ import SwiftUI
 
 struct HistoryEntryCard: View {
     let entry: DictationHistoryEntry
+    let isPlaying: Bool
+    let isRetrying: Bool
+    let onTogglePlay: () -> Void
+    let onRetry: () -> Void
     let onDelete: () -> Void
     @State private var expanded = false
     @State private var copiedKey: String?
@@ -13,12 +17,19 @@ struct HistoryEntryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerRow
-            Text(entry.finalText)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineSpacing(4)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if entry.finalText.isEmpty {
+                Text("转写失败 · 可播放原始录音核对，或点击「重跑」使用 Batch 模型重新识别")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(QuillTheme.detail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(entry.finalText)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             summaryStrip
             if expanded {
                 pipelineBreakdown
@@ -41,18 +52,28 @@ struct HistoryEntryCard: View {
                 color: entry.insertionSucceeded ? QuillTheme.success : QuillTheme.caution
             )
             Spacer(minLength: 8)
-            copyButton(id: "final", text: entry.finalText, title: "一键复制", primary: true)
+            if entry.audioFileName != nil {
+                HistoryAudioControls(
+                    durationSeconds: entry.audioDurationSeconds,
+                    isPlaying: isPlaying,
+                    isRetrying: isRetrying,
+                    onTogglePlay: onTogglePlay,
+                    onRetry: onRetry
+                )
+            }
+            copyButton(id: "final", text: entry.finalText, title: "复制", primary: true)
+                .disabled(entry.finalText.isEmpty)
             Button {
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) {
                     expanded.toggle()
                 }
             } label: {
                 Label(
-                    expanded ? "收起详情" : "模型详情",
+                    expanded ? "收起" : "详情",
                     systemImage: expanded ? "chevron.up" : "chevron.down"
                 )
             }
-            .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 11))
+            .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
             deleteButton
         }
     }
@@ -66,7 +87,7 @@ struct HistoryEntryCard: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressFeedback())
-        .help("删除此条记录")
+        .help("删除此条记录及对应录音")
         .accessibilityLabel("删除历史记录")
     }
 
@@ -78,7 +99,7 @@ struct HistoryEntryCard: View {
         } label: {
             HStack(spacing: 12) {
                 summaryChip(symbol: "waveform", text: asrSummary)
-                summaryChip(symbol: "sparkles", text: llmSummary)
+                summaryChip(symbol: "sparkles", text: llmSummary, tint: llmChipTint)
                 summaryChip(symbol: "checkmark.seal", text: decisionSummary)
                 Spacer(minLength: 0)
             }
@@ -119,11 +140,12 @@ struct HistoryEntryCard: View {
     private var llmSection: some View {
         let modelTitle = entry.llmTrace?.model ?? "未调用大模型"
         let outcomeTitle = Self.llmOutcomeLabel(entry.llmTrace?.outcome)
+        let reasonText = entry.llmTrace?.failureReason.map { " · \($0)" } ?? ""
         let latencyText = entry.llmTrace?.latencyMs.map { " · \($0)ms" } ?? ""
         return stageBox(
             title: "大模型清理",
             symbol: "sparkles",
-            subtitle: "\(modelTitle) · \(outcomeTitle)\(latencyText)"
+            subtitle: "\(modelTitle) · \(outcomeTitle)\(reasonText)\(latencyText)"
         ) {
             if let cleaned = entry.llmTrace?.cleanedText, !cleaned.isEmpty {
                 labeledTextRow(id: "llm", label: "清理输出", text: cleaned)
@@ -231,7 +253,7 @@ struct HistoryEntryCard: View {
             QuillButtonStyle(
                 role: primary ? .primary : .secondary,
                 compact: true,
-                horizontalPadding: primary ? 12 : 9
+                horizontalPadding: primary ? 11 : 9
             )
         )
     }
@@ -263,14 +285,14 @@ struct HistoryEntryCard: View {
             .lineLimit(1)
     }
 
-    private func summaryChip(symbol: String, text: String) -> some View {
+    private func summaryChip(symbol: String, text: String, tint: Color = QuillTheme.detail) -> some View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(QuillTheme.detail)
+                .foregroundStyle(tint)
             Text(text)
                 .font(.system(size: 11.5))
-                .foregroundStyle(QuillTheme.detail)
+                .foregroundStyle(tint)
                 .lineLimit(1)
         }
     }
@@ -280,8 +302,10 @@ struct HistoryEntryCard: View {
             .font(QuillTheme.caption)
             .foregroundStyle(QuillTheme.detail)
     }
+}
 
-    private var asrSummary: String {
+private extension HistoryEntryCard {
+    var asrSummary: String {
         switch (entry.realtimeText != nil, entry.batchText != nil) {
         case (true, true): "语音: 实时 + 批量"
         case (true, false): "语音: 实时识别"
@@ -290,26 +314,41 @@ struct HistoryEntryCard: View {
         }
     }
 
-    private var llmSummary: String {
+    var llmSummary: String {
         guard let trace = entry.llmTrace else { return "大模型: 未调用" }
+        if trace.outcome == CleanupOutcome.rawFallback.rawValue,
+           let reason = trace.failureReason, !reason.isEmpty {
+            return "大模型: 回退(\(reason))"
+        }
         return "大模型: \(Self.llmOutcomeLabel(trace.outcome))"
     }
 
-    private var decisionSummary: String {
+    var llmChipTint: Color {
+        entry.llmTrace?.outcome == CleanupOutcome.rawFallback.rawValue ? QuillTheme.caution : QuillTheme.detail
+    }
+
+    var decisionSummary: String {
         let summary = entry.decisionTrace?.statusSummary ?? "未启用"
         return "Decision: \(summary)"
     }
 
-    private var llmFallbackExplanation: String {
+    var llmFallbackExplanation: String {
         switch entry.llmTrace?.outcome {
-        case CleanupOutcome.skipped.rawValue: "本次跳过了大模型精校（未启用、立即上屏或未触发）。"
-        case CleanupOutcome.rawFallback.rawValue: "大模型精校超时或不可用，已自动回退到语音识别结果。"
-        case CleanupOutcome.decisionSelected.rawValue: "已由 Decision 模型直接完成逐句优选，无需额外清理。"
-        default: "本次未产生大模型清理输出。"
+        case CleanupOutcome.skipped.rawValue:
+            return "本次跳过了大模型精校（未启用、立即上屏或未触发）。"
+        case CleanupOutcome.rawFallback.rawValue:
+            if let reason = entry.llmTrace?.failureReason, !reason.isEmpty {
+                return "精校失败（\(reason)），已自动回退到语音识别结果。"
+            }
+            return "大模型精校超时或不可用，已自动回退到语音识别结果。"
+        case CleanupOutcome.decisionSelected.rawValue:
+            return "已由 Decision 模型直接完成逐句优选，无需额外清理。"
+        default:
+            return "本次未产生大模型清理输出。"
         }
     }
 
-    private static func llmOutcomeLabel(_ outcome: String?) -> String {
+    static func llmOutcomeLabel(_ outcome: String?) -> String {
         switch outcome {
         case CleanupOutcome.cleaned.rawValue: "已清理"
         case CleanupOutcome.decisionSelected.rawValue: "逐句优选"
@@ -319,23 +358,64 @@ struct HistoryEntryCard: View {
         }
     }
 
-    private static let sameDayFormatter: DateFormatter = {
+    static let sameDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
 
-    private static let fullFormatter: DateFormatter = {
+    static let fullFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd HH:mm"
         return formatter
     }()
 
-    private static func formatTimestamp(_ date: Date) -> String {
+    static func formatTimestamp(_ date: Date) -> String {
         if Calendar.current.isDateInToday(date) {
             return sameDayFormatter.string(from: date)
         }
         return fullFormatter.string(from: date)
+    }
+}
+
+private struct HistoryAudioControls: View {
+    let durationSeconds: Double?
+    let isPlaying: Bool
+    let isRetrying: Bool
+    let onTogglePlay: () -> Void
+    let onRetry: () -> Void
+
+    private var durationLabel: String {
+        guard let seconds = durationSeconds, seconds > 0 else { return "回放" }
+        let total = max(1, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: onTogglePlay) {
+                Label(
+                    isPlaying ? "停止" : durationLabel,
+                    systemImage: isPlaying ? "stop.fill" : "play.fill"
+                )
+                .monospacedDigit()
+            }
+            .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
+            .help(isPlaying ? "停止播放原始录音" : "播放本条原始录音")
+            Button(action: onRetry) {
+                HStack(spacing: 5) {
+                    if isRetrying {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    Text(isRetrying ? "重跑中" : "重跑")
+                }
+            }
+            .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
+            .disabled(isRetrying)
+            .help("使用 MAI-2.5 批量模型与大模型重新转写本条录音")
+        }
     }
 }
 

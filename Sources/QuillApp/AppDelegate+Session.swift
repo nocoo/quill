@@ -30,9 +30,9 @@ extension AppDelegate {
             guard let self, self.isAudioRunning else { return }
             self.handleShortcut(.uiStopTap)
         }
-        coordinator.onHistoryRecorded = { [weak self] entry in
+        coordinator.onHistoryRecordedWithAudio = { [weak self] entry, audioData in
             guard let self else { return }
-            if let updated = try? self.store.appendHistory(entry) {
+            if let updated = try? self.store.appendHistory(entry, audioData: audioData) {
                 self.activeSettingsVM?.applyHistoryEntries(updated)
             }
         }
@@ -211,6 +211,54 @@ extension AppDelegate {
             return await Self.checkMagpieReachable(baseURL: config.llmBaseURL)
         }
         attachRemoteHooks(to: vm)
+        attachHistoryHooks(to: vm)
+    }
+
+    private func attachHistoryHooks(to vm: SettingsViewModel) {
+        historyAudioPlayer.onStateChanged = { [weak self] entryID in
+            self?.activeSettingsVM?.applyPlayingHistoryEntry(entryID)
+        }
+        vm.historyAudioToggler = { [weak self] entry in
+            guard let self,
+                  let name = entry.audioFileName,
+                  let url = self.store.audioFileURL(fileName: name) else {
+                self?.activeSettingsVM?.statusMessage = "未找到该条目的原始录音文件"
+                return
+            }
+            if !self.historyAudioPlayer.toggle(entryID: entry.id, url: url) {
+                self.activeSettingsVM?.statusMessage = "无法播放该条原始录音，文件可能已被移走或损坏"
+            }
+        }
+        vm.historyAudioStopper = { [weak self] in self?.historyAudioPlayer.stop() }
+        vm.historyFolderOpener = { [weak self] in
+            guard let self, let dir = self.store.recordingsDirectoryURL else { return }
+            try? self.paths.ensureRecordingsDirectoryExists()
+            NSWorkspace.shared.open(dir)
+        }
+        let creds = credentialStore
+        let network = networkAdapter
+        vm.historyRetranscriber = { entry, wavData, cfg, vocab, mappings in
+            let resolved = creds.resolve(preferredBaseURL: cfg.larkyBaseURL)
+            guard let apiKey = resolved.apiKey, !apiKey.isEmpty else {
+                return DualEnginePostProcessor.HistoryRetranscribeResult(
+                    errorMessage: "未配置 Larky API Key，无法使用批量模型重跑"
+                )
+            }
+            let batchClient = MaiBatchTranscribeClient(
+                config: MaiBatchConfig(baseURL: resolved.baseURL, apiKey: apiKey, phrases: vocab),
+                transport: network
+            )
+            let postProcessor = MagpieCleanupClient(transport: network)
+            return await DualEnginePostProcessor.retranscribeHistoryEntry(
+                entry,
+                wavData: wavData,
+                batchClient: batchClient,
+                postProcessor: postProcessor,
+                config: cfg,
+                vocabulary: vocab,
+                mappings: mappings
+            )
+        }
     }
 
     private static func checkMagpieReachable(baseURL: String) async -> Bool {

@@ -156,7 +156,11 @@ extension DictationSessionCoordinator {
         }
     }
 
-    func tryDispatchTriggerWord(text: String, trace: SessionHistoryTrace? = nil) -> Bool {
+    func tryDispatchTriggerWord(
+        text: String,
+        trace: SessionHistoryTrace? = nil,
+        token: UInt64? = nil
+    ) -> Bool {
         guard let executor = triggerCommandExecutor,
               let match = TriggerWordMatcher.match(transcript: text, rules: configProvider().triggerWords) else {
             return false
@@ -167,6 +171,7 @@ extension DictationSessionCoordinator {
             strategyLabel: "触发词「\(match.rule.phrase)」",
             realtimeText: text
         )
+        let audioData = takeSessionAudio(forToken: token ?? realtimeSessionToken)
         lastTranscript = match.payload
         resetActiveSessionState()
         let phrase = match.rule.phrase
@@ -185,28 +190,33 @@ extension DictationSessionCoordinator {
                 payload: match.payload,
                 trace: effectiveTrace,
                 succeeded: result.succeeded,
-                detail: result.detail
+                detail: result.detail,
+                audioData: audioData
             )
-            if result.succeeded {
-                _ = self.islandVM.showFeedback(
-                    message: "已发送至「\(phrase)」",
-                    tone: .info,
-                    geometry: self.geometryProvider(),
-                    copyableText: match.payload
-                )
-            } else {
-                let reason = result.detail.isEmpty ? "执行失败" : result.detail
-                _ = self.islandVM.showFeedback(
-                    message: "触发「\(phrase)」失败 · \(reason)",
-                    tone: .error,
-                    geometry: self.geometryProvider(),
-                    copyableText: match.payload,
-                    persistent: true
-                )
-            }
+            self.presentTriggerResult(phrase: phrase, payload: match.payload, result: result)
             onCompleted?()
         }
         return true
+    }
+
+    private func presentTriggerResult(phrase: String, payload: String, result: TriggerCommandResult) {
+        if result.succeeded {
+            _ = islandVM.showFeedback(
+                message: "已发送至「\(phrase)」",
+                tone: .info,
+                geometry: geometryProvider(),
+                copyableText: payload
+            )
+        } else {
+            let reason = result.detail.isEmpty ? "执行失败" : result.detail
+            _ = islandVM.showFeedback(
+                message: "触发「\(phrase)」失败 · \(reason)",
+                tone: .error,
+                geometry: geometryProvider(),
+                copyableText: payload,
+                persistent: true
+            )
+        }
     }
 
     func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {

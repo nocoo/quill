@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let audioAdapter = AVAudioCaptureAdapter()
     lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
     lazy var audioCueAdapter = AudioCueAdapter(isTestMode: paths.isTestMode)
+    lazy var historyAudioPlayer = HistoryAudioPlayer(isTestMode: paths.isTestMode)
     lazy var remoteControlManager = RemoteControlManager(isTestMode: paths.isTestMode)
     var deferredMuteTask: Task<Void, Never>?
     let hotkeyAdapter = CGEventTapAdapter()
@@ -196,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioCueAdapter.stopAll()
+        historyAudioPlayer.stop()
         islandController.shutdown()
         menuBarController?.dismiss()
         audioAdapter.abort()
@@ -277,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         finishGeneration &+= 1
         let myGen = finishGeneration
         let mode = coordinator.activeEngineMode
-        let needsWAV = mode == .batchOnly || mode == .hybrid
+        let needsWAV = mode == .batchOnly || mode == .hybrid || snapshotCache.config().historyLimit > 0
         let summary = audioAdapter.finish(includeWAV: needsWAV)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil

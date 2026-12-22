@@ -208,4 +208,54 @@ struct DictationHistoryCoordinatorTests {
         island.dismissFeedback()
         #expect(island.phase == .hidden && !island.isPersistentFeedback && island.pendingCopyText == nil)
     }
+
+    @Test("coordinator attaches audio to history including failed cloud ASR and excludes securityBlocked")
+    @MainActor
+    func coordinatorAudioCaptureAndFailedASR() async {
+        let baseSnap = HistoryTestFixtures.makeSnapshot()
+        let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let failCoord = DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            batchClientFactory: { _ in HistoryBatchStub(result: .failed("timeout")) },
+            credentialProvider: HistoryCredsStub()
+        )
+        var captured: [(DictationHistoryEntry, Data?)] = []
+        failCoord.onHistoryRecordedWithAudio = { captured.append(($0, $1)) }
+
+        let wav = Data(repeating: 0x02, count: 44 + 16_000)
+        _ = failCoord.handleShortcutEvent(.uiStartTap)
+        backend.generation = failCoord.currentGeneration
+        _ = failCoord.handleShortcutEvent(.uiStopTap)
+        _ = await failCoord.finishActiveSession(wavData: wav, pcmByteCount: 16_000)
+
+        #expect(captured.count == 1)
+        #expect(captured[0].0.finalText.isEmpty && !captured[0].0.insertionSucceeded)
+        #expect(captured[0].0.strategyLabel == "云端识别失败")
+        #expect(captured[0].1 == wav)
+
+        let secureSnap = HistoryTestFixtures.makeSnapshot(securityBlocked: true)
+        let secureBackend = FakeInsertionBackend(snapshot: secureSnap)
+        let secureCoord = DictationSessionCoordinator(
+            insertionBackend: secureBackend,
+            configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false) },
+            snapshotProvider: { secureSnap },
+            geometryProvider: { nil },
+            batchClientFactory: { _ in HistoryBatchStub(result: .usable(text: "pw", completeness: .complete)) },
+            credentialProvider: HistoryCredsStub()
+        )
+        var secureAudioCalls = 0
+        secureCoord.onHistoryRecordedWithAudio = { _, _ in secureAudioCalls += 1 }
+        _ = secureCoord.handleShortcutEvent(.uiStartTap)
+        secureBackend.generation = secureCoord.currentGeneration
+        secureBackend.snapshot = HistoryTestFixtures.makeSnapshot(
+            generation: secureCoord.currentGeneration,
+            securityBlocked: true
+        )
+        _ = secureCoord.handleShortcutEvent(.uiStopTap)
+        _ = await secureCoord.finishActiveSession(wavData: wav, pcmByteCount: 16_000)
+        #expect(secureAudioCalls == 0)
+    }
 }

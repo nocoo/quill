@@ -279,11 +279,13 @@ public enum DualEnginePostProcessor {
         case .rawFallback, .skipped:
             nil
         }
+        let failureReason = result.outcome == .rawFallback ? result.failureReason : nil
         return HistoryLLMTrace(
             model: result.model ?? (result.outcome == .skipped ? nil : fallbackModel),
             outcome: result.outcome.rawValue,
             cleanedText: cleanedText,
-            latencyMs: result.outcome == .skipped ? nil : result.latencyMs
+            latencyMs: result.outcome == .skipped ? nil : result.latencyMs,
+            failureReason: failureReason
         )
     }
 
@@ -324,5 +326,116 @@ public enum DualEnginePostProcessor {
 
     private static func elapsedMs(since start: Date) -> Int {
         max(0, Int(Date().timeIntervalSince(start) * 1_000.0))
+    }
+}
+
+public extension DualEnginePostProcessor {
+    struct HistoryRetranscribeResult: Sendable, Equatable {
+        public let updatedEntry: DictationHistoryEntry?
+        public let keptHotwords: [String]
+        public let errorMessage: String?
+
+        public init(
+            updatedEntry: DictationHistoryEntry? = nil,
+            keptHotwords: [String] = [],
+            errorMessage: String? = nil
+        ) {
+            self.updatedEntry = updatedEntry
+            self.keptHotwords = keptHotwords
+            self.errorMessage = errorMessage
+        }
+    }
+
+    static func retranscribeHistoryEntry(
+        _ entry: DictationHistoryEntry,
+        wavData: Data,
+        batchClient: any BatchTranscriptionClient,
+        postProcessor: (any TranscriptPostProcessor)?,
+        config: QuillConfig,
+        vocabulary: [String] = [],
+        mappings: [VocabularyMapping] = []
+    ) async -> HistoryRetranscribeResult {
+        let outcome = await runBatchOnly(
+            wavData: wavData,
+            batchClient: batchClient,
+            postProcessor: postProcessor,
+            config: config,
+            vocabulary: vocabulary,
+            mappings: mappings
+        )
+        switch outcome.result {
+        case .failed(let reason):
+            return HistoryRetranscribeResult(errorMessage: "批量转写失败 · \(reason)")
+        case .empty:
+            return HistoryRetranscribeResult(errorMessage: "批量转写未识别到有效语音")
+        case .usable(let rawText, _):
+            let finalText = TextNormalizer.cleanRealtimeOutput(rawText)
+            guard !finalText.isEmpty else {
+                return HistoryRetranscribeResult(errorMessage: "批量转写未识别到有效语音")
+            }
+            let (decisionTrace, kept) = await buildRetranscribeDecision(
+                finalText: finalText,
+                proposedTerms: outcome.candidateTerms,
+                postProcessor: postProcessor,
+                config: config,
+                vocabulary: vocabulary
+            )
+            let updated = DictationHistoryEntry(
+                id: entry.id,
+                createdAt: entry.createdAt,
+                engineMode: entry.engineMode,
+                kind: entry.kind,
+                strategyLabel: "重跑 · \(outcome.strategyLabel)",
+                finalText: finalText,
+                realtimeText: entry.realtimeText,
+                batchText: outcome.batchText ?? finalText,
+                selectedSourceText: entry.selectedSourceText,
+                llmTrace: outcome.llmTrace,
+                decisionTrace: decisionTrace,
+                insertionStatus: "已重跑 · 待复制",
+                insertionSucceeded: true,
+                latencySummary: makeRetranscribeLatencySummary(outcome),
+                audioFileName: entry.audioFileName,
+                audioDurationSeconds: entry.audioDurationSeconds
+            )
+            return HistoryRetranscribeResult(updatedEntry: updated, keptHotwords: kept)
+        }
+    }
+
+    private static func buildRetranscribeDecision(
+        finalText: String,
+        proposedTerms: [String],
+        postProcessor: (any TranscriptPostProcessor)?,
+        config: QuillConfig,
+        vocabulary: [String]
+    ) async -> (HistoryDecisionTrace, [String]) {
+        guard config.llmEnabled, let postProcessor else {
+            return (HistoryDecisionTrace(statusSummary: config.llmEnabled ? "未触发" : "未启用"), [])
+        }
+        let candidates = MagpieCleanupClient.mergeHotwordCandidates(
+            proposed: proposedTerms,
+            transcript: finalText,
+            existing: vocabulary
+        )
+        guard !candidates.isEmpty else {
+            return (HistoryDecisionTrace(statusSummary: "未发现候选热词"), [])
+        }
+        let kept = await postProcessor.extractHotwords(from: finalText, candidates: candidates, config: config)
+        let summary = kept.isEmpty
+            ? "候选 \(candidates.count) → 保留 0（Decision 未保留）"
+            : "候选 \(candidates.count) → 保留 \(kept.count)（\(kept.joined(separator: ", "))）"
+        let trace = HistoryDecisionTrace(
+            hotwordCandidates: candidates,
+            keptHotwords: kept,
+            statusSummary: summary
+        )
+        return (trace, kept)
+    }
+
+    private static func makeRetranscribeLatencySummary(_ outcome: DualEngineOutcome) -> String {
+        var parts = ["重跑(\(outcome.strategyLabel))"]
+        if let batchMs = outcome.batchMs { parts.append("Batch \(batchMs)ms") }
+        if let llmMs = outcome.llmMs { parts.append("整理 \(llmMs)ms") }
+        return parts.joined(separator: " · ")
     }
 }

@@ -134,7 +134,7 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
             return CleanupResult(text: fallback, outcome: .skipped)
         }
         guard let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/chat/completions") else {
-            return CleanupResult(text: fallback, outcome: .rawFallback)
+            return CleanupResult(text: fallback, outcome: .rawFallback, failureReason: "网关地址无效")
         }
         var effectiveConfig = config
         if let directive = Self.detectExplicitLanguageDirective(fallback)
@@ -169,32 +169,52 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
             return CleanupResult(text: fallback, outcome: .skipped)
         }
         guard let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/decisions") else {
-            return CleanupResult(text: fallback, outcome: .rawFallback)
+            return CleanupResult(text: fallback, outcome: .rawFallback, failureReason: "网关地址无效")
         }
         let pairs = Self.buildAlignedPairs(rt: rtClean, batch: batchClean)
         let payload = Self.buildDecisionPayload(pairs: pairs, vocabulary: vocabulary)
         let start = Date()
-        guard let body = try? JSONSerialization.data(withJSONObject: payload),
-              let response = try? await transport.post(
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            return decisionFallback(fallback, since: start, reason: "请求编码失败")
+        }
+        let response: (statusCode: Int, body: Data)
+        do {
+            response = try await transport.post(
                 url: url,
                 headers: ["Content-Type": "application/json"],
                 body: body,
                 timeoutSeconds: TimeInterval(config.llmTimeoutMs) / 1_000.0
-              ),
-              response.statusCode == 200,
-              let picks = Self.parseDecisionChoices(from: response.body, expectedCount: pairs.count) else {
-            return CleanupResult(text: fallback, outcome: .rawFallback, latencyMs: elapsedMs(since: start))
+            )
+        } catch {
+            let reason = Self.classifyTransportError(error, timeoutMs: config.llmTimeoutMs)
+            return decisionFallback(fallback, since: start, reason: reason)
+        }
+        guard response.statusCode == 200 else {
+            return decisionFallback(fallback, since: start, reason: "HTTP \(response.statusCode)")
+        }
+        guard let picks = Self.parseDecisionChoices(from: response.body, expectedCount: pairs.count) else {
+            return decisionFallback(fallback, since: start, reason: "响应解析失败")
         }
         let merged = zip(pairs, picks).map { $1 == "A" ? $0.rt : $0.batch }.joined()
         let cleaned = TextNormalizer.cleanRealtimeOutput(merged)
         guard !cleaned.isEmpty else {
-            return CleanupResult(text: fallback, outcome: .rawFallback, latencyMs: elapsedMs(since: start))
+            return decisionFallback(fallback, since: start, reason: "输出为空")
         }
         return CleanupResult(
             text: cleaned,
             outcome: .decisionSelected,
             latencyMs: elapsedMs(since: start),
             model: Self.decisionModelID
+        )
+    }
+
+    private func decisionFallback(_ text: String, since start: Date, reason: String) -> CleanupResult {
+        CleanupResult(
+            text: text,
+            outcome: .rawFallback,
+            latencyMs: elapsedMs(since: start),
+            model: Self.decisionModelID,
+            failureReason: reason
         )
     }
 

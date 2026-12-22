@@ -47,6 +47,7 @@ public final class DictationSessionCoordinator {
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
     public var onHistoryRecorded: (@MainActor (DictationHistoryEntry) -> Void)?
+    public var onHistoryRecordedWithAudio: (@MainActor (DictationHistoryEntry, Data?) -> Void)?
     public var onHistoryDecisionUpdated: (@MainActor (UUID, [String], [String], String) -> Void)?
     public var onTriggerCompleted: (@MainActor () -> Void)?
     public var onAutoStopTriggered: (@MainActor () -> Void)?
@@ -68,15 +69,7 @@ public final class DictationSessionCoordinator {
     var realtimeSessionToken: UInt64 = 0
     var activeSessionAPIKey: String = ""
     var endedReasons: [UInt64: SessionEndReason] = [:]
-    public struct PendingSkipWaitCommit: Sendable {
-        public let token: UInt64
-        public let text: String
-        public let captured: TargetIdentitySnapshot
-        public let rtMetrics: RealtimeLatencyMetrics?
-        public let ownsFast: Bool
-        public let insertID: UInt64
-    }
-
+    var pendingAudioByToken: [UInt64: Data] = [:]
     var fastClaimedTokens: Set<UInt64> = []
     var shadowOwnerTokens: Set<UInt64> = []
     var claimedInsertTokens: Set<UInt64> = []
@@ -221,6 +214,7 @@ extension DictationSessionCoordinator {
         passesSpeechGate: Bool = true,
         pcmByteCount: Int = 0
     ) async -> InsertionOutcome {
+        stashSessionAudio(wavData, forToken: realtimeSessionToken)
         switch activeEngineMode {
         case .rtOnly:
             return await finishRealtimeOnlySession(

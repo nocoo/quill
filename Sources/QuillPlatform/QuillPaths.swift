@@ -6,14 +6,17 @@ public struct QuillPaths: Sendable, Equatable {
     public let lockFile: URL
     public let historyFile: URL
     public let vocabularyFile: URL
+    public let recordingsDirectory: URL
     public let isTestMode: Bool
 
-    public init(configDirectory: URL, isTestMode: Bool) {
+    public init(configDirectory: URL, isTestMode: Bool, recordingsDirectory: URL? = nil) {
         self.configDirectory = configDirectory
         self.configFile = configDirectory.appendingPathComponent("config.json")
         self.lockFile = configDirectory.appendingPathComponent("quill.lock")
         self.historyFile = configDirectory.appendingPathComponent("history.json")
         self.vocabularyFile = configDirectory.appendingPathComponent("vocabulary.json")
+        self.recordingsDirectory = recordingsDirectory
+            ?? configDirectory.appendingPathComponent("recordings", isDirectory: true)
         self.isTestMode = isTestMode
     }
 
@@ -34,29 +37,48 @@ public struct QuillPaths: Sendable, Equatable {
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let configDir = appSupport.appendingPathComponent("Quill", isDirectory: true)
+        let recordingsDir: URL
+        if isTestMode {
+            recordingsDir = configDir.appendingPathComponent("recordings", isDirectory: true)
+        } else {
+            let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appendingPathComponent("Documents", isDirectory: true)
+            recordingsDir = docs.appendingPathComponent("Quill/Recordings", isDirectory: true)
+        }
         return QuillPaths(
-            configDirectory: appSupport.appendingPathComponent("Quill", isDirectory: true),
-            isTestMode: isTestMode
+            configDirectory: configDir,
+            isTestMode: isTestMode,
+            recordingsDirectory: recordingsDir
         )
     }
 
     public func ensureDirectoryExists() throws {
+        try ensurePrivateDirectory(at: configDirectory)
+    }
+
+    public func ensureRecordingsDirectoryExists() throws {
+        try ensurePrivateDirectory(at: recordingsDirectory)
+    }
+
+    private func ensurePrivateDirectory(at url: URL) throws {
         let manager = FileManager.default
-        if !manager.fileExists(atPath: configDirectory.path) {
+        if !manager.fileExists(atPath: url.path) {
             try manager.createDirectory(
-                at: configDirectory,
+                at: url,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
             return
         }
-        let attrs = try manager.attributesOfItem(atPath: configDirectory.path)
+        let attrs = try manager.attributesOfItem(atPath: url.path)
         guard (attrs[.type] as? FileAttributeType) == .typeDirectory else {
             throw CocoaError(.fileWriteFileExists)
         }
         let currentMode = (attrs[.posixPermissions] as? NSNumber)?.intValue
         if currentMode != 0o700 {
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         }
     }
 }

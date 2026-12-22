@@ -380,50 +380,82 @@ extension DictationSessionCoordinator {
         let fallbackMode = activeEngineMode ?? configProvider().engineMode
         switch result {
         case .usable(let rawText, let completeness):
-            let text = TextNormalizer.cleanRealtimeOutput(rawText)
-            guard !text.isEmpty else {
-                resetActiveSessionState()
-                _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
-                return .deniedNoWrite(.cancelled)
-            }
-            let effectiveTrace = historyTrace ?? SessionHistoryTrace(
-                engineMode: fallbackMode,
-                strategyLabel: fallbackMode.rawValue,
-                realtimeText: text,
-                willRunHotwordDecision: configProvider().llmEnabled
+            return await finishUsableRealtimeResult(
+                UsableRealtimePayload(
+                    rawText: rawText,
+                    partialWarning: completeness == .partial,
+                    proposedTerms: proposedTerms,
+                    needsFastPass: needsFastPass,
+                    resolvedToken: resolvedToken,
+                    fallbackMode: fallbackMode,
+                    historyTrace: historyTrace
+                )
             )
-            if tryDispatchTriggerWord(text: text, trace: effectiveTrace) {
-                return .deniedNoWrite(.cancelled)
-            }
-            guard claimToken(&claimedInsertTokens, resolvedToken) else {
-                return .deniedNoWrite(.cancelled)
-            }
-            let myInsertID = activeInsertID
-            let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
-            let outcome = await performInsertion(text: text, capturedOverride: captured, ownerInsertID: myInsertID)
-            guard resolvedToken == realtimeSessionToken, myInsertID == activeInsertID, !Task.isCancelled else {
-                return .deniedNoWrite(.cancelled)
-            }
-            resetActiveSessionState()
-            let entryID = recordSessionHistory(finalText: text, outcome: outcome, trace: effectiveTrace)
-            presentInsertionFeedback(outcome: outcome, text: text, partialWarning: completeness == .partial)
-            scheduleHotwordExtraction(
-                from: text,
-                proposedTerms: proposedTerms,
-                needsFastPass: needsFastPass,
-                token: resolvedToken,
-                historyEntryID: entryID
-            )
-            return outcome
         case .empty:
+            _ = takeSessionAudio(forToken: resolvedToken)
             resetActiveSessionState()
             _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         case .failed(let reason):
             let msg = realtimeStartError ?? Self.formatRealtimeError(reason, apiKey: activeSessionAPIKey)
+            let audioData = takeSessionAudio(forToken: resolvedToken)
             resetActiveSessionState()
+            recordFailedSessionAudioHistory(message: msg, engineMode: fallbackMode, audioData: audioData)
             _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         }
+    }
+
+    private struct UsableRealtimePayload {
+        let rawText: String
+        let partialWarning: Bool
+        let proposedTerms: [String]
+        let needsFastPass: Bool
+        let resolvedToken: UInt64
+        let fallbackMode: EngineMode
+        let historyTrace: SessionHistoryTrace?
+    }
+
+    private func finishUsableRealtimeResult(_ payload: UsableRealtimePayload) async -> InsertionOutcome {
+        let text = TextNormalizer.cleanRealtimeOutput(payload.rawText)
+        guard !text.isEmpty else {
+            _ = takeSessionAudio(forToken: payload.resolvedToken)
+            resetActiveSessionState()
+            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
+            return .deniedNoWrite(.cancelled)
+        }
+        let effectiveTrace = payload.historyTrace ?? SessionHistoryTrace(
+            engineMode: payload.fallbackMode,
+            strategyLabel: payload.fallbackMode.rawValue,
+            realtimeText: text,
+            willRunHotwordDecision: configProvider().llmEnabled
+        )
+        if tryDispatchTriggerWord(text: text, trace: effectiveTrace, token: payload.resolvedToken) {
+            return .deniedNoWrite(.cancelled)
+        }
+        guard claimToken(&claimedInsertTokens, payload.resolvedToken) else { return .deniedNoWrite(.cancelled) }
+        let myInsertID = activeInsertID
+        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
+        let outcome = await performInsertion(text: text, capturedOverride: captured, ownerInsertID: myInsertID)
+        guard payload.resolvedToken == realtimeSessionToken, myInsertID == activeInsertID, !Task.isCancelled else {
+            return .deniedNoWrite(.cancelled)
+        }
+        let audioData = takeSessionAudio(forToken: payload.resolvedToken)
+        resetActiveSessionState()
+        let entryID = recordSessionHistory(
+            finalText: text,
+            outcome: outcome,
+            trace: effectiveTrace,
+            audioData: audioData
+        )
+        presentInsertionFeedback(outcome: outcome, text: text, partialWarning: payload.partialWarning)
+        scheduleHotwordExtraction(
+            from: text,
+            proposedTerms: payload.proposedTerms,
+            needsFastPass: payload.needsFastPass,
+            token: payload.resolvedToken,
+            historyEntryID: entryID
+        )
+        return outcome
     }
 }

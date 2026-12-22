@@ -111,9 +111,15 @@ extension DictationSessionCoordinator {
         } else if context.isDirectAXWritable {
             mode = .command(expectedSelectedText: context.selectedText)
         } else {
+            let audioData = takeSessionAudio(forToken: token)
             resetActiveSessionState()
             lastTranscript = resultText
-            recordSessionHistory(finalText: resultText, outcome: .heldClipboardCommandPreview, trace: trace)
+            recordSessionHistory(
+                finalText: resultText,
+                outcome: .heldClipboardCommandPreview,
+                trace: trace,
+                audioData: audioData
+            )
             _ = islandVM.showFeedback(
                 message: "只读选区已生成 · 点击复制",
                 tone: .info,
@@ -137,8 +143,9 @@ extension DictationSessionCoordinator {
         guard token == realtimeSessionToken, myInsertID == activeInsertID, !Task.isCancelled else {
             return .deniedNoWrite(.cancelled)
         }
+        let audioData = takeSessionAudio(forToken: token)
         resetActiveSessionState()
-        recordSessionHistory(finalText: resultText, outcome: outcome, trace: trace)
+        recordSessionHistory(finalText: resultText, outcome: outcome, trace: trace, audioData: audioData)
         presentInsertionFeedback(outcome: outcome, text: resultText, partialWarning: false)
         return outcome
     }

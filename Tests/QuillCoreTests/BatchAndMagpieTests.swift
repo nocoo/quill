@@ -374,4 +374,46 @@ struct BatchAndMagpieTests {
         )
         #expect(mergedCands == ["灵动岛", "SwiftPM"])
     }
+
+    @Test("Magpie populates explicit failureReason for HTTP, timeout, transport, parse, and safety guard")
+    func magpieFailureReasons() async {
+        let cfg = QuillConfig(llmBaseURL: "http://127.0.0.1:3425/v1", llmTimeoutMs: 5_000)
+        let badURLCfg = QuillConfig(llmBaseURL: "http://evil.example.com/v1")
+        let noop = MagpieCleanupClient(transport: StubBatchHTTPTransport { _, _, _ in (200, Data()) })
+        let badClean = await noop.cleanup(rtText: "原文", batchText: nil, config: badURLCfg)
+        let badDec = await noop.selectWithDecision(rtText: "a", batchText: "b", config: badURLCfg)
+        #expect(badClean.failureReason == "网关地址无效" && badDec.failureReason == "网关地址无效")
+
+        let http404 = MagpieCleanupClient(transport: StubBatchHTTPTransport { _, _, _ in (404, Data()) })
+        let httpClean = await http404.cleanup(rtText: nil, batchText: "原文", config: cfg)
+        let httpDec = await http404.selectWithDecision(rtText: "a", batchText: "b", config: cfg)
+        #expect(httpClean.failureReason == "HTTP 404" && httpDec.failureReason == "HTTP 404")
+
+        let timedOut = MagpieCleanupClient(transport: StubBatchHTTPTransport { _, _, _ in throw URLError(.timedOut) })
+        let toClean = await timedOut.cleanup(rtText: nil, batchText: "原文", config: cfg)
+        let toDec = await timedOut.selectWithDecision(rtText: "a", batchText: "b", config: cfg)
+        #expect(toClean.failureReason == "超时 5000ms" && toDec.failureReason == "超时 5000ms")
+
+        let connFail = MagpieCleanupClient(transport: StubBatchHTTPTransport { _, _, _ in
+            throw TransportError.invalidResponse
+        })
+        #expect((await connFail.cleanup(rtText: nil, batchText: "原文", config: cfg)).failureReason == "连接失败")
+
+        let badJSON = MagpieCleanupClient(transport: StubBatchHTTPTransport { _, _, _ in (200, Data("{}".utf8)) })
+        #expect((await badJSON.cleanup(rtText: nil, batchText: "原文", config: cfg)).failureReason == "响应解析失败")
+        #expect((await badJSON.selectWithDecision(rtText: "a", batchText: "b", config: cfg)).failureReason == "响应解析失败")
+
+        let guarded = MagpieCleanupClient(transport: StubBatchHTTPTransport { _, _, _ in
+            (200, Data(#"{"choices":[{"message":{"content":"好的，我来帮你"}}]}"#.utf8))
+        })
+        #expect((await guarded.cleanup(rtText: nil, batchText: "原文", config: cfg)).failureReason == "安全护栏拦截")
+
+        let batchOut = await DualEnginePostProcessor.runBatchOnly(
+            wavData: Data([1, 2]),
+            batchClient: StubBatchClient(result: .usable(text: "原始句", completeness: .complete)),
+            postProcessor: http404,
+            config: QuillConfig(engineMode: .batchOnly, llmEnabled: true, llmBaseURL: "http://127.0.0.1:3425/v1")
+        )
+        #expect(batchOut.llmTrace?.failureReason == "HTTP 404")
+    }
 }

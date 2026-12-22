@@ -18,11 +18,18 @@ struct SettingsHistoryPage: View {
                     .font(QuillTheme.label.monospacedDigit())
                     .foregroundStyle(QuillTheme.detail)
                     .contentTransition(.numericText())
+                ToolbarAction(title: "打开录音目录", symbol: "folder") {
+                    vm.openRecordingsFolder()
+                }
                 if !vm.historyEntries.isEmpty {
                     Button("清空") { confirmClear = true }
                         .buttonStyle(QuillButtonStyle(role: .destructive, compact: true))
-                        .confirmationDialog("清空全部历史记录？", isPresented: $confirmClear, titleVisibility: .visible) {
-                            Button("清空全部历史记录", role: .destructive) { vm.clearHistory() }
+                        .confirmationDialog(
+                            "清空全部历史记录与本地录音？",
+                            isPresented: $confirmClear,
+                            titleVisibility: .visible
+                        ) {
+                            Button("清空全部记录与录音", role: .destructive) { vm.clearHistory() }
                             Button("取消", role: .cancel) {}
                         }
                 }
@@ -37,6 +44,7 @@ struct SettingsHistoryPage: View {
             historyContent
         }
         .onChange(of: vm.historyEntries.isEmpty) { if vm.historyEntries.isEmpty { query = "" } }
+        .onDisappear { vm.stopHistoryPlayback() }
     }
 
     @ViewBuilder
@@ -45,13 +53,13 @@ struct SettingsHistoryPage: View {
             QuillEmptyState(
                 symbol: "eye.slash",
                 title: "已开启无痕模式",
-                description: "保留上限为 0 时，听写正文与模型记录不会写入磁盘；调高上方保留上限即可恢复记录。"
+                description: "保留上限为 0 时，听写正文、模型记录与原始录音均不落盘；调高上方保留上限即可恢复记录。"
             )
         } else if vm.historyEntries.isEmpty {
             QuillEmptyState(
                 symbol: "clock.arrow.circlepath",
                 title: "还没有听写记录",
-                description: "完成一次听写后，这里会保存最终结果、语音原文、大模型清理输出与 Decision 结果，并支持一键复制。"
+                description: "完成一次听写后，这里会保存文本、原始录音与模型轨迹，支持回放、批量重跑与一键复制。"
             )
         } else {
             listHeader
@@ -65,11 +73,18 @@ struct SettingsHistoryPage: View {
             } else {
                 LazyVStack(spacing: 12) {
                     ForEach(matches) { entry in
-                        HistoryEntryCard(entry: entry) {
-                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
-                                vm.removeHistoryEntry(id: entry.id)
+                        HistoryEntryCard(
+                            entry: entry,
+                            isPlaying: vm.playingHistoryEntryID == entry.id,
+                            isRetrying: vm.retryingHistoryEntryIDs.contains(entry.id),
+                            onTogglePlay: { vm.toggleHistoryPlayback(for: entry) },
+                            onRetry: { vm.retranscribeHistoryEntry(entry) },
+                            onDelete: {
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+                                    vm.removeHistoryEntry(id: entry.id)
+                                }
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -107,7 +122,7 @@ struct SettingsHistoryPage: View {
 
     private var policy: String {
         vm.config.historyLimit == 0
-            ? "无痕模式（仅在内存处理，不落盘）"
-            : "仅在本机保存最近 \(vm.config.historyLimit) 条（密码框等安全输入不记录），设为 0 可切换无痕模式"
+            ? "无痕模式（仅在内存处理，文本与录音均不落盘）"
+            : "保留最近 \(vm.config.historyLimit) 条，原始录音同步存于 ~/Documents/Quill/Recordings 并在超出上限时自动清理"
     }
 }

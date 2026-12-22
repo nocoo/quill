@@ -119,4 +119,56 @@ struct PlatformStorageIntegrationTests {
         let attrs = try FileManager.default.attributesOfItem(atPath: paths.historyFile.path)
         #expect((attrs[.posixPermissions] as? Int) == 0o600)
     }
+
+    @Test("syncs recording WAV files with historyLimit trims, replace, and clear under quill.lock")
+    func audioRecordingsSyncedWithHistoryLimit() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = QuillPaths(configDirectory: dir, isTestMode: true)
+        let store = FileLockAndAtomicStore(paths: paths)
+        _ = try store.updateConfig { $0.historyLimit = 2 }
+
+        let wav = Data(repeating: 0x05, count: 44 + 16_000)
+        let e1 = DictationHistoryEntry(
+            engineMode: .hybrid,
+            strategyLabel: "Hybrid",
+            finalText: "第一条",
+            insertionStatus: "已插入",
+            insertionSucceeded: true
+        )
+        let e2 = DictationHistoryEntry(
+            engineMode: .hybrid,
+            strategyLabel: "Hybrid",
+            finalText: "第二条",
+            insertionStatus: "已插入",
+            insertionSucceeded: true
+        )
+        let list1 = try store.appendHistory(e1, audioData: wav)
+        let list2 = try store.appendHistory(e2, audioData: wav)
+        let f1 = try #require(list1.first?.audioFileName)
+        let f2 = try #require(list2.first?.audioFileName)
+        let u1 = try #require(store.audioFileURL(fileName: f1))
+        let u2 = try #require(store.audioFileURL(fileName: f2))
+        #expect(try store.loadHistoryAudio(fileName: f1) == wav)
+        #expect(try store.loadHistoryAudio(fileName: f2) == wav)
+
+        let updated = DictationHistoryEntry(
+            id: list2[0].id,
+            createdAt: list2[0].createdAt,
+            engineMode: .hybrid,
+            strategyLabel: "重跑 · Batch",
+            finalText: "第二条重跑",
+            insertionStatus: "已重跑 · 待复制",
+            insertionSucceeded: true,
+            audioFileName: f2
+        )
+        #expect(try store.replaceHistoryEntry(updated).first?.finalText == "第二条重跑")
+
+        _ = try store.updateConfig { $0.historyLimit = 1 }
+        #expect(!FileManager.default.fileExists(atPath: u1.path))
+        #expect(FileManager.default.fileExists(atPath: u2.path))
+
+        try store.clearHistory()
+        #expect(!FileManager.default.fileExists(atPath: u2.path))
+    }
 }

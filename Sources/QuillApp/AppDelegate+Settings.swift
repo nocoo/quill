@@ -105,10 +105,11 @@ extension AppDelegate {
     }
 
     private func startAudioCapture() {
+        historyAudioPlayer.stop()
         audioSessionStartUptime = ProcessInfo.processInfo.systemUptime
         coordinator.islandVM.noAudioWarning = false
         let cfg = snapshotCache.config()
-        let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid
+        let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid || cfg.historyLimit > 0
         let callbacks = makeAudioCallbacks()
         isAudioRunning = true
         deferredMuteTask?.cancel()
@@ -406,6 +407,7 @@ extension AppDelegate {
                 self.activeSettingsVM?.refreshMagpieStatus()
             },
             onClose: { [weak self] in
+                self?.historyAudioPlayer.stop()
                 self?.hotkeyAdapter.setRecordingShortcut(false)
                 self?.settingsWindow = nil
                 self?.syncPermissionPollTimer()

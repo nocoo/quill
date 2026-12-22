@@ -76,6 +76,9 @@ extension SettingsViewModel {
     public func refreshHistory() {
         do {
             historyEntries = try historyStore?.loadHistory() ?? []
+            if let playing = playingHistoryEntryID, !historyEntries.contains(where: { $0.id == playing }) {
+                stopHistoryPlayback()
+            }
         } catch {
             statusMessage = "读取历史记录失败 · \(error)"
         }
@@ -83,9 +86,13 @@ extension SettingsViewModel {
 
     public func applyHistoryEntries(_ entries: [DictationHistoryEntry]) {
         historyEntries = entries
+        if let playing = playingHistoryEntryID, !entries.contains(where: { $0.id == playing }) {
+            stopHistoryPlayback()
+        }
     }
 
     public func removeHistoryEntry(id: UUID) {
+        if playingHistoryEntryID == id { stopHistoryPlayback() }
         guard let historyStore else { return }
         do {
             historyEntries = try historyStore.removeHistory(id: id)
@@ -96,6 +103,7 @@ extension SettingsViewModel {
     }
 
     public func clearHistory() {
+        stopHistoryPlayback()
         guard let historyStore else { return }
         do {
             try historyStore.clearHistory()
@@ -103,6 +111,67 @@ extension SettingsViewModel {
             statusMessage = nil
         } catch {
             statusMessage = "清空历史记录失败 · \(error)"
+        }
+    }
+
+    public func toggleHistoryPlayback(for entry: DictationHistoryEntry) {
+        historyAudioToggler?(entry)
+    }
+
+    public func stopHistoryPlayback() {
+        historyAudioStopper?()
+        playingHistoryEntryID = nil
+    }
+
+    public func applyPlayingHistoryEntry(_ id: UUID?) {
+        playingHistoryEntryID = id
+    }
+
+    public func openRecordingsFolder() {
+        historyFolderOpener?()
+    }
+
+    public func retranscribeHistoryEntry(_ entry: DictationHistoryEntry) {
+        guard !retryingHistoryEntryIDs.contains(entry.id) else { return }
+        guard let fileName = entry.audioFileName,
+              let historyStore,
+              let retranscriber = historyRetranscriber else {
+            statusMessage = "该条记录没有可重跑的原始录音"
+            return
+        }
+        let wavData: Data
+        do {
+            wavData = try historyStore.loadHistoryAudio(fileName: fileName)
+        } catch {
+            statusMessage = "读取原始录音失败 · 文件可能已被移走或删除"
+            return
+        }
+        retryingHistoryEntryIDs.insert(entry.id)
+        statusMessage = nil
+        let currentConfig = config
+        let currentHotwords = hotwords
+        let currentMappings = vocabularyMappings
+        Task { @MainActor [weak self] in
+            let result = await retranscriber(entry, wavData, currentConfig, currentHotwords, currentMappings)
+            guard let self else { return }
+            self.retryingHistoryEntryIDs.remove(entry.id)
+            if let error = result.errorMessage {
+                self.statusMessage = error
+                return
+            }
+            guard let updated = result.updatedEntry else { return }
+            do {
+                self.historyEntries = try historyStore.replaceHistoryEntry(updated)
+                if !result.keptHotwords.isEmpty, let vocab = try self.hotwordStore?.updateVocabulary({
+                    $0.merge(result.keptHotwords)
+                }) {
+                    self.onVocabularyUpdated?(vocab)
+                    self.refreshHotwords()
+                }
+                self.statusMessage = nil
+            } catch {
+                self.statusMessage = "保存重跑结果失败 · \(error)"
+            }
         }
     }
 

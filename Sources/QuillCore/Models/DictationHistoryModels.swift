@@ -21,17 +21,20 @@ public struct HistoryLLMTrace: Codable, Sendable, Equatable {
     public let outcome: String
     public let cleanedText: String?
     public let latencyMs: Int?
+    public let failureReason: String?
 
     public init(
         model: String?,
         outcome: String,
         cleanedText: String?,
-        latencyMs: Int? = nil
+        latencyMs: Int? = nil,
+        failureReason: String? = nil
     ) {
         self.model = model
         self.outcome = outcome
         self.cleanedText = cleanedText
         self.latencyMs = latencyMs
+        self.failureReason = failureReason
     }
 }
 
@@ -55,6 +58,9 @@ public struct HistoryDecisionTrace: Codable, Sendable, Equatable {
 }
 
 public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable {
+    public static let wavHeaderBytes = 44
+    public static let pcm16kMonoBytesPerSecond = 32_000.0
+
     public let id: UUID
     public let createdAt: Date
     public let engineMode: EngineMode
@@ -69,6 +75,8 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
     public let insertionStatus: String
     public let insertionSucceeded: Bool
     public let latencySummary: String?
+    public var audioFileName: String?
+    public var audioDurationSeconds: Double?
 
     public init(
         id: UUID = UUID(),
@@ -84,7 +92,9 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
         decisionTrace: HistoryDecisionTrace? = nil,
         insertionStatus: String,
         insertionSucceeded: Bool,
-        latencySummary: String? = nil
+        latencySummary: String? = nil,
+        audioFileName: String? = nil,
+        audioDurationSeconds: Double? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -100,6 +110,41 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
         self.insertionStatus = insertionStatus
         self.insertionSucceeded = insertionSucceeded
         self.latencySummary = latencySummary
+        self.audioFileName = audioFileName
+        self.audioDurationSeconds = audioDurationSeconds
+    }
+
+    public static func makeAudioFileName(createdAt: Date, id: UUID) -> String {
+        let cal = Calendar(identifier: .gregorian)
+        let stamp = String(
+            format: "%04d%02d%02d-%02d%02d%02d",
+            cal.component(.year, from: createdAt),
+            cal.component(.month, from: createdAt),
+            cal.component(.day, from: createdAt),
+            cal.component(.hour, from: createdAt),
+            cal.component(.minute, from: createdAt),
+            cal.component(.second, from: createdAt)
+        )
+        let shortID = String(id.uuidString.prefix(8)).lowercased()
+        return "\(stamp)-\(shortID).wav"
+    }
+
+    public static func isSafeAudioFileName(_ name: String) -> Bool {
+        guard !name.isEmpty,
+              !name.hasPrefix("."),
+              !name.contains("/"),
+              !name.contains("\\"),
+              !name.contains(".."),
+              name.hasSuffix(".wav") || name.hasSuffix(".m4a") else {
+            return false
+        }
+        return true
+    }
+
+    public static func wavDurationSeconds(for wavData: Data) -> Double? {
+        guard wavData.count > wavHeaderBytes else { return nil }
+        let pcmBytes = Double(wavData.count - wavHeaderBytes)
+        return (pcmBytes / pcm16kMonoBytesPerSecond * 10).rounded() / 10
     }
 }
 
@@ -117,6 +162,15 @@ public struct DictationHistoryArchive: Codable, Sendable, Equatable {
         self.entries = entries
     }
 
+    public var referencedAudioFileNames: Set<String> {
+        Set(entries.compactMap { entry in
+            guard let name = entry.audioFileName, DictationHistoryEntry.isSafeAudioFileName(name) else {
+                return nil
+            }
+            return name
+        })
+    }
+
     public mutating func append(_ entry: DictationHistoryEntry, limit: Int) {
         guard limit > 0 else {
             entries.removeAll()
@@ -125,6 +179,13 @@ public struct DictationHistoryArchive: Codable, Sendable, Equatable {
         entries.removeAll { $0.id == entry.id }
         entries.insert(entry, at: 0)
         trim(to: limit)
+    }
+
+    @discardableResult
+    public mutating func replace(_ updated: DictationHistoryEntry) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == updated.id }) else { return false }
+        entries[index] = updated
+        return true
     }
 
     @discardableResult
@@ -171,6 +232,7 @@ public struct DictationHistoryArchive: Codable, Sendable, Equatable {
                 entry.insertionStatus,
                 entry.llmTrace?.cleanedText,
                 entry.llmTrace?.model,
+                entry.llmTrace?.failureReason,
                 entry.decisionTrace?.mergeResultText,
                 entry.decisionTrace?.statusSummary
             ]
@@ -186,7 +248,9 @@ public struct DictationHistoryArchive: Codable, Sendable, Equatable {
 public protocol HistoryStoreProviding: Sendable {
     func loadHistory() throws -> [DictationHistoryEntry]
     @discardableResult
-    func appendHistory(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry]
+    func appendHistory(_ entry: DictationHistoryEntry, audioData: Data?) throws -> [DictationHistoryEntry]
+    @discardableResult
+    func replaceHistoryEntry(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry]
     @discardableResult
     func updateHistoryDecision(
         entryID: UUID,
@@ -197,4 +261,14 @@ public protocol HistoryStoreProviding: Sendable {
     @discardableResult
     func removeHistory(id: UUID) throws -> [DictationHistoryEntry]
     func clearHistory() throws
+    func loadHistoryAudio(fileName: String) throws -> Data
+    func audioFileURL(fileName: String) -> URL?
+    var recordingsDirectoryURL: URL? { get }
+}
+
+public extension HistoryStoreProviding {
+    @discardableResult
+    func appendHistory(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry] {
+        try appendHistory(entry, audioData: nil)
+    }
 }

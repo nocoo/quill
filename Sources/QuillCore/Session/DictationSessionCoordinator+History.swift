@@ -1,5 +1,17 @@
 import Foundation
 
+public extension DictationSessionCoordinator {
+    struct PendingSkipWaitCommit: Sendable {
+        public let token: UInt64
+        public let text: String
+        public let captured: TargetIdentitySnapshot
+        public let rtMetrics: RealtimeLatencyMetrics?
+        public let ownsFast: Bool
+        public let insertID: UInt64
+        public let audioData: Data?
+    }
+}
+
 struct SessionHistoryTrace: Sendable {
     let engineMode: EngineMode
     let kind: HistoryEntryKind
@@ -53,11 +65,25 @@ extension DictationSessionCoordinator {
         recordLatencyMetrics(metrics)
     }
 
+    func stashSessionAudio(_ wavData: Data?, forToken token: UInt64) {
+        guard let wavData, wavData.count > DictationHistoryEntry.wavHeaderBytes else { return }
+        pendingAudioByToken[token] = wavData
+        if pendingAudioByToken.count > 4 {
+            let oldest = pendingAudioByToken.keys.sorted().dropLast(4)
+            for key in oldest { pendingAudioByToken.removeValue(forKey: key) }
+        }
+    }
+
+    func takeSessionAudio(forToken token: UInt64) -> Data? {
+        pendingAudioByToken.removeValue(forKey: token)
+    }
+
     @discardableResult
     func recordSessionHistory(
         finalText: String,
         outcome: InsertionOutcome,
-        trace: SessionHistoryTrace
+        trace: SessionHistoryTrace,
+        audioData: Data? = nil
     ) -> UUID? {
         if case .deniedNoWrite(.securityBlocked) = outcome {
             return nil
@@ -66,7 +92,12 @@ extension DictationSessionCoordinator {
         guard config.historyLimit > 0 else { return nil }
         let statusInfo = Self.insertionHistoryStatus(for: outcome)
         let decisionTrace = makeInitialDecisionTrace(trace: trace, llmEnabled: config.llmEnabled)
+        let entryID = UUID()
+        let createdAt = Date()
+        let hasAudio = audioData.map { $0.count > DictationHistoryEntry.wavHeaderBytes } ?? false
         let entry = DictationHistoryEntry(
+            id: entryID,
+            createdAt: createdAt,
             engineMode: trace.engineMode,
             kind: trace.kind,
             strategyLabel: trace.strategyLabel,
@@ -78,10 +109,38 @@ extension DictationSessionCoordinator {
             decisionTrace: decisionTrace,
             insertionStatus: statusInfo.label,
             insertionSucceeded: statusInfo.succeeded,
-            latencySummary: lastLatencyMetrics?.summaryText
+            latencySummary: lastLatencyMetrics?.summaryText,
+            audioFileName: hasAudio ? DictationHistoryEntry.makeAudioFileName(createdAt: createdAt, id: entryID) : nil,
+            audioDurationSeconds: audioData.flatMap(DictationHistoryEntry.wavDurationSeconds(for:))
         )
-        onHistoryRecorded?(entry)
+        emitHistoryRecorded(entry, audioData: hasAudio ? audioData : nil)
         return entry.id
+    }
+
+    func recordFailedSessionAudioHistory(message: String, engineMode: EngineMode, audioData: Data?) {
+        let config = configProvider()
+        guard config.historyLimit > 0,
+              let audioData, audioData.count > DictationHistoryEntry.wavHeaderBytes else {
+            return
+        }
+        let entryID = UUID()
+        let createdAt = Date()
+        let entry = DictationHistoryEntry(
+            id: entryID,
+            createdAt: createdAt,
+            engineMode: engineMode,
+            kind: .dictation,
+            strategyLabel: "云端识别失败",
+            finalText: "",
+            llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
+            decisionTrace: HistoryDecisionTrace(statusSummary: "未触发"),
+            insertionStatus: "转写失败 · \(message)",
+            insertionSucceeded: false,
+            latencySummary: lastLatencyMetrics?.summaryText,
+            audioFileName: DictationHistoryEntry.makeAudioFileName(createdAt: createdAt, id: entryID),
+            audioDurationSeconds: DictationHistoryEntry.wavDurationSeconds(for: audioData)
+        )
+        emitHistoryRecorded(entry, audioData: audioData)
     }
 
     func recordTriggerHistory(
@@ -89,14 +148,20 @@ extension DictationSessionCoordinator {
         payload: String,
         trace: SessionHistoryTrace,
         succeeded: Bool,
-        detail: String
+        detail: String,
+        audioData: Data? = nil
     ) {
         let config = configProvider()
         guard config.historyLimit > 0 else { return }
         let statusLabel = succeeded
             ? "已发送至「\(phrase)」"
             : "触发失败 · \(detail.isEmpty ? "执行异常" : detail)"
+        let entryID = UUID()
+        let createdAt = Date()
+        let hasAudio = audioData.map { $0.count > DictationHistoryEntry.wavHeaderBytes } ?? false
         let entry = DictationHistoryEntry(
+            id: entryID,
+            createdAt: createdAt,
             engineMode: trace.engineMode,
             kind: .trigger,
             strategyLabel: "触发词「\(phrase)」",
@@ -111,8 +176,15 @@ extension DictationSessionCoordinator {
             ),
             insertionStatus: statusLabel,
             insertionSucceeded: succeeded,
-            latencySummary: lastLatencyMetrics?.summaryText
+            latencySummary: lastLatencyMetrics?.summaryText,
+            audioFileName: hasAudio ? DictationHistoryEntry.makeAudioFileName(createdAt: createdAt, id: entryID) : nil,
+            audioDurationSeconds: audioData.flatMap(DictationHistoryEntry.wavDurationSeconds(for:))
         )
+        emitHistoryRecorded(entry, audioData: hasAudio ? audioData : nil)
+    }
+
+    private func emitHistoryRecorded(_ entry: DictationHistoryEntry, audioData: Data?) {
+        onHistoryRecordedWithAudio?(entry, audioData)
         onHistoryRecorded?(entry)
     }
 
@@ -196,6 +268,7 @@ extension DictationSessionCoordinator {
         let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
         let rtMetrics = pendingRealtimeMetrics
         let ownsFast = claimToken(&fastClaimedTokens, token)
+        let audioData = takeSessionAudio(forToken: token)
         teardownSession(reason: .committedPreview, clearSnapshot: true, shortcutDisposition: .finish)
         return PendingSkipWaitCommit(
             token: token,
@@ -203,7 +276,8 @@ extension DictationSessionCoordinator {
             captured: captured,
             rtMetrics: rtMetrics,
             ownsFast: ownsFast,
-            insertID: activeInsertID
+            insertID: activeInsertID,
+            audioData: audioData
         )
     }
 
@@ -233,7 +307,12 @@ extension DictationSessionCoordinator {
                 llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
                 willRunHotwordDecision: pending.ownsFast && configProvider().llmEnabled
             )
-            historyEntryID = recordSessionHistory(finalText: pending.text, outcome: outcome, trace: trace)
+            historyEntryID = recordSessionHistory(
+                finalText: pending.text,
+                outcome: outcome,
+                trace: trace,
+                audioData: pending.audioData
+            )
             presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
         }
         if pending.ownsFast && configProvider().llmEnabled {

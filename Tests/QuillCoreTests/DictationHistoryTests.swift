@@ -68,10 +68,17 @@ struct DecisionUpdateRecord {
     let summary: String
 }
 
-private final class InMemoryHistoryStore: QuillConfigStoreProviding, HistoryStoreProviding, @unchecked Sendable {
+final class InMemoryHistoryStore:
+    QuillConfigStoreProviding,
+    HistoryStoreProviding,
+    HotwordStoreProviding,
+    @unchecked Sendable {
     var config = QuillConfig()
     var entries: [DictationHistoryEntry] = []
+    var audioFiles: [String: Data] = [:]
+    var vocabulary = HotwordVocabulary()
     var shouldThrow = false
+    var recordingsDirectoryURL: URL? { FileManager.default.temporaryDirectory }
 
     func isConfigDirectoryHealthy() -> Bool { true }
     func loadConfig() throws -> QuillConfig { config }
@@ -80,7 +87,26 @@ private final class InMemoryHistoryStore: QuillConfigStoreProviding, HistoryStor
         var archive = DictationHistoryArchive(entries: entries)
         archive.trim(to: config.historyLimit)
         entries = archive.entries
+        let keep = archive.referencedAudioFileNames
+        audioFiles = audioFiles.filter { keep.contains($0.key) }
         return config
+    }
+
+    func loadVocabulary() throws -> HotwordVocabulary { vocabulary }
+    func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
+        try transform(&vocabulary)
+        return vocabulary
+    }
+
+    func audioFileURL(fileName: String) -> URL? {
+        guard DictationHistoryEntry.isSafeAudioFileName(fileName) else { return nil }
+        return recordingsDirectoryURL?.appendingPathComponent(fileName)
+    }
+
+    func loadHistoryAudio(fileName: String) throws -> Data {
+        if shouldThrow { throw ConfigError.lockTimeout }
+        guard let data = audioFiles[fileName] else { throw CocoaError(.fileReadNoSuchFile) }
+        return data
     }
 
     func loadHistory() throws -> [DictationHistoryEntry] {
@@ -88,9 +114,29 @@ private final class InMemoryHistoryStore: QuillConfigStoreProviding, HistoryStor
         return entries
     }
 
-    func appendHistory(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry] {
+    func appendHistory(_ entry: DictationHistoryEntry, audioData: Data?) throws -> [DictationHistoryEntry] {
+        if shouldThrow { throw ConfigError.lockTimeout }
+        var stored = entry
+        if let audioData, !audioData.isEmpty, config.historyLimit > 0 {
+            let name = entry.audioFileName
+                ?? DictationHistoryEntry.makeAudioFileName(createdAt: entry.createdAt, id: entry.id)
+            audioFiles[name] = audioData
+            stored.audioFileName = name
+            stored.audioDurationSeconds = entry.audioDurationSeconds
+                ?? DictationHistoryEntry.wavDurationSeconds(for: audioData)
+        }
         var archive = DictationHistoryArchive(entries: entries)
-        archive.append(entry, limit: config.historyLimit)
+        archive.append(stored, limit: config.historyLimit)
+        entries = archive.entries
+        let keep = archive.referencedAudioFileNames
+        audioFiles = audioFiles.filter { keep.contains($0.key) }
+        return entries
+    }
+
+    func replaceHistoryEntry(_ entry: DictationHistoryEntry) throws -> [DictationHistoryEntry] {
+        if shouldThrow { throw ConfigError.lockTimeout }
+        var archive = DictationHistoryArchive(entries: entries)
+        _ = archive.replace(entry)
         entries = archive.entries
         return entries
     }
@@ -110,12 +156,15 @@ private final class InMemoryHistoryStore: QuillConfigStoreProviding, HistoryStor
     func removeHistory(id: UUID) throws -> [DictationHistoryEntry] {
         if shouldThrow { throw ConfigError.lockTimeout }
         entries.removeAll { $0.id == id }
+        let keep = DictationHistoryArchive(entries: entries).referencedAudioFileNames
+        audioFiles = audioFiles.filter { keep.contains($0.key) }
         return entries
     }
 
     func clearHistory() throws {
         if shouldThrow { throw ConfigError.lockTimeout }
         entries.removeAll()
+        audioFiles.removeAll()
     }
 }
 

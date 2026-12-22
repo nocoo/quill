@@ -272,7 +272,8 @@ struct RoundThreeRegressionsTests {
             captured: snap,
             rtMetrics: nil,
             ownsFast: false,
-            insertID: 999
+            insertID: 999,
+            audioData: nil
         )
         #expect(await coord.executeSkipWaitCommit(stalePending) == .deniedNoWrite(.cancelled))
 
