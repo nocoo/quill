@@ -19,7 +19,7 @@ Docs: [docs/README.md](docs/README.md) · [README.md](README.md) · [CHANGELOG.m
 - APFS casing: keep GUI executable `QuillApp` and CLI executable `quill`.
 - Version source: root `VERSION` (`X.Y.Z`) drives `QuillVersion.swift`, `Info.plist`, tests, and `L4`.
 - Isolation: under `QUILL_TEST_MODE=1`, never touch Keychain, `~/.config/larky/keys/quill.env`, or external networks (loopback mock servers allowed).
-- Secrets: `LARKY_API_KEY` lives only in Keychain (`com.nocoo.quill`) or `0600` `quill.env`; never print plaintext.
+- Secrets: `LARKY_API_KEY` lives only in Keychain (`ai.hexly.quill`) or `0600` `quill.env`; never print plaintext.
 - Magpie: `llmEnabled` defaults `true` (`127.0.0.1:3425/v1`, `group/fast` + `gemini-decision-2`); `vocabulary.json` (`0600`) caps 500.
 - Skip-wait: committing during `.refining` inserts RT preview; detached shadow `group/fast` + Decision extracts hotwords.
 - Upstream: omit `locales`/`diarization` on `MAI-2.5` batch; keep `User-Agent: Quill/<ver> (macOS)` (WAF 1010).

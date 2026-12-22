@@ -144,7 +144,7 @@ quill/
 | **L2** | `l2-runtime`<br>`L2: Runtime` | `ubuntu-latest` | 固定 `if: false` → `skipped`（非 Cloudflare Worker 项目，显式登记入 Z1 `skipped-jobs`） | `N/A` |
 | **L3** | `l3-integration`<br>`L3: Integration` | `macos-26` | `QUILL_TEST_MODE=1 swift test --filter QuillIntegrationTests`：测试 `QuillPlatform` 真实 `flock` 并发读写、Ephemeral 无落盘缓存及按里程碑演进的本地 `127.0.0.1` 随机端口 Mock Larky/Magpie 契约 | `pre-push` |
 | **L4** | `l4-e2e`<br>`L4: E2E` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包 `b1-release-bins.tar` 并核验 `SHA256SUMS`，**直接运行独立黑盒脚本 `QUILL_TEST_MODE=1 bash scripts/test-e2e.sh "${PWD}/b1-bins/quill"`（绝不调用 `swift test` 或 `swift build`，确保 100% 零重编且仅消费 B1 真实二进制）**，覆盖当前里程碑已交付 CLI 旅程与退出码 `0–5` | `pre-push` |
-| **P1** | `p1-package-check`<br>`P1: Package` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包并校验同一份 `b1-release-bins.tar`，运行 `bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign`，对组装后的 `Quill.app/Contents/Info.plist` 执行 `plutil -lint` 与 `PlistBuddy` 强断言（**必含非空 `NSMicrophoneUsageDescription`、`CFBundleIdentifier == com.nocoo.quill`、`CFBundleExecutable == QuillApp`、`LSMinimumSystemVersion == 14.0`**）、校验双二进制 `lipo -archs == arm64`、整包 `< 20,000,000 B` 及 `Quill.app/Contents/MacOS/quill --version` 冒烟 | `pre-push` |
+| **P1** | `p1-package-check`<br>`P1: Package` | `macos-26` | `needs: [b1-build]`，`download-artifact` 解包并校验同一份 `b1-release-bins.tar`，运行 `bash scripts/build.sh --prebuilt-dir "${PWD}/b1-bins" --no-sign`，对组装后的 `Quill.app/Contents/Info.plist` 执行 `plutil -lint` 与 `PlistBuddy` 强断言（**必含非空 `NSMicrophoneUsageDescription`、`CFBundleIdentifier == ai.hexly.quill`、`CFBundleExecutable == QuillApp`、`LSMinimumSystemVersion == 14.0`**）、校验双二进制 `lipo -archs == arm64`、整包 `< 20,000,000 B` 及 `Quill.app/Contents/MacOS/quill --version` 冒烟 | `pre-push` |
 | **Z1** | `z1-gate`<br>`Z1: Gate` | `ubuntu-latest` | `if: always()`，`needs` 上游全部 **11** 个槽位，**零 `actions/checkout`**，调用 `nocoo/base-ci/.github/actions/z1-gate@88a1b548af2b2243e4e5a6b0e9f083868a2f746f` 核验 **9 个必需槽位**（`S1`/`S2`/`S3`/`G1`/`B1`/`L1`/`L3`/`L4`/`P1`）全部 `success` 且 `tested-sha == github.sha`，以及 **2 个跳过槽位**（`G2`/`L2`）预期 `skipped`（`9 + 2 + Z1 = 12` 槽位） | 退出码汇总 |
 
 ### 3.3 `L1` 覆盖率分母锁死与反膨胀红线（`scripts/check-coverage.sh`）
@@ -161,7 +161,7 @@ quill/
 ### 3.4 无 Xcode `.app` 组装与三档明确签名 Profile（`scripts/build.sh`）
 
 1. **图标与主包 `Info.plist` 组装**：`swift scripts/make-icon.swift` 直接写出无重复槽位 `AppIcon.icns`（`128–1024 px` JPEG 2000 保留透明通道，`16–64 px` PNG）；将 `Sources/QuillApp/Resources/Info.plist` 拷入 `Quill.app/Contents/Info.plist`（非 SwiftPM 子 `.bundle`），注入 `QuillVersion` 版本号并强制校验非空 `NSMicrophoneUsageDescription`（缺失该键会导致 GUI 首次调用 `requestAccess(for: .audio)` 被 macOS TCC 直接终止进程）。
-2. **内外双层有序签名**：先签内层 `Contents/MacOS/quill`（`com.nocoo.quill.cli`），再带 `QuillApp.entitlements` 签外层 `Quill.app`（`com.nocoo.quill`），最后执行 `codesign --verify --deep --strict` 与 `codesign -dv --entitlements -` 核验。
+2. **内外双层有序签名**：先签内层 `Contents/MacOS/quill`（`ai.hexly.quill.cli`），再带 `QuillApp.entitlements` 签外层 `Quill.app`（`ai.hexly.quill`），最后执行 `codesign --verify --deep --strict` 与 `codesign -dv --entitlements -` 核验。
 3. **三档严格区分的签名 Profile**：
    - **Profile A · 本机日常开发（保护 TCC 权限稳定）**：显式锁定 Team ID（`93WWLTN9XU`）与 `Apple Development` 身份及固定安装路径（如 `~/Applications/Quill.app`），若匹配到多个歧义身份且未通过 `QUILL_SIGN_IDENTITY` 指定则报错退出（绝不随机取第一个或静默退回 `-` ad-hoc）；
    - **Profile B · CI 门禁构建（`--no-sign`）**：CI `P1` 显式传 `--no-sign`，零私钥/零 Keychain 接触，仅验证包结构、plist 契约、体积与 CLI 二进制冒烟（不将 `--no-sign` 包冒充为 GUI TCC 或公证发行证据）；

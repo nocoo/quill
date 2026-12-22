@@ -156,7 +156,7 @@ private let hidCaptureReportCallback: IOHIDReportWithTimeStampCallback = { ctx, 
 // DispatchQueue-based IOHIDManager lifecycle. Never prompts TCC automatically.
 final class RemoteHIDCaptureAdapter: @unchecked Sendable {
     private let profile: RemoteHardwareProfile
-    private let queue = DispatchQueue(label: "com.nocoo.quill.remote.hid.capture", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "ai.hexly.quill.remote.hid.capture", qos: .userInteractive)
     private let stateLock = NSLock()
     private var activeManager: IOHIDManager?
     private var activeBox: HIDCaptureBox?

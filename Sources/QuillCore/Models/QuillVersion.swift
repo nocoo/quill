@@ -1,7 +1,7 @@
 public enum QuillVersion {
     public static let current = "0.5.0"
-    public static let bundleIdentifier = "com.nocoo.quill"
-    public static let cliBundleIdentifier = "com.nocoo.quill.cli"
+    public static let bundleIdentifier = "ai.hexly.quill"
+    public static let cliBundleIdentifier = "ai.hexly.quill.cli"
 
     public static func isLocalDevBundlePath(_ bundlePath: String, homeDirectory: String) -> Bool {
         let userApps = homeDirectory.hasSuffix("/")

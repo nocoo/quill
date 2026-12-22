@@ -38,7 +38,7 @@
 
 ### 2.1 密钥存储与读取边界
 
-1. **生产态密钥按 `gatewayOrigin` 绑定落库**：用户在 GUI 设置页或 `quill config set-key --stdin` 输入的密钥，存入 macOS 系统钥匙串（`kSecClassGenericPassword`，严格限定 `kSecAttrService = "com.nocoo.quill"`，`kSecAttrAccount = "larky::\(gatewayOrigin)"` 或 `"llm::\(llmOrigin)"`；严禁通过命令行明文参数传密钥以免泄露至进程表 `ps`，**绝不访问任务范围外的任何其他系统证书或 Keychain 条目**）。
+1. **生产态密钥按 `gatewayOrigin` 绑定落库**：用户在 GUI 设置页或 `quill config set-key --stdin` 输入的密钥，存入 macOS 系统钥匙串（`kSecClassGenericPassword`，严格限定 `kSecAttrService = "ai.hexly.quill"`，`kSecAttrAccount = "larky::\(gatewayOrigin)"` 或 `"llm::\(llmOrigin)"`；严禁通过命令行明文参数传密钥以免泄露至进程表 `ps`，**绝不访问任务范围外的任何其他系统证书或 Keychain 条目**）。
 2. **全链路测试隔离模式（`QUILL_TEST_MODE=1`）**：
    - 生产态支持环境变量（`LARKY_API_KEY`）与 `~/.config/larky/keys/quill.env` 回退；
    - 当 `QUILL_TEST_MODE=1`（所有 `L1` / `L3` / `L4` 自动化测试强制开启，且子进程仅传入净化后的环境变量白名单与独占临时 `--config-dir`）时：**硬性禁止访问真实 macOS Keychain、禁止读取宿主机 `~/.config/larky/keys/quill.env`、禁止向非回环地址（非 `127.0.0.1`/`localhost`/`[::1]`）发起真实外网连接**，缺测试桩配置立即失败。

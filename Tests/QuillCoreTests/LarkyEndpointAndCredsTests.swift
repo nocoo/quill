@@ -109,7 +109,7 @@ struct LarkyEndpointAndCredsTests {
         #expect(config.urlCache == nil)
         #expect(config.httpCookieStorage == nil)
         #expect(config.urlCredentialStorage == nil)
-        #expect(LarkyCredentialStore.readQuery(account: "larky::a")["svce"] as? String == "com.nocoo.quill")
+        #expect(LarkyCredentialStore.readQuery(account: "larky::a")["svce"] as? String == "ai.hexly.quill")
         #expect(LarkyCredentialStore.baseQuery(account: "larky::a")["acct"] as? String == "larky::a")
 
         let errors: [TransportError] = [
@@ -167,7 +167,7 @@ struct LarkyEndpointAndCredsTests {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(serverFD, $0, &len) }
         }
         let port = UInt16(bigEndian: actual.sin_port)
-        DispatchQueue(label: "com.nocoo.quill.test.loopback").async {
+        DispatchQueue(label: "ai.hexly.quill.test.loopback").async {
             let clientFD = accept(serverFD, nil, nil)
             guard clientFD >= 0 else { return }
             defer { close(clientFD) }

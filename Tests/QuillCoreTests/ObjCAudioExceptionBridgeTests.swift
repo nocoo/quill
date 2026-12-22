@@ -20,7 +20,7 @@ struct ObjCAudioExceptionBridgeTests {
             NSException(name: .genericException, reason: "boom", userInfo: nil).raise()
         } as NSError?
         #expect(error != nil)
-        #expect(error?.domain == "com.nocoo.quill.objc-exception")
+        #expect(error?.domain == "ai.hexly.quill.objc-exception")
         #expect(error?.localizedDescription == "boom")
         #expect(error?.userInfo["exceptionName"] as? String == NSExceptionName.genericException.rawValue)
     }

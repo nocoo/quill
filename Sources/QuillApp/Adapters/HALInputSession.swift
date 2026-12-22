@@ -20,7 +20,7 @@ final class HALInputSession: @unchecked Sendable {
         let onInterrupt: (@Sendable (UInt64, String) -> Void)?
     }
 
-    private let listenerQueue = DispatchQueue(label: "com.nocoo.quill.audio.hal.events", qos: .utility)
+    private let listenerQueue = DispatchQueue(label: "ai.hexly.quill.audio.hal.events", qos: .utility)
     private let listenerLock = NSLock()
     private var listenerEpoch: UInt64 = 0
     private var audioUnit: AudioUnit?

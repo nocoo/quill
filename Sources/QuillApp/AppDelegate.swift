@@ -344,8 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 final class ConfigDirectoryWatcher: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.nocoo.quill.config.watch", qos: .utility)
-    private let ioQueue = DispatchQueue(label: "com.nocoo.quill.config.io", qos: .utility)
+    private let queue = DispatchQueue(label: "ai.hexly.quill.config.watch", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "ai.hexly.quill.config.io", qos: .utility)
     private let directoryPath: String
     private let store: FileLockAndAtomicStore
     private let snapshotCache: AppSnapshotCache

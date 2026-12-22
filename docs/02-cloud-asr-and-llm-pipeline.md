@@ -18,7 +18,7 @@
 
 Quill 启动及发起请求时按以下确定性顺序解析网关地址与密钥：
 
-1. **应用显式配置**：用户在设置页保存的网关 URL（存于 `config.json`）与**按规范化 `gatewayOrigin` 绑定存储**的 API Key（存于 macOS Keychain `com.nocoo.quill` 服务项，`kSecAttrAccount = "larky::\(gatewayOrigin)"`，切换网关域名时绝不把旧站凭证静默发往新主机）。
+1. **应用显式配置**：用户在设置页保存的网关 URL（存于 `config.json`）与**按规范化 `gatewayOrigin` 绑定存储**的 API Key（存于 macOS Keychain `ai.hexly.quill` 服务项，`kSecAttrAccount = "larky::\(gatewayOrigin)"`，切换网关域名时绝不把旧站凭证静默发往新主机）。
 2. **进程环境变量**：`LARKY_MAI_BASE_URL`（或 `LARKY_BASE_URL`）与 `LARKY_API_KEY`（需同时匹配或未设置冲突主机；测试隔离模式 `QUILL_TEST_MODE=1` 下只认测试白名单注入，禁用宿主机环境变量、Keychain 与文件回退）。
 3. **本机工作站统一凭证文件回退**：只读解析 `~/.config/larky/keys/quill.env`（`0600` 权限，成对读取 URL 与 Key；`QUILL_TEST_MODE=1` 下硬性禁用）。
 

@@ -54,8 +54,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private static let speechRMSFloor: Float = NoAudioSpeechMonitor.speechRMSThreshold
 
     private static let controlQueueKey = DispatchSpecificKey<UInt8>()
-    private let controlQueue = DispatchQueue(label: "com.nocoo.quill.audio.control", qos: .userInteractive)
-    private let consumerQueue = DispatchQueue(label: "com.nocoo.quill.audio.consumer", qos: .userInteractive)
+    private let controlQueue = DispatchQueue(label: "ai.hexly.quill.audio.control", qos: .userInteractive)
+    private let consumerQueue = DispatchQueue(label: "ai.hexly.quill.audio.consumer", qos: .userInteractive)
     private let ring = AudioRingBuffer(capacity: 96, maxSamplesPerFrame: 4_096)
     private let tapScratch: UnsafeMutablePointer<Float>
     private var analyzer = SpeechSpectrumAnalyzer()

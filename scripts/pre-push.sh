@@ -69,7 +69,7 @@ for oid in "${oids[@]}"; do
     PLIST="${APP}/Contents/Info.plist"
     plutil -lint "$PLIST"
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")" = "QuillApp"
-    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "com.nocoo.quill"
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "ai.hexly.quill"
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "14.0"
     test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$PLIST")"
     test "$(lipo -archs "${APP}/Contents/MacOS/QuillApp")" = "arm64"

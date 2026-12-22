@@ -175,8 +175,8 @@ struct QuillModelsTests {
         #expect(expectedVersion != nil)
         #expect(QuillVersion.current == expectedVersion)
         #expect(QuillVersion.current.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil)
-        #expect(QuillVersion.bundleIdentifier == "com.nocoo.quill")
-        #expect(QuillVersion.cliBundleIdentifier == "com.nocoo.quill.cli")
+        #expect(QuillVersion.bundleIdentifier == "ai.hexly.quill")
+        #expect(QuillVersion.cliBundleIdentifier == "ai.hexly.quill.cli")
     }
 
     @Test("QuillVersion shows DEV for local launches and semver when installed in Applications")

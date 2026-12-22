@@ -15,7 +15,7 @@ public struct TriggerCommandRunner: TriggerCommandExecuting, Sendable {
         "/sbin"
     ]
     private static let queue = DispatchQueue(
-        label: "com.nocoo.quill.trigger-runner",
+        label: "ai.hexly.quill.trigger-runner",
         qos: .userInitiated,
         attributes: .concurrent
     )

@@ -23,7 +23,7 @@ public enum AudioDeviceTransportKind: String, Sendable, Equatable {
 }
 
 public struct AudioInputDeviceInfo: Sendable, Equatable, Identifiable {
-    public static let xiaomiRemoteBLEUID = "com.nocoo.quill.remote.ble.xiaomi"
+    public static let xiaomiRemoteBLEUID = "ai.hexly.quill.remote.ble.xiaomi"
 
     public let uid: String
     public let name: String

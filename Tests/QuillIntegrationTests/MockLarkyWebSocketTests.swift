@@ -29,7 +29,7 @@ private enum MockWebSocketServer {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(serverFD, $0, &len) }
         }
         let port = UInt16(bigEndian: actual.sin_port)
-        DispatchQueue(label: "com.nocoo.quill.mockws").async {
+        DispatchQueue(label: "ai.hexly.quill.mockws").async {
             serveOneClient(serverFD: serverFD)
         }
         return (serverFD, port)
