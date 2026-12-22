@@ -214,32 +214,28 @@ final class AudioMuteAdapter {
 
     private static func deviceID(forUID uid: String) -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDeviceForUID,
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
         var deviceID = AudioDeviceID(0)
-        var cfUID: CFString = uid as CFString
-        let status = withUnsafeMutablePointer(to: &cfUID) { uidPtr in
-            withUnsafeMutablePointer(to: &deviceID) { idPtr in
-                var translation = AudioValueTranslation(
-                    mInputData: uidPtr,
-                    mInputDataSize: UInt32(MemoryLayout<CFString>.size),
-                    mOutputData: idPtr,
-                    mOutputDataSize: UInt32(MemoryLayout<AudioDeviceID>.size)
-                )
-                var size = UInt32(MemoryLayout<AudioValueTranslation>.size)
-                return AudioObjectGetPropertyData(
-                    AudioObjectID(kAudioObjectSystemObject),
-                    &address,
-                    0,
-                    nil,
-                    &size,
-                    &translation
-                )
-            }
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withExtendedLifetime(uid as CFString) { cfUID in
+            var ref = Unmanaged.passUnretained(cfUID)
+            return AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                UInt32(MemoryLayout.size(ofValue: ref)),
+                &ref,
+                &size,
+                &deviceID
+            )
         }
-        guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
+        guard status == noErr,
+              size == UInt32(MemoryLayout<AudioDeviceID>.size),
+              deviceID != kAudioObjectUnknown else {
+            return nil
+        }
         return deviceID
     }
 
