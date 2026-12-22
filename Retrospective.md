@@ -33,3 +33,7 @@ Incident and pitfall log for Quill.
   - Benchmarked 12 Magpie chat models: `group/steering` (`reasoning_effort: "none"`) ran `247–358ms` on short/medium cleanup & dual-transcript merge (vs `group/coding` `1.9–7.5s`); switched `QuillConfig.defaultLLMModel` to `group/steering` while keeping `gemini-decision-2` selectable via `hybridMergeStrategy: .decisionSelect`.
   - Menu bar active icon turned black in Dark Mode because setting `isTemplate = false` (to preserve the red dot) disabled automatic template tinting while bars still painted `NSColor.black`; resolved `effectiveAppearance` and explicitly tinted active bars `.white` / `.black`.
   - Made Magpie a permanent core dependency (`defaultLLMModel = "group/fast"`, `llmEnabled = true`), added background `gemini-decision-2` hotword extraction (`POST /v1/decisions`, `keep`/`drop` >= `0.75`, `12/12` accuracy) persisting to `0600` `vocabulary.json` (`max 500`, uppercase-preserving dedupe) and feeding back into `phraseList` and `<vocabulary>`.
+
+## 2026-12-23
+
+- **Pre-release fetch check**: Always run `git fetch origin` and confirm `HEAD` is fast-forwardable with `origin/main` before tagging and pushing a release; pushing `main` and a new tag together when `origin/main` has advanced pushes the tag while rejecting `main`, forcing a version bump (`v0.5.2`) to avoid moving a published tag.
