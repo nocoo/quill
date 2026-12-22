@@ -210,12 +210,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await pool.invalidate() }
     }
 
-    private func makePasteboardAdapter() -> AXPasteboardAdapter {
-        AXPasteboardAdapter { [weak self] in
-            MainActor.assumeIsolated { self?.coordinator.currentGeneration ?? 0 }
-        }
-    }
-
     func makeCoordinator() -> DictationSessionCoordinator {
         let capturedCache = snapshotCache
         let capturedAdapter = pasteboardAdapter

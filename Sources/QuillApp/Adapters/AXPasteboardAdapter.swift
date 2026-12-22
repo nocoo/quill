@@ -11,13 +11,18 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     private static let sessionType = NSPasteboard.PasteboardType("ai.hexly.quill.session")
 
     private let generationProvider: @Sendable () -> UInt64
+    private let postEventFallbackActive: @Sendable () -> Bool
     private var lastHeldText: String?
     private(set) var lastDiagnostic: String = "暂无插入记录"
     var lastSelectionDiagnostic: String = "sel=-"
     private var lastObservedRole: String = "-"
 
-    init(generationProvider: @escaping @Sendable () -> UInt64) {
+    init(
+        generationProvider: @escaping @Sendable () -> UInt64,
+        postEventFallbackActive: @escaping @Sendable () -> Bool = { false }
+    ) {
         self.generationProvider = generationProvider
+        self.postEventFallbackActive = postEventFallbackActive
     }
 
     var heldText: String? { lastHeldText }
@@ -42,8 +47,8 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
 
     private func liveSnapshot(includeText: Bool) -> TargetIdentitySnapshot {
         let gen = generationProvider()
-        let trusted = AXIsProcessTrusted()
-        let postEvent = CGPreflightPostEventAccess()
+        let trusted = Self.isAccessibilityTrusted()
+        let postEvent = effectivePostEventAccess(trusted: trusted)
         let frontmost = NSWorkspace.shared.frontmostApplication
         let pid = frontmost?.processIdentifier ?? 0
         let bundleID = frontmost?.bundleIdentifier ?? ""
@@ -170,7 +175,16 @@ final class AXPasteboardAdapter: TextInsertionBackend, @unchecked Sendable {
     }
 
     func hasPostEventAccess() -> Bool {
-        CGPreflightPostEventAccess()
+        effectivePostEventAccess(trusted: Self.isAccessibilityTrusted())
+    }
+
+    private func effectivePostEventAccess(trusted: Bool) -> Bool {
+        CGPreflightPostEventAccess() || (trusted && postEventFallbackActive())
+    }
+
+    private static func isAccessibilityTrusted() -> Bool {
+        let promptKey = "AXTrustedCheckOptionPrompt" as CFString
+        return AXIsProcessTrustedWithOptions([promptKey: false] as CFDictionary)
     }
 
     func readPasteboardOwnership() -> PasteboardOwnership {

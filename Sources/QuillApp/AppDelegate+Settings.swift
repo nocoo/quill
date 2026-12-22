@@ -315,19 +315,10 @@ extension AppDelegate {
         if settingsWindow != nil { activeSettingsVM?.refreshMagpieStatus() }
     }
 
-    func refreshPermissionsAndReattach() {
-        var snap = permissionsAdapter.snapshot()
-        if snap.accessibilityTrusted && snap.hotkeyBackend == .unavailable {
-            startHotkeyMonitor(refreshUI: false)
-            snap = permissionsAdapter.snapshot()
-        }
-        activeSettingsVM?.applyPermissionsSnapshot(snap)
-        syncPermissionPollTimer(snapshot: snap)
-    }
-
     func syncPermissionPollTimer(snapshot: PermissionsSnapshot? = nil) {
         let snap = snapshot ?? permissionsAdapter.snapshot()
-        let needsPoll = (activeSettingsVM != nil && !snap.isFullyReady) || !snap.canInterceptGlobalHotkey
+        let needsPoll = (activeSettingsVM != nil && !snap.isFullyReady && !snap.needsRestartForInsertion)
+            || !snap.canInterceptGlobalHotkey
         if !needsPoll {
             stopPermissionPollTimer()
             return
@@ -398,6 +389,7 @@ extension AppDelegate {
             onOpenAccessibilitySettings: { [weak self] in
                 self?.permissionsAdapter.openPrivacyPane(.openAccessibilitySettings)
             },
+            onRelaunchApp: { [weak self] in self?.relaunchApp() },
             onPreviewCue: { [weak self] in self?.audioCueAdapter.previewPair() },
             onRecordingChanged: { [weak self] active in
                 self?.hotkeyAdapter.setRecordingShortcut(active)

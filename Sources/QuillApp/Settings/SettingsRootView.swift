@@ -8,6 +8,7 @@ struct SettingsRootView: View {
     let onPrewarmTapped: () -> Void
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
+    let onRelaunchApp: () -> Void
     let onPreviewCue: () -> Void
     let onRecordingChanged: (Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -95,7 +96,8 @@ struct SettingsRootView: View {
             SettingsSystemPage(
                 vm: vm,
                 onRevealApp: onRevealApp,
-                onOpenAccessibilitySettings: onOpenAccessibilitySettings
+                onOpenAccessibilitySettings: onOpenAccessibilitySettings,
+                onRelaunchApp: onRelaunchApp
             )
         }
     }
@@ -266,6 +268,13 @@ private struct SettingsSidebar: View {
 
     private var permissionsButton: some View {
         let ready = vm.permissions.isFullyReady
+        let label = if ready {
+            "系统权限已就绪"
+        } else if vm.permissions.needsRestartForInsertion {
+            "重启以启用上屏"
+        } else {
+            "设置系统权限"
+        }
         return Button {
             vm.selectedTab = .system
         } label: {
@@ -274,7 +283,7 @@ private struct SettingsSidebar: View {
                     .font(.system(size: 13))
                     .frame(width: 16)
                     .foregroundStyle(ready ? QuillTheme.success : QuillTheme.caution)
-                Text(ready ? "系统权限已就绪" : "设置系统权限")
+                Text(label)
                     .font(QuillTheme.caption)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")

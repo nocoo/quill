@@ -411,4 +411,38 @@ extension AppDelegate {
         coordinator.setPendingCommandProbe(probe)
         return true
     }
+
+    func makePasteboardAdapter() -> AXPasteboardAdapter {
+        AXPasteboardAdapter(
+            generationProvider: { [weak self] in
+                MainActor.assumeIsolated { self?.coordinator.currentGeneration ?? 0 }
+            },
+            postEventFallbackActive: { [weak self] in
+                MainActor.assumeIsolated { self?.hotkeyAdapter.backendStatus != .unavailable }
+            }
+        )
+    }
+
+    func refreshPermissionsAndReattach() {
+        var snap = permissionsAdapter.snapshot()
+        if snap.accessibilityTrusted && snap.hotkeyBackend == .unavailable {
+            startHotkeyMonitor(refreshUI: false)
+            snap = permissionsAdapter.snapshot()
+        }
+        activeSettingsVM?.applyPermissionsSnapshot(snap)
+        syncPermissionPollTimer(snapshot: snap)
+        if !paths.isTestMode && permissionsAdapter.consumeRestartPromptIfNeeded(for: snap) {
+            permissionsAdapter.promptRestartForAccessibility { [weak self] in self?.relaunchApp() }
+        }
+    }
+
+    func relaunchApp() {
+        if isAudioRunning || coordinator.currentShortcutState != .idle || coordinator.activeInsertionCount > 0 {
+            showTransientAudioNotice("正在听写，请先结束后再重启")
+            return
+        }
+        if !permissionsAdapter.scheduleRelaunchAndTerminate() {
+            showTransientAudioNotice("重启失败，请手动重新打开 Quill")
+        }
+    }
 }

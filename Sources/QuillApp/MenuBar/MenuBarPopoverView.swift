@@ -20,6 +20,7 @@ struct MenuBarPopoverView: View {
     private var readiness: String {
         if island.phase.isListening { return "正在录音" }
         if island.phase == .refining { return "正在定稿" }
+        if vm.permissions.needsRestartForInsertion { return "建议重启生效" }
         if !vm.permissions.isFullyReady { return "权限待设置" }
         if !vm.isCredentialConfigured { return "待配置 API Key" }
         if vm.config.llmEnabled && vm.magpieReachable == false { return "Magpie 未连接" }
@@ -94,6 +95,16 @@ struct MenuBarPopoverView: View {
         .padding(.bottom, 3)
     }
 
+    private var accessibilityMenuValue: String {
+        if vm.permissions.needsRestartForInsertion { return "建议重启" }
+        return vm.permissions.canInsertAtCursor ? "已就绪" : "待授权"
+    }
+
+    private var accessibilityMenuColor: Color {
+        if vm.permissions.needsRestartForInsertion { return QuillTheme.caution }
+        return vm.permissions.canInsertAtCursor ? QuillTheme.success : QuillTheme.caution
+    }
+
     private var details: some View {
         VStack(spacing: 1) {
             MenuDetail(
@@ -105,8 +116,8 @@ struct MenuBarPopoverView: View {
             MenuDetail(
                 symbol: "accessibility",
                 name: "辅助功能与文字插入",
-                value: vm.permissions.canInsertAtCursor ? "已就绪" : "待授权",
-                color: vm.permissions.canInsertAtCursor ? QuillTheme.success : QuillTheme.caution
+                value: accessibilityMenuValue,
+                color: accessibilityMenuColor
             ) { perform(.settings(.system)) }
             MenuDetail(
                 symbol: "bolt.horizontal",

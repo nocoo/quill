@@ -5,6 +5,7 @@ struct SettingsSystemPage: View {
     let vm: SettingsViewModel
     let onRevealApp: () -> Void
     let onOpenAccessibilitySettings: () -> Void
+    let onRelaunchApp: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -35,7 +36,10 @@ struct SettingsSystemPage: View {
             }
             Divider()
             PreferenceRow("辅助功能", detail: accessibilityDetail, symbol: "accessibility") {
-                if vm.permissions.canInsertAtCursor {
+                if vm.permissions.needsRestartForInsertion {
+                    Button("立即重启", action: onRelaunchApp)
+                        .buttonStyle(QuillButtonStyle(role: .primary, compact: true))
+                } else if vm.permissions.canInsertAtCursor {
                     readyLabel("已授权")
                 } else if vm.permissions.accessibilityTrusted {
                     Button("打开系统设置", action: onOpenAccessibilitySettings)
@@ -135,6 +139,9 @@ struct SettingsSystemPage: View {
     }
 
     private var accessibilityDetail: String {
+        if vm.permissions.needsRestartForInsertion {
+            return "已授权，但 macOS 缓存了旧的键盘事件权限，重启 Quill 后自动上屏即可生效"
+        }
         if vm.permissions.canInsertAtCursor { return "将听写结果输入到光标位置" }
         if vm.permissions.accessibilityTrusted { return "请检查 Quill 的键盘事件发送权限" }
         return "用于监听快捷键和向当前应用输入文字"

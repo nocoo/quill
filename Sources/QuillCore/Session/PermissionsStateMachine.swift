@@ -24,19 +24,22 @@ public struct PermissionsSnapshot: Sendable, Equatable {
     public let postEventAccess: Bool
     public let hotkeyBackend: HotkeyBackendStatus
     public let attribution: PermissionAttribution
+    public let needsRestartForInsertion: Bool
 
     public init(
         microphone: MicAuthorization,
         accessibilityTrusted: Bool,
         postEventAccess: Bool,
         hotkeyBackend: HotkeyBackendStatus,
-        attribution: PermissionAttribution = .appGUI
+        attribution: PermissionAttribution = .appGUI,
+        needsRestartForInsertion: Bool = false
     ) {
         self.microphone = microphone
         self.accessibilityTrusted = accessibilityTrusted
         self.postEventAccess = postEventAccess
         self.hotkeyBackend = hotkeyBackend
         self.attribution = attribution
+        self.needsRestartForInsertion = needsRestartForInsertion
     }
 
     public var canCaptureRealAudio: Bool {
@@ -52,7 +55,7 @@ public struct PermissionsSnapshot: Sendable, Equatable {
     }
 
     public var isFullyReady: Bool {
-        canCaptureRealAudio && canInsertAtCursor && canInterceptGlobalHotkey
+        canCaptureRealAudio && canInsertAtCursor && canInterceptGlobalHotkey && !needsRestartForInsertion
     }
 }
 

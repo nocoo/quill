@@ -38,10 +38,24 @@ struct PermissionsAndGeometryTests {
                 microphone: .authorized,
                 accessibilityTrusted: true,
                 postEventAccess: true,
+                hotkeyBackend: .hidTap,
+                needsRestartForInsertion: true
+            )
+        )
+        #expect(machine.snapshot.canInsertAtCursor)
+        #expect(machine.snapshot.needsRestartForInsertion)
+        #expect(!machine.snapshot.isFullyReady)
+
+        machine.refresh(
+            PermissionsSnapshot(
+                microphone: .authorized,
+                accessibilityTrusted: true,
+                postEventAccess: true,
                 hotkeyBackend: .hidTap
             )
         )
         #expect(machine.snapshot.isFullyReady)
+        #expect(!machine.snapshot.needsRestartForInsertion)
         #expect(machine.actionForMicrophoneButton() == .none)
     }
 
