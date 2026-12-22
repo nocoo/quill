@@ -59,11 +59,20 @@ struct MenuBarPopoverView: View {
             HStack(spacing: 10) {
                 BrandLogoView(size: 28)
                 Text("Quill").font(.system(size: 18, weight: .bold))
-                Text(readiness).font(QuillTheme.caption).foregroundStyle(QuillTheme.detail)
-                Spacer()
-                ToolbarAction(title: "历史记录", symbol: "clock.arrow.circlepath") { perform(.settings(.history)) }
-                ToolbarAction(title: "偏好设置", symbol: "gearshape") { perform(.settings(.overview)) }
+                Text(readiness).font(QuillTheme.caption).foregroundStyle(QuillTheme.detail).lineLimit(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 8) {
+                    ToolbarAction(title: "热词词典", symbol: "character.book.closed") {
+                        perform(.settings(.vocabulary))
+                    }
+                    ToolbarAction(title: "历史记录", symbol: "clock.arrow.circlepath") {
+                        perform(.settings(.history))
+                    }
+                    ToolbarAction(title: "偏好设置", symbol: "gearshape") {
+                        perform(.settings(.overview))
+                    }
                     .keyboardShortcut(",")
+                }
             }
             .padding(.horizontal, 4)
             DictationButton(vm: vm, island: island) { perform(.toggleDictation) }
