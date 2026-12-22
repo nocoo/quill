@@ -3,6 +3,19 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.6.0] - 2026-12-23
+
+Minor feature release adding local lossless audio recording cache synchronized with dictation history (with in-card playback and one-click MAI-2.5 Batch + LLM retranscription), explicit LLM fallback diagnostics, and CoreAudio API cleanup.
+
+### Added
+
+- **History Audio Cache, Playback & Batch Retry**: Persists original 16 kHz mono 16-bit PCM `.wav` recordings (`0600`) in `~/Documents/Quill/Recordings/` (or `<configDir>/recordings/` under `QUILL_TEST_MODE=1` / custom `--config-dir`) synchronized with `historyLimit` — including failed cloud ASR sessions so speech is never lost. Evicted, deleted, cleared, orphan, or incognito (`historyLimit == 0`) recordings are cleaned up automatically. Added `HistoryAudioPlayer`, a Finder folder button (`打开录音目录`), in-card play/stop controls with duration, and one-click「重跑」to re-run `MAI-Transcribe-2.5` batch transcription + Magpie LLM cleanup + Decision hotwords in place.
+
+### Fixed
+
+- **LLM Fallback Diagnostics**: Populated explicit `failureReason` classifications in `MagpieCleanupClient` (`HTTP <status>`, `超时 <ms>ms`, `连接失败`, `响应解析失败`, `安全护栏拦截`, `分块超时`) and persisted/displayed `HistoryLLMTrace.failureReason` in `HistoryEntryCard` summaries and details.
+- **CoreAudio Deprecated API Cleanup**: Replaced deprecated `kAudioHardwarePropertyDeviceForUID` in `AudioMuteAdapter` with `kAudioHardwarePropertyTranslateUIDToDevice`.
+
 ## [0.5.3] - 2026-12-23
 
 Patch release fixing post-grant Accessibility text insertion and adding proactive restart guidance when macOS WindowServer caches a stale PostEvent denial.
