@@ -1,5 +1,5 @@
 public enum QuillVersion {
-    public static let current = "0.5.0"
+    public static let current = "0.5.2"
     public static let bundleIdentifier = "ai.hexly.quill"
     public static let cliBundleIdentifier = "ai.hexly.quill.cli"
 
