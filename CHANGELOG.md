@@ -3,6 +3,14 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.5.3] - 2026-12-23
+
+Patch release fixing post-grant Accessibility text insertion and adding proactive restart guidance when macOS WindowServer caches a stale PostEvent denial.
+
+### Fixed
+
+- **Post-Grant Accessibility Insertion & Restart Prompt**: Aligned `AXPasteboardAdapter` post-event checks with `PermissionsAdapter` (`CGPreflightPostEventAccess() || (trusted && eventTapActive)`) so Quill no longer self-blocks `Cmd+V` insertion on a stale WindowServer cache; added `PermissionsSnapshot.needsRestartForInsertion` to surface honest restart-needed status in Menu Bar, Sidebar, and「系统与权限」with a one-click「立即重启」action and automatic one-time restart prompt upon granting Accessibility.
+
 ## [0.5.2] - 2026-12-23
 
 Patch release migrating the macOS bundle identifier, Keychain service, and internal identifiers to `ai.hexly.quill`, alongside island panel stability, Menu Bar history shortcut, UI truncation fixes, and refreshed bilingual READMEs.
