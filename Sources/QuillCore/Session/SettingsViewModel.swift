@@ -25,6 +25,8 @@ public final class SettingsViewModel {
     public private(set) var hotwordStatusText: String = "暂无提取记录"
     public private(set) var availableMicrophones: [AudioInputDeviceInfo] = []
     public internal(set) var historyEntries: [DictationHistoryEntry] = []
+    public internal(set) var hasLoadedHistory = false
+    public internal(set) var historyMutationEpoch: UInt64 = 0
     public internal(set) var playingHistoryEntryID: UUID?
     public internal(set) var retryingHistoryEntryIDs: Set<UUID> = []
     public internal(set) var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
@@ -38,6 +40,7 @@ public final class SettingsViewModel {
     public var launchAtLoginReader: (@Sendable () -> LaunchAtLoginStatus)?
     public var launchAtLoginSetter: (@Sendable (Bool) throws -> LaunchAtLoginStatus)?
     public var magpieChecker: (@Sendable (QuillConfig) async -> Bool)?
+    public var onForceMagpieRefresh: (@MainActor () -> Void)?
     public var remoteStatusRefresher: (@Sendable () -> RemoteConnectionStatus)?
     public var remoteInputMonitoringRequester: (@Sendable () -> Void)?
     public var remoteAudioReconnectRequester: (@Sendable () -> Void)?
@@ -88,7 +91,8 @@ public final class SettingsViewModel {
         historyStore: (any HistoryStoreProviding)? = nil,
         onConfigUpdated: ((QuillConfig) -> Void)? = nil,
         onVocabularyUpdated: ((HotwordVocabulary) -> Void)? = nil,
-        microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])? = nil
+        microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])? = nil,
+        eagerLoadHistory: Bool = true
     ) {
         self.store = store
         self.hotwordStore = hotwordStore
@@ -116,7 +120,9 @@ public final class SettingsViewModel {
         refreshCredentialStatus()
         refreshGoogleDecisionCredentialStatus()
         refreshHotwords()
-        refreshHistory()
+        if eagerLoadHistory {
+            refreshHistory()
+        }
         refreshMicrophones()
     }
 
@@ -124,7 +130,9 @@ public final class SettingsViewModel {
         applyStoredConfig((try? store.loadConfig()) ?? config, reloading: true)
         refreshPermissions()
         refreshHotwords()
-        refreshHistory()
+        if hasLoadedHistory || selectedTab == .history {
+            refreshHistory()
+        }
         refreshMicrophones()
         refreshLaunchAtLogin()
     }
@@ -164,7 +172,7 @@ public final class SettingsViewModel {
         hotwordStatusText = status
     }
 
-    func applyVocabularySnapshot(_ vocab: HotwordVocabulary) {
+    public func applyVocabularySnapshot(_ vocab: HotwordVocabulary) {
         hotwordEntries = vocab.entries
         hotwords = vocab.terms
         vocabularyMappings = vocab.mappings
@@ -284,7 +292,7 @@ public final class SettingsViewModel {
         if previous.primaryShortcut != updated.primaryShortcut || previous.commandShortcut != updated.commandShortcut {
             onShortcutChanged?(updated.primaryShortcut, updated.commandShortcut)
         }
-        if previous.historyLimit != updated.historyLimit {
+        if previous.historyLimit != updated.historyLimit && hasLoadedHistory {
             refreshHistory()
         }
     }

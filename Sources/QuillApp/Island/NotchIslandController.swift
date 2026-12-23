@@ -13,7 +13,7 @@ struct IslandControllerActions {
 
 @MainActor
 final class NotchIslandController {
-    private static let logger = Logger(subsystem: "com.nocoo.quill", category: "island")
+    private static let logger = Logger(subsystem: "ai.hexly.quill", category: "island")
 
     private let vm: IslandViewModel
     private let modeProvider: () -> IslandDisplayMode

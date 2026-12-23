@@ -47,6 +47,11 @@ final class RemoteControlManager {
         }
     }
 
+    private var wantsBLEMic: Bool {
+        currentConfig.microphoneMode == .specific
+            && currentConfig.selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID
+    }
+
     var bleMicrophoneDevice: AudioInputDeviceInfo? {
         guard currentConfig.remoteControlEnabled else { return nil }
         let ble = bleAudioAdapter.currentStatus
@@ -146,10 +151,7 @@ final class RemoteControlManager {
             applyVoiceMappingNow()
         }
         syncCaptureSession()
-        let wantsBLEMic = config.microphoneMode == .specific
-            && config.selectedMicrophoneUID == AudioInputDeviceInfo.xiaomiRemoteBLEUID
         bleAudioAdapter.start(acceptsVoiceAudio: wantsBLEMic)
-        bleAudioAdapter.setAcceptsVoiceAudio(wantsBLEMic)
         publishStatus()
     }
 
@@ -197,8 +199,8 @@ final class RemoteControlManager {
 
     private func handleCapturedButtonEvent(_ event: RemoteButtonEvent) {
         lastCapturedEvent = event
-        if event.button == .voice && event.phase == .down && !bleAudioAdapter.currentStatus.isReady {
-            bleAudioAdapter.reconnectNow()
+        if event.button == .voice && event.phase == .down && wantsBLEMic && !bleAudioAdapter.currentStatus.isReady {
+            bleAudioAdapter.reconnectIfNeeded(allowActiveScan: true)
         }
         publishStatus()
         onButtonEvent?(event)
@@ -259,7 +261,7 @@ final class RemoteControlManager {
             scheduleBoundedReapply()
             syncCaptureSession()
             if !bleAudioAdapter.currentStatus.isReady {
-                bleAudioAdapter.reconnectNow()
+                bleAudioAdapter.reconnectIfNeeded(allowActiveScan: wantsBLEMic)
             }
         } else {
             matchedServiceCount = mapper.connectedServiceCount()
@@ -308,7 +310,7 @@ final class RemoteControlManager {
                 self.applyVoiceMappingNow()
                 self.syncCaptureSession()
                 if !self.bleAudioAdapter.currentStatus.isReady {
-                    self.bleAudioAdapter.reconnectNow()
+                    self.bleAudioAdapter.reconnectIfNeeded(allowActiveScan: self.wantsBLEMic)
                 }
                 self.publishStatus()
             }

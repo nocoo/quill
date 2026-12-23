@@ -93,6 +93,7 @@ extension DictationSessionCoordinator {
         let existing: [String]
         let mappings: [VocabularyMapping]
         let historyEntryID: UUID?
+        let decisionCB: (@MainActor (PostEditDecisionOutcome) -> Void)?
         let hotwordCB: (@MainActor ([String]) -> Void)?
         let retiredCB: (@MainActor ([VocabularyRetirementSuggestion]) -> Void)?
         let correctionCB: (@MainActor (VocabularyMapping) -> Void)?
@@ -108,6 +109,7 @@ extension DictationSessionCoordinator {
         let rtText: String?
         let batchText: String?
         let audioData: Data?
+        let historyStatusSeeded: Bool
 
         init(
             proposedTerms: [String] = [],
@@ -116,7 +118,8 @@ extension DictationSessionCoordinator {
             observation: PostInsertObservationRequest? = nil,
             rtText: String? = nil,
             batchText: String? = nil,
-            audioData: Data? = nil
+            audioData: Data? = nil,
+            historyStatusSeeded: Bool = false
         ) {
             self.proposedTerms = proposedTerms
             self.needsFastPass = needsFastPass
@@ -125,6 +128,7 @@ extension DictationSessionCoordinator {
             self.rtText = rtText
             self.batchText = batchText
             self.audioData = audioData
+            self.historyStatusSeeded = historyStatusSeeded
         }
     }
 
@@ -134,7 +138,7 @@ extension DictationSessionCoordinator {
         options: HotwordScheduleOptions = HotwordScheduleOptions()
     ) {
         let config = configProvider()
-        let hasSink = onHotwordsExtracted != nil || onHotwordsRetired != nil
+        let hasSink = onVocabularyDecisionApplied != nil || onHotwordsExtracted != nil || onHotwordsRetired != nil
             || onVocabularyCorrectionLearned != nil || onHistoryDecisionUpdated != nil
         guard config.llmEnabled, let postProcessor, hasSink else { return }
         guard claimToken(&shadowOwnerTokens, token) else { return }
@@ -143,6 +147,9 @@ extension DictationSessionCoordinator {
                 terms: vocabularyProvider?() ?? [],
                 mappings: vocabularyMappingsProvider?() ?? []
             )
+        let retainedAudio: Data? = config.decisionRoute == .googleNative
+            ? MagpieCleanupClient.usableAudioData(from: options.audioData)
+            : nil
         let baseRequest = HotwordExtractionRequest(
             rtText: options.rtText,
             batchText: options.batchText,
@@ -152,13 +159,14 @@ extension DictationSessionCoordinator {
             correction: nil,
             didUserEdit: false,
             needsFastPass: options.needsFastPass,
-            audioData: options.audioData,
+            audioData: retainedAudio,
             postProcessor: postProcessor,
             config: config,
             vocabularySnapshot: vocabSnapshot,
             existing: vocabularyProvider?() ?? vocabSnapshot.terms,
             mappings: vocabularyMappingsProvider?() ?? vocabSnapshot.mappings,
             historyEntryID: options.historyEntryID,
+            decisionCB: onVocabularyDecisionApplied,
             hotwordCB: onHotwordsExtracted,
             retiredCB: onHotwordsRetired,
             correctionCB: onVocabularyCorrectionLearned,
@@ -169,7 +177,7 @@ extension DictationSessionCoordinator {
             Self.launchHotwordTask(baseRequest)
             return
         }
-        if let entryID = options.historyEntryID {
+        if !options.historyStatusSeeded, let entryID = options.historyEntryID {
             onHistoryDecisionUpdated?(entryID, [], [], "观察编辑中…")
         }
         hooks.observe(observation) { [baseRequest] result in
@@ -207,6 +215,7 @@ extension DictationSessionCoordinator {
                 existing: base.existing,
                 mappings: base.mappings,
                 historyEntryID: base.historyEntryID,
+                decisionCB: base.decisionCB,
                 hotwordCB: base.hotwordCB,
                 retiredCB: base.retiredCB,
                 correctionCB: base.correctionCB,
@@ -252,9 +261,16 @@ extension DictationSessionCoordinator {
         let outcome = await req.postProcessor.evaluatePostEdit(decisionReq, config: req.config)
         guard !Task.isCancelled else { return }
         await MainActor.run {
-            for approved in outcome.approvedCorrections { req.correctionCB?(approved) }
-            if !outcome.keptTerms.isEmpty { req.hotwordCB?(outcome.keptTerms) }
-            if !outcome.retiredTerms.isEmpty { req.retiredCB?(outcome.retiredTerms) }
+            let hasMutations = !outcome.approvedCorrections.isEmpty
+                || !outcome.keptTerms.isEmpty
+                || !outcome.retiredTerms.isEmpty
+            if hasMutations, let decisionCB = req.decisionCB {
+                decisionCB(outcome)
+            } else {
+                for approved in outcome.approvedCorrections { req.correctionCB?(approved) }
+                if !outcome.keptTerms.isEmpty { req.hotwordCB?(outcome.keptTerms) }
+                if !outcome.retiredTerms.isEmpty { req.retiredCB?(outcome.retiredTerms) }
+            }
             let summary = Self.formatDecisionSummary(candidates: prepared.candidates, outcome: outcome)
             req.statusCB?("上次提取：\(summary)")
             if let entryID = req.historyEntryID {

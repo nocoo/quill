@@ -73,7 +73,7 @@ public struct AudioLoudnessNormalizer: Sendable, Equatable {
         guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0 else {
             return NormalizedAudioFrame(samples: samples, postRMS: 0, isSpeech: false)
         }
-        let filtered = applyHighPassFilter(samples, sampleRate: sampleRate)
+        var filtered = applyHighPassFilter(samples, sampleRate: sampleRate)
         let dt = Double(samples.count) / sampleRate
         updateNoiseFloor(frameRMS: filtered.rms, dt: dt)
 
@@ -91,12 +91,12 @@ public struct AudioLoudnessNormalizer: Sendable, Equatable {
         let prevTotalGain = currentGain * expanderGain
         updateGains(frameRMS: filtered.rms, isSpeech: isSpeech, dt: dt)
         let nextTotalGain = currentGain * expanderGain
-        let rendered = renderSoftLimited(filtered.samples, fromGain: prevTotalGain, toGain: nextTotalGain)
-        return NormalizedAudioFrame(samples: rendered.samples, postRMS: rendered.rms, isSpeech: isSpeech)
+        let postRMS = renderSoftLimitedInPlace(&filtered.samples, fromGain: prevTotalGain, toGain: nextTotalGain)
+        return NormalizedAudioFrame(samples: filtered.samples, postRMS: postRMS, isSpeech: isSpeech)
     }
 
     private struct FilteredFrame {
-        let samples: [Float]
+        var samples: [Float]
         let rms: Float
         let peak: Float
     }
@@ -181,23 +181,22 @@ public struct AudioLoudnessNormalizer: Sendable, Equatable {
         expanderGain += (targetExpander - expanderGain) * closeCoeff
     }
 
-    private func renderSoftLimited(
-        _ samples: [Float],
+    private func renderSoftLimitedInPlace(
+        _ samples: inout [Float],
         fromGain: Float,
         toGain: Float
-    ) -> (samples: [Float], rms: Float) {
-        var out = [Float](repeating: 0, count: samples.count)
-        let step = (toGain - fromGain) / Float(samples.count)
+    ) -> Float {
+        let count = samples.count
+        let step = (toGain - fromGain) / Float(count)
         var gain = fromGain
         var sumSq = 0.0
-        for idx in 0..<samples.count {
+        for idx in 0..<count {
             gain += step
-            let scaled = samples[idx] * gain
-            let limited = Self.softLimit(scaled)
-            out[idx] = limited
+            let limited = Self.softLimit(samples[idx] * gain)
+            samples[idx] = limited
             sumSq += Double(limited) * Double(limited)
         }
-        return (out, Float(sqrt(sumSq / Double(samples.count))))
+        return Float(sqrt(sumSq / Double(count)))
     }
 
     public static func softLimit(_ sample: Float) -> Float {

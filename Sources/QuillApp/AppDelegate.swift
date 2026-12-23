@@ -28,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var activeSettingsVM: SettingsViewModel?
     var lastHotwordStatusText: String = "暂无提取记录"
     var isAuditingVocabulary = false
+    var autoAuditFailureCount = 0
+    var nextAutoAuditAllowedUptime: TimeInterval = 0
+    var magpieReachableCache: MagpieReachabilityCache?
+    var permissionPollIntervalSeconds: Double = 0
     var elapsedTimer: DispatchSourceTimer?
     var audioSessionStartUptime: TimeInterval = 0
     var activeCaptureGeneration: UInt64 = 0
@@ -38,9 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var finishGeneration: UInt64 = 0
     var pendingPCMFrames: [Data] = []
     var isAudioRunning = false
+    var activeCaptureRecordedWAV = false
     var audioCaptureReady = false
     var didPlayStartCueForCapture = false
-    private var configDirWatcher: ConfigDirectoryWatcher?
+    let historyIOQueue = DispatchQueue(label: "ai.hexly.quill.history.io", qos: .userInitiated)
+    var configDirWatcher: ConfigDirectoryWatcher?
     private var inputDeviceWatcher: InputDeviceWatcher?
     var appActivationObserver: NSObjectProtocol?
     var sleepObserver: NSObjectProtocol?
@@ -63,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         refreshSnapshotCache()
         backfillHotwordHitsIfNeeded()
+        reconcileRecordingsIfNeeded()
         audioMuteAdapter.onRestoreFailed = { [weak self] in
             guard let self else { return }
             _ = self.coordinator.islandVM.showFeedback(
@@ -78,10 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pool = warmPool
         Task { [weak self] in
             await pool.setStatusObserver { [weak self] status in
-                Task { @MainActor in
-                    self?.warmStatus = status
-                    self?.refreshTelemetryUI()
-                }
+                Task { @MainActor in self?.warmStatus = status; self?.refreshTelemetryUI() }
             }
         }
         setupStatusBarItem()
@@ -204,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audioCueAdapter.stopAll()
         historyAudioPlayer.stop()
         postInsertEditObserver.cancelAll()
+        historyIOQueue.sync {}
         islandController.shutdown()
         menuBarController?.dismiss()
         audioAdapter.abort()
@@ -273,10 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activeCaptureGeneration = 0
         finishGeneration &+= 1
         let myGen = finishGeneration
-        let mode = coordinator.activeEngineMode
-        let cfg = snapshotCache.config()
-        let needsWAV = mode == .batchOnly || mode == .hybrid
-            || cfg.historyLimit > 0 || cfg.decisionRoute == .googleNative
+        let needsWAV = activeCaptureRecordedWAV
+        activeCaptureRecordedWAV = false
         let summary = audioAdapter.finish(includeWAV: needsWAV)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
@@ -334,115 +337,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.presentFinishOutcome(outcome)
             self.prewarmRealtimeIfNeeded()
         }
-    }
-}
-
-final class ConfigDirectoryWatcher: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "ai.hexly.quill.config.watch", qos: .utility)
-    private let ioQueue = DispatchQueue(label: "ai.hexly.quill.config.io", qos: .utility)
-    private let directoryPath: String
-    private let store: FileLockAndAtomicStore
-    private let snapshotCache: AppSnapshotCache
-    private let onChanged: @MainActor (Bool) -> Void
-    private var source: DispatchSourceFileSystemObject?
-    private var pendingItem: DispatchWorkItem?
-    private var stopped = false
-
-    init?(
-        directoryPath: String,
-        store: FileLockAndAtomicStore,
-        snapshotCache: AppSnapshotCache,
-        onChanged: @escaping @MainActor (Bool) -> Void
-    ) {
-        self.directoryPath = directoryPath
-        self.store = store
-        self.snapshotCache = snapshotCache
-        self.onChanged = onChanged
-    }
-
-    func start() {
-        queue.async { [weak self] in
-            guard let self, !self.stopped, self.source == nil else { return }
-            let fd = open(self.directoryPath, O_EVTONLY)
-            guard fd >= 0 else { return }
-            let fsSource = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: fd,
-                eventMask: [.write, .rename],
-                queue: self.queue
-            )
-            fsSource.setEventHandler { [weak self] in
-                self?.scheduleReloadLocked()
-            }
-            fsSource.setCancelHandler {
-                close(fd)
-            }
-            self.source = fsSource
-            fsSource.resume()
-        }
-    }
-
-    func stop() {
-        queue.sync {
-            stopped = true
-            pendingItem?.cancel()
-            pendingItem = nil
-            source?.cancel()
-            source = nil
-        }
-    }
-
-    private func scheduleReloadLocked() {
-        guard !stopped else { return }
-        pendingItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, !self.stopped else { return }
-            self.pendingItem = nil
-            self.ioQueue.async { [weak self] in
-                guard let self else { return }
-                let nextCfg = try? self.store.loadConfig()
-                let nextVocab = try? self.store.loadVocabulary()
-                self.queue.async { [weak self] in
-                    guard let self, !self.stopped else { return }
-                    var configChanged = false
-                    var vocabChanged = false
-                    if let nextCfg, nextCfg != self.snapshotCache.config() {
-                        self.snapshotCache.setConfig(nextCfg)
-                        configChanged = true
-                    }
-                    if let nextVocab, nextVocab != self.snapshotCache.vocabulary() {
-                        self.snapshotCache.setVocabulary(nextVocab)
-                        vocabChanged = true
-                    }
-                    guard configChanged || vocabChanged else { return }
-                    let callback = self.onChanged
-                    let cfgChanged = configChanged
-                    Task { @MainActor in callback(cfgChanged) }
-                }
-            }
-        }
-        pendingItem = item
-        queue.asyncAfter(deadline: .now() + .milliseconds(50), execute: item)
-    }
-}
-
-final class AppSnapshotCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedConfig = QuillConfig()
-    private var storedVocabulary = HotwordVocabulary()
-
-    func config() -> QuillConfig {
-        lock.withLock { storedConfig }
-    }
-
-    func setConfig(_ config: QuillConfig) {
-        lock.withLock { storedConfig = config }
-    }
-
-    func vocabulary() -> HotwordVocabulary {
-        lock.withLock { storedVocabulary }
-    }
-
-    func setVocabulary(_ vocabulary: HotwordVocabulary) {
-        lock.withLock { storedVocabulary = vocabulary }
     }
 }

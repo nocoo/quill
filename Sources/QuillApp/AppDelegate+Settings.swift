@@ -108,16 +108,20 @@ extension AppDelegate {
         historyAudioPlayer.stop()
         audioSessionStartUptime = ProcessInfo.processInfo.systemUptime
         coordinator.islandVM.noAudioWarning = false
-        let cfg = snapshotCache.config()
-        let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid
-            || cfg.historyLimit > 0 || cfg.decisionRoute == .googleNative
+        let cfg = coordinator.activeTurnConfig ?? snapshotCache.config()
+        let needsWAV = Self.needsWAVRecording(for: cfg)
+        let emitRealtime = cfg.engineMode != .batchOnly
+        let wavCap = Self.wavByteCap(for: cfg)
         let callbacks = makeAudioCallbacks()
         isAudioRunning = true
+        activeCaptureRecordedWAV = needsWAV
         resetCaptureReadiness()
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         let gen = audioAdapter.start(
             recordWAV: needsWAV,
+            emitRealtimeChunks: emitRealtime,
+            maxWAVBytes: wavCap,
             microphoneMode: cfg.microphoneMode,
             selectedMicrophoneUID: cfg.selectedMicrophoneUID,
             callbacks: callbacks
@@ -276,6 +280,7 @@ extension AppDelegate {
                 if self.coordinator.currentShortcutState != .idle {
                     self.handleShortcut(.escapeDown(isAutoRepeat: false))
                 } else {
+                    self.stopTimers()
                     self.audioAdapter.abort()
                     self.audioMuteAdapter.restoreIfNeeded()
                     self.isAudioRunning = false
@@ -307,29 +312,6 @@ extension AppDelegate {
         activeSettingsVM?.refreshLaunchAtLogin()
         activeSettingsVM?.refreshRemoteStatus()
         if settingsWindow != nil { activeSettingsVM?.refreshMagpieStatus() }
-    }
-
-    func syncPermissionPollTimer(snapshot: PermissionsSnapshot? = nil) {
-        let snap = snapshot ?? permissionsAdapter.snapshot()
-        let needsPoll = (activeSettingsVM != nil && !snap.isFullyReady && !snap.needsRestartForInsertion)
-            || !snap.canInterceptGlobalHotkey
-        if !needsPoll {
-            stopPermissionPollTimer()
-            return
-        }
-        guard permissionPollTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.refreshPermissionsAndReattach() }
-        }
-        permissionPollTimer = timer
-        timer.resume()
-    }
-
-    func stopPermissionPollTimer() {
-        permissionPollTimer?.cancel()
-        permissionPollTimer = nil
     }
 
     func cancelChordTimer() {
@@ -372,7 +354,7 @@ extension AppDelegate {
             syncPermissionPollTimer()
             return
         }
-        let vm = makePopulatedSettingsVM()
+        let vm = makePopulatedSettingsVM(eagerLoadHistory: tab == .history)
         vm.selectedTab = tab
         let content = SettingsRootView(
             vm: vm,
@@ -394,7 +376,9 @@ extension AppDelegate {
             onBecomeKey: { [weak self] in
                 guard let self else { return }
                 self.refreshPermissionsAndReattach()
-                self.activeSettingsVM?.refreshHistory()
+                if self.activeSettingsVM?.selectedTab == .history {
+                    self.activeSettingsVM?.refreshHistory()
+                }
                 self.activeSettingsVM?.refreshLaunchAtLogin()
                 self.activeSettingsVM?.refreshRemoteStatus()
                 self.activeSettingsVM?.refreshMagpieStatus()
@@ -414,48 +398,36 @@ extension AppDelegate {
         syncPermissionPollTimer()
     }
 
-    func makePopulatedSettingsVM() -> SettingsViewModel {
+    func makePopulatedSettingsVM(eagerLoadHistory: Bool = false) -> SettingsViewModel {
         refreshSnapshotCache()
         if let activeSettingsVM {
             activeSettingsVM.reload()
+            if eagerLoadHistory { activeSettingsVM.ensureHistoryLoaded() }
             return activeSettingsVM
         }
-        let vm = makeSettingsViewModel()
+        let vm = makeSettingsViewModel(eagerLoadHistory: eagerLoadHistory)
         activeSettingsVM = vm
         refreshTelemetryUI()
         vm.updateHotwordStatus(lastHotwordStatusText)
         return vm
     }
 
-    func makeSettingsViewModel() -> SettingsViewModel {
+    func makeSettingsViewModel(eagerLoadHistory: Bool = false) -> SettingsViewModel {
         let capturedCreds = credentialStore
         let capturedNetwork = networkAdapter
         let capturedAdapter = pasteboardAdapter
         let vm = SettingsViewModel(
             store: store,
             permissionsReader: { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.permissionsAdapter.snapshot() ?? PermissionsSnapshot(
-                        microphone: .notDetermined,
-                        accessibilityTrusted: false,
-                        postEventAccess: false,
-                        hotkeyBackend: .unavailable
-                    )
-                }
+                self?.readPermissionsSnapshot() ?? PermissionsSnapshot(
+                    microphone: .notDetermined,
+                    accessibilityTrusted: false,
+                    postEventAccess: false,
+                    hotkeyBackend: .unavailable
+                )
             },
-            micRequester: { [weak self] in
-                Task { @MainActor in
-                    self?.permissionsAdapter.requestMicrophoneAccess { _ in
-                        self?.activeSettingsVM?.refreshPermissions()
-                    }
-                }
-            },
-            axPrompter: { [weak self] in
-                Task { @MainActor in
-                    self?.permissionsAdapter.promptAccessibilityTrust()
-                    self?.syncPermissionPollTimer()
-                }
-            },
+            micRequester: { [weak self] in self?.requestMicrophonePermission() },
+            axPrompter: { [weak self] in self?.promptAccessibilityPermission() },
             openSettings: { [weak self] action in
                 Task { @MainActor in self?.permissionsAdapter.openPrivacyPane(action) }
             },
@@ -471,11 +443,36 @@ extension AppDelegate {
             },
             hotwordStore: store,
             historyStore: store,
-            onConfigUpdated: { [weak self] cfg in self?.snapshotCache.setConfig(cfg) },
-            onVocabularyUpdated: { [weak self] vocab in self?.snapshotCache.setVocabulary(vocab) },
-            microphonesReader: { [weak self] in self?.readCombinedMicrophones() ?? [] }
+            onConfigUpdated: { [weak self] cfg in
+                self?.snapshotCache.setConfig(cfg)
+                self?.magpieReachableCache = nil
+            },
+            onVocabularyUpdated: { [weak self] vocab in
+                self?.snapshotCache.setVocabulary(vocab)
+            },
+            microphonesReader: { [weak self] in self?.readCombinedMicrophones() ?? [] },
+            eagerLoadHistory: eagerLoadHistory
         )
         attachSystemHooks(to: vm)
         return vm
+    }
+
+    nonisolated private func readPermissionsSnapshot() -> PermissionsSnapshot {
+        MainActor.assumeIsolated { permissionsAdapter.snapshot() }
+    }
+
+    nonisolated private func requestMicrophonePermission() {
+        Task { @MainActor [weak self] in
+            self?.permissionsAdapter.requestMicrophoneAccess { _ in
+                self?.activeSettingsVM?.refreshPermissions()
+            }
+        }
+    }
+
+    nonisolated private func promptAccessibilityPermission() {
+        Task { @MainActor [weak self] in
+            self?.permissionsAdapter.promptAccessibilityTrust()
+            self?.syncPermissionPollTimer()
+        }
     }
 }

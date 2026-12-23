@@ -48,6 +48,7 @@ public final class DictationSessionCoordinator {
     let vocabularySnapshotProvider: (@Sendable () -> HotwordVocabulary)?
     let triggerCommandExecutor: (any TriggerCommandExecuting)?
     public var onDictationCommitted: (@MainActor (String) -> Void)?
+    public var onVocabularyDecisionApplied: (@MainActor (PostEditDecisionOutcome) -> Void)?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
     public var onHotwordsRetired: (@MainActor ([VocabularyRetirementSuggestion]) -> Void)?
     public var onVocabularyCorrectionLearned: (@MainActor (VocabularyMapping) -> Void)?
@@ -59,6 +60,7 @@ public final class DictationSessionCoordinator {
     public var onAutoStopTriggered: (@MainActor () -> Void)?
     public var postInsertHooks: PostInsertObservationHooks?
     var endpointDetector = SpeechEndpointDetector()
+    public private(set) var activeTurnConfig: QuillConfig?
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
         -> any RealtimeDictationClient
@@ -224,7 +226,9 @@ extension DictationSessionCoordinator {
         passesSpeechGate: Bool = true,
         pcmByteCount: Int = 0
     ) async -> InsertionOutcome {
-        stashSessionAudio(wavData, forToken: realtimeSessionToken)
+        let entryToken = realtimeSessionToken
+        stashSessionAudio(wavData, forToken: entryToken)
+        defer { pendingAudioByToken.removeValue(forKey: entryToken) }
         switch activeEngineMode {
         case .rtOnly:
             return await finishRealtimeOnlySession(
@@ -285,12 +289,8 @@ extension DictationSessionCoordinator {
 
     private func shouldIgnoreSkipWait(event: ShortcutEvent, hasPreview: Bool) -> Bool {
         guard case .refining(let isCommand) = shortcutController.state,
-              Self.isSkipWaitEvent(event) else {
-            return false
-        }
-        if activeCommandContext != nil || isCommand {
-            return true
-        }
+              Self.isSkipWaitEvent(event) else { return false }
+        if activeCommandContext != nil || isCommand { return true }
         return hasPreview && claimedInsertTokens.contains(realtimeSessionToken)
     }
 
@@ -298,14 +298,17 @@ extension DictationSessionCoordinator {
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()
+            activeTurnConfig = cfg
             let mode = cfg.engineMode
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
             islandVM.isLocalOnly = mode == .batchOnly
             islandVM.isConnecting = mode == .rtOnly || mode == .hybrid
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
+            if activeTurnConfig == nil { activeTurnConfig = cfg }
             beginConfiguredSession(isLatched: false)
         case .latchToHandsFree:
             if activeRealtimeClient == nil && activeEngineMode != .batchOnly {
+                if activeTurnConfig == nil { activeTurnConfig = cfg }
                 beginConfiguredSession(isLatched: true)
             } else {
                 islandVM.isLatched = true
@@ -327,7 +330,7 @@ extension DictationSessionCoordinator {
 
     private func beginConfiguredSession(isLatched: Bool) {
         promotePendingCommandProbeIfPresent()
-        let config = configProvider()
+        let config = activeTurnConfig ?? configProvider()
         switch config.engineMode {
         case .rtOnly, .hybrid:
             beginRealtimeSession(config: config, mode: config.engineMode, isLatched: isLatched)
@@ -462,6 +465,7 @@ extension DictationSessionCoordinator {
         endpointDetector.reset()
         if clearSnapshot {
             capturedSnapshot = nil
+            activeTurnConfig = nil
             pendingCommandProbe = nil
             activeCommandContext = nil
             activeSessionAPIKey = ""

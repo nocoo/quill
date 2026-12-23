@@ -25,6 +25,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private var pendingPCMBytes: [UInt8] = []
     private var pendingPCMReadOffset = 0
     private var recordWAV = true
+    private var emitRealtimeChunks = true
+    private var maxWAVBytes = PCMBufferAccumulator.maxPCMByteCount
     private var totalPCMBytes = 0
     private var lightweightSpeechMs = 0.0
     private var lightweightPeakRMS: Float = 0
@@ -73,6 +75,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     @discardableResult
     func start(
         recordWAV: Bool = true,
+        emitRealtimeChunks: Bool = true,
+        maxWAVBytes: Int = PCMBufferAccumulator.maxPCMByteCount,
         microphoneMode: MicrophoneMode = .autoBuiltIn,
         selectedMicrophoneUID: String? = nil,
         callbacks: AudioCaptureCallbacks
@@ -86,6 +90,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
                 self.normalizer.seedInitialGainIfUnadapted(savedGain)
             }
             self.recordWAV = recordWAV
+            self.emitRealtimeChunks = emitRealtimeChunks
+            self.maxWAVBytes = max(0, min(maxWAVBytes, PCMBufferAccumulator.maxPCMByteCount))
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.callbacks = callbacks
             self.outboxLock.withLock { self.outbox.removeAll(keepingCapacity: true) }
@@ -134,29 +140,25 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             if self.normalizer.hasAdaptedSpeech, let activeUID = finishedUID {
                 self.rememberedGainByUID[activeUID] = self.normalizer.currentGain
             }
-            let available = self.pendingPCMBytes.count - self.pendingPCMReadOffset
+            let available = self.emitRealtimeChunks ? (self.pendingPCMBytes.count - self.pendingPCMReadOffset) : 0
             let remainingTail = available > 0 ? Data(self.pendingPCMBytes[self.pendingPCMReadOffset...]) : nil
-            let byteCount = self.recordWAV ? self.accumulator.pcmByteCount : self.totalPCMBytes
-            let usableMs = self.recordWAV ? self.accumulator.usableSpeechDurationMs : self.lightweightSpeechMs
-            let peak = self.recordWAV ? self.accumulator.peakRMS : self.lightweightPeakRMS
             let speechGate = SpeechGateEvaluator.passes(
                 hadContinuousSpeech: self.speechMonitor.hadSpeech,
-                usableSpeechDurationMs: usableMs,
-                peakRMS: peak
+                usableSpeechDurationMs: self.lightweightSpeechMs,
+                peakRMS: self.lightweightPeakRMS
             )
             let wav = includeWAV && self.recordWAV && self.accumulator.pcmByteCount > 0
                 ? self.accumulator.consumeFinalizedWAVData() : nil
-            let queuedEvents = self.drainQueuedOutboxLocked()
             summary = AudioCaptureFinishSummary(
                 passesSpeechGate: speechGate,
-                pcmByteCount: byteCount,
-                queuedEvents: queuedEvents,
+                pcmByteCount: self.totalPCMBytes,
+                queuedEvents: self.drainQueuedOutboxLocked(),
                 tailChunk: remainingTail,
                 wavData: wav
             )
             self.captureGeneration &+= 1
             self.activeGeneration = 0
-            self.resetPipelineStateLocked()
+            self.resetPipelineStateLocked(releaseBuffers: true)
             self.callbacks = nil
         }
         return summary
@@ -165,7 +167,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private func drainQueuedOutboxLocked() -> [OutboxItem] {
         outboxLock.withLock {
             let items = outbox.filter { $0.gen == activeGeneration }.map(\.item)
-            outbox.removeAll(keepingCapacity: true)
+            outbox.removeAll(keepingCapacity: false)
             return items
         }
     }
@@ -189,11 +191,11 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     func abort() {
         _ = ring.advanceSessionEpoch()
         stopConsumerTimer()
-        outboxLock.withLock { outbox.removeAll(keepingCapacity: true) }
+        outboxLock.withLock { outbox.removeAll(keepingCapacity: false) }
         consumerQueue.sync {
             self.captureGeneration &+= 1
             self.activeGeneration = 0
-            self.resetPipelineStateLocked()
+            self.resetPipelineStateLocked(releaseBuffers: true)
             self.callbacks = nil
         }
         controlQueue.async { [weak self] in
@@ -288,12 +290,24 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         let rms = Float(sqrt(sumSquares / Double(slice.count)))
         let speechRMS: Float = isSpeechFrame ? rms : 0
         if recordWAV {
-            accumulator.appendEncoded(bytes: encoded, rms: speechRMS, sampleCount: slice.count)
+            if accumulator.pcmByteCount + encoded.count <= maxWAVBytes {
+                accumulator.appendEncoded(bytes: encoded, rms: speechRMS, sampleCount: slice.count)
+            } else {
+                // Exceeded Decision-only audio cap: drop oversized WAV buffer early while keeping lightweight metrics.
+                recordWAV = false
+                accumulator = PCMBufferAccumulator(speechRMSFloor: Self.speechRMSFloor)
+            }
         }
-        pendingPCMBytes.append(contentsOf: encoded)
+        if emitRealtimeChunks {
+            pendingPCMBytes.append(contentsOf: encoded)
+        }
         totalPCMBytes += slice.count * MemoryLayout<Int16>.size
-        if emitLiveChunks { emitAvailableChunksLocked() }
-        updateSegmentTrackerLocked(sampleCount: slice.count, rms: speechRMS, allowSegmentCommit: allowSegmentCommit)
+        if emitLiveChunks && emitRealtimeChunks { emitAvailableChunksLocked() }
+        updateSegmentTrackerLocked(
+            sampleCount: slice.count,
+            rms: speechRMS,
+            allowSegmentCommit: allowSegmentCommit && emitRealtimeChunks
+        )
         if totalPCMBytes >= PCMBufferAccumulator.maxPCMByteCount {
             notifyMaxDurationIfNeeded()
         }
@@ -463,13 +477,13 @@ private extension AVAudioCaptureAdapter {
         }
     }
 
-    func resetPipelineStateLocked() {
+    func resetPipelineStateLocked(releaseBuffers: Bool = false) {
         engineEpoch &+= 1
         analyzer.reset()
         normalizer.reset()
         resampler = LinearPCMResampler(targetSampleRate: 16_000)
         accumulator = PCMBufferAccumulator(speechRMSFloor: Self.speechRMSFloor)
-        pendingPCMBytes.removeAll(keepingCapacity: true)
+        pendingPCMBytes.removeAll(keepingCapacity: !releaseBuffers)
         pendingPCMReadOffset = 0
         totalPCMBytes = 0
         lightweightSpeechMs = 0

@@ -11,7 +11,11 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
     func applyCentralStateLocked(_ state: CBManagerState) {
         switch state {
         case .poweredOn:
-            if shouldRun { startDiscoveryIfPoweredOn() }
+            if shouldRun {
+                autoConnectAttempts = 0
+                consecutiveFailures = 0
+                startDiscoveryIfPoweredOn()
+            }
         case .poweredOff, .resetting:
             cancelAllTimersLocked()
             resetPeripheralLocked()
@@ -253,6 +257,7 @@ extension RemoteBLEAudioAdapter: CBCentralManagerDelegate, CBPeripheralDelegate 
         }
         capabilities = parsed
         capabilitiesConfirmed = true
+        autoConnectAttempts = 0
         consecutiveFailures = 0
         handshakeTimeoutItem?.cancel()
         handshakeTimeoutItem = nil

@@ -96,16 +96,17 @@ struct QuillPlatformStoreTests {
         #expect(store.audioFileURL(fileName: "../bad.wav") == nil)
         #expect(throws: CocoaError(.fileReadInvalidFileName)) { _ = try store.loadHistoryAudio(fileName: "../bad.wav") }
 
-        let orphan = paths.recordingsDirectory.appendingPathComponent("20200101-000000-deadbeef.wav")
+        let staleTemp = paths.recordingsDirectory.appendingPathComponent(".rec.tmp-orphan.m4a")
         let userFile = paths.recordingsDirectory.appendingPathComponent("keep-me.txt")
-        try Data([1]).write(to: orphan)
+        try Data([1]).write(to: staleTemp)
         try Data("note".utf8).write(to: userFile)
 
         let after2 = try store.appendHistory(e2, audioData: wav2)
         let file2 = try #require(after2.first?.audioFileName)
         let url2 = try #require(store.audioFileURL(fileName: file2))
-        #expect(!FileManager.default.fileExists(atPath: orphan.path))
-        #expect(FileManager.default.fileExists(atPath: userFile.path))
+        try store.reconcileRecordings()
+        let tempExists = FileManager.default.fileExists(atPath: staleTemp.path)
+        #expect(!tempExists && FileManager.default.fileExists(atPath: userFile.path))
 
         let after3 = try store.appendHistory(e3, audioData: wav3)
         let file3 = try #require(after3.first?.audioFileName)

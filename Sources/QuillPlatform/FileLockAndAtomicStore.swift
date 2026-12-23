@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import QuillCore
 
 public final class FileLockAndAtomicStore:
@@ -8,14 +9,19 @@ public final class FileLockAndAtomicStore:
     HotwordStoreProviding,
     HistoryStoreProviding {
     public let paths: QuillPaths
-    private let encoder: JSONEncoder
+    private let configEncoder: JSONEncoder
+    private let compactEncoder: JSONEncoder
     private let decoder: JSONDecoder
+    private let clearEpoch = OSAllocatedUnfairLock(initialState: UInt64(0))
 
     public init(paths: QuillPaths) {
         self.paths = paths
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        self.encoder = encoder
+        let configEncoder = JSONEncoder()
+        configEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        self.configEncoder = configEncoder
+        let compactEncoder = JSONEncoder()
+        compactEncoder.outputFormatting = [.sortedKeys]
+        self.compactEncoder = compactEncoder
         self.decoder = JSONDecoder()
     }
 
@@ -32,7 +38,7 @@ public final class FileLockAndAtomicStore:
         guard let url = audioFileURL(fileName: fileName) else {
             throw CocoaError(.fileReadInvalidFileName)
         }
-        return try Data(contentsOf: url)
+        return try HistoryAudioCodec.decodeToWAV(fileURL: url)
     }
 
     public func loadConfig() throws -> QuillConfig {
@@ -43,13 +49,16 @@ public final class FileLockAndAtomicStore:
 
     public func updateConfig(_ transform: (inout QuillConfig) throws -> Void) throws -> QuillConfig {
         try withExclusiveLock {
-            var config = try loadConfigUnlocked()
+            let previous = try loadConfigUnlocked()
+            var config = previous
             try transform(&config)
             try config.validate()
             try writeConfigUnlocked(config)
             if config.historyLimit == 0 {
-                try purgeHistoryFilesUnlocked()
-            } else {
+                if previous.historyLimit != 0 || FileManager.default.fileExists(atPath: paths.historyFile.path) {
+                    try purgeHistoryFilesUnlocked()
+                }
+            } else if config.historyLimit != previous.historyLimit {
                 try trimHistoryUnlocked(to: config.historyLimit)
             }
             return config
@@ -65,9 +74,13 @@ public final class FileLockAndAtomicStore:
     @discardableResult
     public func updateVocabulary(_ transform: (inout HotwordVocabulary) throws -> Void) throws -> HotwordVocabulary {
         try withExclusiveLock {
-            var vocab = try loadVocabularyUnlocked()
+            let original = try loadVocabularyUnlocked()
+            var vocab = original
             try transform(&vocab)
-            let data = try encoder.encode(vocab)
+            guard vocab != original || !FileManager.default.fileExists(atPath: paths.vocabularyFile.path) else {
+                return vocab
+            }
+            let data = try compactEncoder.encode(vocab)
             try writeAtomicUnlocked(data: data, to: paths.vocabularyFile, tempPrefix: ".vocabulary.tmp-")
             return vocab
         }
@@ -85,31 +98,70 @@ public final class FileLockAndAtomicStore:
         }
     }
 
+    public var currentClearEpoch: UInt64 {
+        clearEpoch.withLock { $0 }
+    }
+
     @discardableResult
     public func appendHistory(_ entry: DictationHistoryEntry, audioData: Data?) throws -> [DictationHistoryEntry] {
-        try withExclusiveLock {
+        try appendHistory(entry, audioData: audioData, expectedClearEpoch: nil)
+    }
+
+    @discardableResult
+    public func appendHistory(
+        _ entry: DictationHistoryEntry,
+        audioData: Data?,
+        expectedClearEpoch: UInt64?
+    ) throws -> [DictationHistoryEntry] {
+        let startClearEpoch = expectedClearEpoch ?? clearEpoch.withLock { $0 }
+        if clearEpoch.withLock({ $0 }) != startClearEpoch {
+            return try withExclusiveLock { try loadHistoryArchiveUnlocked().entries }
+        }
+        let initialLimit: Int = try withExclusiveLock {
+            let limit = try loadConfigUnlocked().historyLimit
+            if limit == 0 { try purgeHistoryFilesUnlocked() }
+            return limit
+        }
+        guard initialLimit > 0 else { return [] }
+
+        let stagedAudio = stageCompressedAudioOffLock(entry: entry, audioData: audioData)
+        var stagedConsumed = false
+        defer {
+            if !stagedConsumed, let stagedAudio {
+                try? FileManager.default.removeItem(at: stagedAudio.tempURL)
+            }
+        }
+        return try withExclusiveLock {
             let limit = try loadConfigUnlocked().historyLimit
             guard limit > 0 else {
                 try purgeHistoryFilesUnlocked()
                 return []
             }
-            var storedEntry = entry
-            if let audioData, audioData.count > DictationHistoryEntry.wavHeaderBytes {
-                let candidate = storedEntry.audioFileName
-                    ?? DictationHistoryEntry.makeAudioFileName(createdAt: storedEntry.createdAt, id: storedEntry.id)
-                if saveAudioUnlocked(audioData, fileName: candidate) {
-                    storedEntry.audioFileName = candidate
-                    storedEntry.audioDurationSeconds = storedEntry.audioDurationSeconds
-                        ?? DictationHistoryEntry.wavDurationSeconds(for: audioData)
-                } else {
-                    storedEntry.audioFileName = nil
-                    storedEntry.audioDurationSeconds = nil
-                }
+            if clearEpoch.withLock({ $0 }) != startClearEpoch {
+                return try loadHistoryArchiveUnlocked().entries
             }
+            // Load the existing archive BEFORE committing audio so corrupt-index recovery never drops it.
             var archive = try loadHistoryArchiveUnlocked()
+            let previousAudio = archive.referencedAudioFileNames
+            var storedEntry = entry
+            let newlySavedAudio = commitAudioUnlocked(
+                entry: &storedEntry,
+                audioData: audioData,
+                staged: stagedAudio,
+                stagedConsumed: &stagedConsumed
+            )
             archive.append(storedEntry, limit: limit)
-            try writeHistoryArchiveUnlocked(archive)
-            syncRecordingsWithArchiveUnlocked(archive)
+            do {
+                try writeHistoryArchiveUnlocked(archive)
+            } catch {
+                if let newlySavedAudio {
+                    try? FileManager.default.removeItem(
+                        at: paths.recordingsDirectory.appendingPathComponent(newlySavedAudio)
+                    )
+                }
+                throw error
+            }
+            removeUnreferencedAudioUnlocked(previous: previousAudio, keeping: archive.referencedAudioFileNames)
             return archive.entries
         }
     }
@@ -123,9 +175,10 @@ public final class FileLockAndAtomicStore:
                 return []
             }
             var archive = try loadHistoryArchiveUnlocked()
+            let previousAudio = archive.referencedAudioFileNames
             if archive.replace(entry) {
                 try writeHistoryArchiveUnlocked(archive)
-                syncRecordingsWithArchiveUnlocked(archive)
+                removeUnreferencedAudioUnlocked(previous: previousAudio, keeping: archive.referencedAudioFileNames)
             }
             return archive.entries
         }
@@ -161,15 +214,23 @@ public final class FileLockAndAtomicStore:
     public func removeHistory(id: UUID) throws -> [DictationHistoryEntry] {
         try withExclusiveLock {
             var archive = try loadHistoryArchiveUnlocked()
+            let previousAudio = archive.referencedAudioFileNames
             archive.remove(id: id)
             try writeHistoryArchiveUnlocked(archive)
-            syncRecordingsWithArchiveUnlocked(archive)
+            removeUnreferencedAudioUnlocked(previous: previousAudio, keeping: archive.referencedAudioFileNames)
             return archive.entries
         }
     }
 
     public func clearHistory() throws {
         try purgeHistoryFiles()
+    }
+
+    public func reconcileRecordings() throws {
+        try withExclusiveLock {
+            // Only sweep stale staging temp files automatically; preserve unindexed recordings until explicit purge.
+            cleanTemporaryRecordingsUnlocked()
+        }
     }
 
     public func isConfigDirectoryHealthy() -> Bool {
@@ -254,63 +315,31 @@ public final class FileLockAndAtomicStore:
     }
 
     private func writeHistoryArchiveUnlocked(_ archive: DictationHistoryArchive) throws {
-        let data = try encoder.encode(archive)
+        let data = try compactEncoder.encode(archive)
         try writeAtomicUnlocked(data: data, to: paths.historyFile, tempPrefix: ".history.tmp-")
     }
 
     private func trimHistoryUnlocked(to limit: Int) throws {
-        guard FileManager.default.fileExists(atPath: paths.historyFile.path) else { return }
-        var archive = try loadHistoryArchiveUnlocked()
+        guard FileManager.default.fileExists(atPath: paths.historyFile.path),
+              let data = try? Data(contentsOf: paths.historyFile),
+              var archive = try? decoder.decode(DictationHistoryArchive.self, from: data) else {
+            return
+        }
+        let previousAudio = archive.referencedAudioFileNames
         if archive.entries.count > limit {
             archive.trim(to: limit)
             try writeHistoryArchiveUnlocked(archive)
+            removeUnreferencedAudioUnlocked(previous: previousAudio, keeping: archive.referencedAudioFileNames)
         }
-        syncRecordingsWithArchiveUnlocked(archive)
     }
 
     private func writeConfigUnlocked(_ config: QuillConfig) throws {
-        let data = try encoder.encode(config)
+        let data = try configEncoder.encode(config)
         try writeAtomicUnlocked(data: data, to: paths.configFile, tempPrefix: ".config.tmp-")
     }
 }
 
-private extension FileLockAndAtomicStore {
-    func saveAudioUnlocked(_ data: Data, fileName: String) -> Bool {
-        guard DictationHistoryEntry.isSafeAudioFileName(fileName) else { return false }
-        do {
-            try paths.ensureRecordingsDirectoryExists()
-            let destination = paths.recordingsDirectory.appendingPathComponent(fileName)
-            try writeAtomicUnlocked(
-                data: data,
-                to: destination,
-                inDirectory: paths.recordingsDirectory,
-                tempPrefix: ".rec.tmp-"
-            )
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    func syncRecordingsWithArchiveUnlocked(_ archive: DictationHistoryArchive) {
-        let manager = FileManager.default
-        guard manager.fileExists(atPath: paths.recordingsDirectory.path),
-              let items = try? manager.contentsOfDirectory(
-                at: paths.recordingsDirectory,
-                includingPropertiesForKeys: nil
-              ) else {
-            return
-        }
-        let keep = archive.referencedAudioFileNames
-        for item in items {
-            let name = item.lastPathComponent
-            let isManagedAudio = DictationHistoryEntry.isSafeAudioFileName(name) || name.hasPrefix(".rec.tmp-")
-            if isManagedAudio && !keep.contains(name) {
-                try? manager.removeItem(at: item)
-            }
-        }
-    }
-
+extension FileLockAndAtomicStore {
     func writeAtomicUnlocked(
         data: Data,
         to destination: URL,
@@ -349,6 +378,7 @@ private extension FileLockAndAtomicStore {
     }
 
     func purgeHistoryFilesUnlocked() throws {
+        clearEpoch.withLock { $0 &+= 1 }
         let manager = FileManager.default
         let items = try manager.contentsOfDirectory(at: paths.configDirectory, includingPropertiesForKeys: nil)
         for item in items {
@@ -357,6 +387,6 @@ private extension FileLockAndAtomicStore {
                 try manager.removeItem(at: item)
             }
         }
-        syncRecordingsWithArchiveUnlocked(DictationHistoryArchive())
+        purgeManagedRecordingsUnlocked()
     }
 }

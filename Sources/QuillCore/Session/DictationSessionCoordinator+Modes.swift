@@ -450,28 +450,29 @@ extension DictationSessionCoordinator {
         }
         let audioData = takeSessionAudio(forToken: payload.resolvedToken)
         resetActiveSessionState()
+        let observation = (outcome == .insertedAX || outcome == .pastedHID)
+            ? PostInsertObservationRequest(insertedText: text, snapshot: captured)
+            : nil
         let entryID = recordSessionHistory(
             finalText: text,
             outcome: outcome,
-            trace: effectiveTrace,
+            trace: effectiveTrace.withObservePostEdit(observation != nil),
             audioData: audioData
         )
         presentInsertionFeedback(outcome: outcome, text: text, partialWarning: payload.partialWarning)
-        let inserted = outcome == .insertedAX || outcome == .pastedHID
-        let observation = inserted ? PostInsertObservationRequest(insertedText: text, snapshot: captured) : nil
-        scheduleHotwordExtraction(
-            from: text,
-            token: payload.resolvedToken,
-            options: HotwordScheduleOptions(
-                proposedTerms: payload.proposedTerms,
-                needsFastPass: payload.needsFastPass,
-                historyEntryID: entryID,
-                observation: observation,
-                rtText: effectiveTrace.realtimeText,
-                batchText: effectiveTrace.batchText,
-                audioData: audioData
-            )
+        let seeded = entryID != nil && observation != nil
+            && (onHistoryRecorded != nil || onHistoryRecordedWithAudio != nil)
+        let scheduleOpts = HotwordScheduleOptions(
+            proposedTerms: payload.proposedTerms,
+            needsFastPass: payload.needsFastPass,
+            historyEntryID: entryID,
+            observation: observation,
+            rtText: effectiveTrace.realtimeText,
+            batchText: effectiveTrace.batchText,
+            audioData: audioData,
+            historyStatusSeeded: seeded
         )
+        scheduleHotwordExtraction(from: text, token: payload.resolvedToken, options: scheduleOpts)
         return outcome
     }
 }

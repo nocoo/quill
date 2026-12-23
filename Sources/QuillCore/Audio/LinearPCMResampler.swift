@@ -23,6 +23,8 @@ public struct LinearPCMResampler: Sendable {
 
         let step = sampleRate / targetSampleRate
         guard step > 0, pendingSamples.count >= 2 else { return output }
+        let estimated = max(0, Int((Double(pendingSamples.count) - sourcePosition) / step) + 1)
+        output.reserveCapacity(output.count + estimated)
 
         while sourcePosition + 1.0 < Double(pendingSamples.count) {
             let index = Int(sourcePosition)

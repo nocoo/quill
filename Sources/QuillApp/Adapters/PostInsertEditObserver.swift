@@ -7,7 +7,7 @@ import QuillCore
 @MainActor
 final class PostInsertEditObserver {
     private static let settleDelayNs: UInt64 = 120_000_000
-    private static let pollIntervalNs: UInt64 = 400_000_000
+    private static let pollIntervalNs: UInt64 = 500_000_000
     private static let editIdleSeconds: TimeInterval = 2.0
     private static let maxWindowSeconds: TimeInterval = 10.0
     private static let maxDirectValueChars = 16_000
@@ -18,6 +18,9 @@ final class PostInsertEditObserver {
         let completion: @MainActor (PostInsertObservationResult) -> Void
         var anchor: PostInsertAnchor?
         var latestSpan: String
+        var lastObservedText: String = ""
+        var hasEdited = false
+        var lastEditTime: TimeInterval = 0
         var targetPID: pid_t = 0
         var targetWindowToken: String?
         var targetElementHash: CFHashCode = 0
@@ -100,30 +103,51 @@ final class PostInsertEditObserver {
         session.targetElementHash = initial.elementHash
 
         let startTime = ProcessInfo.processInfo.systemUptime
-        var hasEdited = false
-        var lastEditTime = startTime
+        session.lastObservedText = initial.text
+        session.hasEdited = false
+        session.lastEditTime = startTime
         while !Task.isCancelled && !session.completed {
             try? await Task.sleep(nanoseconds: Self.pollIntervalNs)
             guard !Task.isCancelled, !session.completed else { return }
             let now = ProcessInfo.processInfo.systemUptime
             if now - startTime >= Self.maxWindowSeconds { break }
             guard let live = readMatchingFieldText(for: session) else { break }
-            switch anchor.extractCurrentSpan(from: live.text) {
-            case .cleared, .lost:
-                finish(session)
+            if !handlePollSample(liveText: live.text, now: now, anchor: anchor, session: session) {
                 return
-            case .span(let span):
-                if span != session.latestSpan {
-                    session.latestSpan = span
-                    hasEdited = true
-                    lastEditTime = now
-                } else if hasEdited && now - lastEditTime >= Self.editIdleSeconds {
-                    finish(session)
-                    return
-                }
             }
         }
         finish(session)
+    }
+
+    private func handlePollSample(
+        liveText: String,
+        now: TimeInterval,
+        anchor: PostInsertAnchor,
+        session: ActiveSession
+    ) -> Bool {
+        if liveText == session.lastObservedText {
+            if session.hasEdited && now - session.lastEditTime >= Self.editIdleSeconds {
+                finish(session)
+                return false
+            }
+            return true
+        }
+        session.lastObservedText = liveText
+        switch anchor.extractCurrentSpan(from: liveText) {
+        case .cleared, .lost:
+            finish(session)
+            return false
+        case .span(let span):
+            if span != session.latestSpan {
+                session.latestSpan = span
+                session.hasEdited = true
+                session.lastEditTime = now
+            } else if session.hasEdited && now - session.lastEditTime >= Self.editIdleSeconds {
+                finish(session)
+                return false
+            }
+            return true
+        }
     }
 
     private func finish(_ session: ActiveSession) {

@@ -141,6 +141,19 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
         return true
     }
 
+    public static func isGeneratedAudioFileName(_ name: String) -> Bool {
+        guard isSafeAudioFileName(name) else { return false }
+        let stem = String(name.dropLast(4))
+        let bytes = Array(stem.utf8)
+        // Format: YYYYMMDD-HHMMSS-<8 lowercase hex chars> (24 ASCII chars).
+        guard bytes.count == 24, bytes[8] == 0x2D, bytes[15] == 0x2D else { return false }
+        let isDigit: (UInt8) -> Bool = { $0 >= 0x30 && $0 <= 0x39 }
+        let isLowerHex: (UInt8) -> Bool = { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+        return bytes[0..<8].allSatisfy(isDigit)
+            && bytes[9..<15].allSatisfy(isDigit)
+            && bytes[16..<24].allSatisfy(isLowerHex)
+    }
+
     public static func wavDurationSeconds(for wavData: Data) -> Double? {
         guard wavData.count > wavHeaderBytes else { return nil }
         let pcmBytes = Double(wavData.count - wavHeaderBytes)

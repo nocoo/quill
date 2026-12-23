@@ -7,7 +7,6 @@ import QuillPlatform
 let paths = QuillPaths.resolve()
 let store = FileLockAndAtomicStore(paths: paths)
 let credStore = LarkyCredentialStore(isTestMode: paths.isTestMode)
-let network = EphemeralNetworkAdapter(isTestMode: paths.isTestMode)
 
 let runner = CLIRunner(
     configStore: store,
@@ -36,6 +35,7 @@ let runner = CLIRunner(
         let box = Box()
         let sem = DispatchSemaphore(value: 0)
         let creds = credStore.resolve(preferredBaseURL: config.larkyBaseURL)
+        let network = EphemeralNetworkAdapter(isTestMode: paths.isTestMode)
         let probeTask = Task {
             let report = await LarkyProbeService.probeRealtime(credentials: creds, transport: network)
             box.set(report)

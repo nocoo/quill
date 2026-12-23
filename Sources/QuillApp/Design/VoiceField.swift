@@ -25,7 +25,7 @@ struct VoiceField: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: timelinePaused)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: timelinePaused)) { ctx in
             let sample = motion.advance(
                 to: ctx.date,
                 phase: island.phase,
@@ -215,11 +215,11 @@ private struct WaveThreads: View, Animatable {
                     glow.opacity = 0.54 + 0.18 * Double(sample.level)
                     glow.stroke(spine, with: spectrum, lineWidth: size.height * (0.15 + 0.04 * sample.low))
                 }
-                for strand in 0...16 {
-                    let spread = CGFloat(strand) / 16
+                for strand in 0...10 {
+                    let spread = CGFloat(strand) / 10
                     let line = curve(in: size, spread: spread, reverse: reverse)
-                    context.opacity = 0.13 + 0.50 * pow(1 - Double(spread), 3.8)
-                    context.stroke(line, with: spectrum, lineWidth: strand == 0 ? 1.7 : 0.72)
+                    context.opacity = 0.13 + 0.50 * pow(1 - Double(spread), 3.4)
+                    context.stroke(line, with: spectrum, lineWidth: strand == 0 ? 1.7 : 0.78)
                 }
                 context.opacity = 0.85
                 context.stroke(spine, with: .color(.white.opacity(0.72)), lineWidth: 0.68)

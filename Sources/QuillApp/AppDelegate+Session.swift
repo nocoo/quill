@@ -151,7 +151,13 @@ extension AppDelegate {
         }
         let cfg = snapshotCache.config()
         remoteControlManager.start(config: cfg)
-        syncRemoteControlConfiguration()
+        let resolved = RemoteVoiceMappingResolver.resolve(
+            enabled: cfg.remoteControlEnabled,
+            target: cfg.remoteVoiceKeyTarget,
+            primaryShortcut: cfg.primaryShortcut
+        )
+        hotkeyAdapter.updateRemoteTriggerKeyCode(resolved?.directTriggerKeyCode)
+        syncConfirmKeyInterception()
     }
 
     func syncRemoteControlConfiguration() {
@@ -190,9 +196,13 @@ extension AppDelegate {
         vm.launchAtLoginSetter = { enabled in
             try MainActor.assumeIsolated { try LaunchAtLoginAdapter.setEnabled(enabled, isTestMode: isTestMode) }
         }
-        vm.magpieChecker = { config in
+        vm.magpieChecker = { [weak self] config in
             guard !isTestMode, config.llmEnabled else { return true }
-            return await Self.checkMagpieReachable(baseURL: config.llmBaseURL)
+            guard let self else { return false }
+            return await self.checkMagpieReachable(baseURL: config.llmBaseURL)
+        }
+        vm.onForceMagpieRefresh = { [weak self] in
+            self?.magpieReachableCache = nil
         }
         attachRemoteHooks(to: vm)
         attachHistoryHooks(to: vm)
@@ -227,17 +237,23 @@ extension AppDelegate {
         }
     }
 
-    private static func checkMagpieReachable(baseURL: String) async -> Bool {
+    private func checkMagpieReachable(baseURL: String) async -> Bool {
         let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(trimmed)/models") else { return false }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 1.5)
-        request.httpMethod = "GET"
-        do {
-            let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
-            return response is HTTPURLResponse
-        } catch {
-            return false
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = magpieReachableCache,
+           cached.url == trimmed,
+           now - cached.checkedAt < 15.0 {
+            return cached.reachable
         }
+        guard let url = URL(string: "\(trimmed)/models") else { return false }
+        let res = await networkAdapter.diagnoseHTTP(url: url, headers: [:], timeoutSeconds: 1.5)
+        let reachable = res != nil
+        magpieReachableCache = MagpieReachabilityCache(
+            url: trimmed,
+            reachable: reachable,
+            checkedAt: ProcessInfo.processInfo.systemUptime
+        )
+        return reachable
     }
 
     func attachRemoteHooks(to vm: SettingsViewModel) {

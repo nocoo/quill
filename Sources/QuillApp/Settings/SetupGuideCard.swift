@@ -93,7 +93,7 @@ struct SetupGuideCard: View {
             }
             Spacer(minLength: 8)
             Button {
-                vm.refreshMagpieStatus()
+                vm.refreshMagpieStatus(force: true)
             } label: {
                 Text(vm.isCheckingMagpie ? "检测中…" : "重新检测")
                     .frame(minWidth: 58)

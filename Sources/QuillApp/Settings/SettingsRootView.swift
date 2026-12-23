@@ -38,7 +38,7 @@ struct SettingsRootView: View {
                 if reduceTransparency {
                     QuillTheme.canvas
                 } else {
-                    WindowMaterial(material: .underWindowBackground, alwaysActive: true)
+                    WindowMaterial(material: .underWindowBackground, alwaysActive: false)
                     QuillTheme.canvas.opacity(0.46)
                 }
             }
@@ -184,7 +184,7 @@ private struct SettingsSidebar: View {
             if reduceTransparency {
                 QuillTheme.sidebar
             } else {
-                WindowMaterial(material: .sidebar, alwaysActive: true)
+                WindowMaterial(material: .sidebar, alwaysActive: false)
                 LinearGradient(
                     colors: [QuillTheme.sidebar.opacity(0.36), QuillTheme.sidebar.opacity(0.14)],
                     startPoint: .topLeading,

@@ -225,6 +225,9 @@ struct HistoryAudioAndRetranscribeTests {
 
         store.audioFiles.removeAll()
         vm.retranscribeHistoryEntry(updatedEntry)
+        for _ in 0..<40 where vm.retryingHistoryEntryIDs.contains(updatedEntry.id) {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         #expect(vm.statusMessage?.contains("读取原始录音失败") == true)
     }
 }

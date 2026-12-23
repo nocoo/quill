@@ -21,12 +21,13 @@ struct RemoteBLEAudioStatusSnapshot: Sendable, Equatable {
 }
 
 final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
-    static let scanWindowSeconds: TimeInterval = 20
+    static let scanWindowSeconds: TimeInterval = 10
     static let handshakeTimeoutSeconds: TimeInterval = 8
     static let maxPreRollFrames = 40
     static let maxPreRollAgeSeconds: TimeInterval = 0.6
     static let maxReopensPerCapture = 8
-    static let reconnectDelays: [TimeInterval] = [2, 4, 8, 15]
+    static let maxAutoScanAttempts = 2
+    static let reconnectDelays: [TimeInterval] = [4]
 
     let bleQueue = DispatchQueue(label: "ai.hexly.quill.remote.ble", qos: .userInteractive)
     private let statusLock = NSLock()
@@ -50,6 +51,8 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
     var rejectedIdentifiers = Set<UUID>()
     var shouldRun = false
     var acceptsVoiceAudio = false
+    var allowActiveScanOnce = false
+    var autoConnectAttempts = 0
     var capabilitiesRequested = false
     var capabilitiesConfirmed = false
     var capabilities = RemoteATVVCapabilities.defaultV10
@@ -90,19 +93,20 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
     func start(acceptsVoiceAudio: Bool) {
         bleQueue.async { [weak self] in
             guard let self else { return }
-            self.acceptsVoiceAudio = acceptsVoiceAudio
             guard !self.isTestMode else {
+                self.acceptsVoiceAudio = acceptsVoiceAudio
                 self.publishStatus(.disabled)
                 return
             }
             if self.shouldRun {
-                if !self.currentStatus.isReady && self.peripheral == nil {
-                    self.startDiscoveryIfPoweredOn()
-                }
+                self.applyAcceptsVoiceAudioLocked(acceptsVoiceAudio)
                 return
             }
+            self.acceptsVoiceAudio = acceptsVoiceAudio
             self.shouldRun = true
             self.consecutiveFailures = 0
+            self.autoConnectAttempts = 0
+            self.allowActiveScanOnce = false
             self.rejectedIdentifiers.removeAll()
             self.ensureCentralAndDiscover()
         }
@@ -110,11 +114,29 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
 
     func setAcceptsVoiceAudio(_ accepts: Bool) {
         bleQueue.async { [weak self] in
-            guard let self else { return }
-            self.acceptsVoiceAudio = accepts
-            if !accepts && !self.isCaptureActive {
-                self.preRollFrames.removeAll(keepingCapacity: true)
+            self?.applyAcceptsVoiceAudioLocked(accepts)
+        }
+    }
+
+    private func applyAcceptsVoiceAudioLocked(_ accepts: Bool) {
+        let changed = acceptsVoiceAudio != accepts
+        acceptsVoiceAudio = accepts
+        if !accepts && !isCaptureActive {
+            preRollFrames.removeAll(keepingCapacity: false)
+            scanTimeoutItem?.cancel()
+            scanTimeoutItem = nil
+            reconnectItem?.cancel()
+            reconnectItem = nil
+            if central?.isScanning == true {
+                central?.stopScan()
             }
+            if peripheral == nil && currentStatus.state == .searching {
+                updateStatus(state: .standby)
+            }
+        } else if accepts && changed && shouldRun && peripheral == nil && !currentStatus.isReady {
+            autoConnectAttempts = 0
+            consecutiveFailures = 0
+            ensureCentralAndDiscover()
         }
     }
 
@@ -123,6 +145,8 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
             guard let self else { return }
             self.shouldRun = false
             self.acceptsVoiceAudio = false
+            self.allowActiveScanOnce = false
+            self.autoConnectAttempts = 0
             self.endCaptureLocked(sendClose: true)
             self.cancelAllTimersLocked()
             self.central?.stopScan()
@@ -136,11 +160,26 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
         }
     }
 
+    func reconnectIfNeeded(allowActiveScan: Bool = false) {
+        bleQueue.async { [weak self] in
+            guard let self, self.shouldRun, !self.isTestMode else { return }
+            guard !self.currentStatus.isReady, self.peripheral == nil, self.central?.isScanning != true else {
+                return
+            }
+            self.consecutiveFailures = 0
+            self.autoConnectAttempts = 0
+            if allowActiveScan { self.allowActiveScanOnce = true }
+            self.ensureCentralAndDiscover()
+        }
+    }
+
     func reconnectNow() {
         bleQueue.async { [weak self] in
             guard let self, self.shouldRun, !self.isTestMode else { return }
             guard !self.currentStatus.isReady else { return }
             self.consecutiveFailures = 0
+            self.autoConnectAttempts = 0
+            self.allowActiveScanOnce = true
             self.cancelAllTimersLocked()
             self.central?.stopScan()
             if let central = self.central, let peripheral = self.peripheral, peripheral.state != .disconnected {
@@ -256,9 +295,26 @@ extension RemoteBLEAudioAdapter {
             !rejectedIdentifiers.contains(candidate.identifier)
                 && !RemoteATVVProtocol.isForeignRemoteName(candidate.name)
         }) {
+            guard autoConnectAttempts < Self.maxAutoScanAttempts else {
+                allowActiveScanOnce = false
+                if currentStatus.state != .bluetoothOff && currentStatus.state != .unauthorized {
+                    updateStatus(state: .standby)
+                }
+                return
+            }
+            autoConnectAttempts += 1
             connectLocked(candidate, using: central)
             return
         }
+        let permitScan = acceptsVoiceAudio || allowActiveScanOnce
+        guard permitScan, autoConnectAttempts < Self.maxAutoScanAttempts else {
+            allowActiveScanOnce = false
+            if currentStatus.state != .bluetoothOff && currentStatus.state != .unauthorized {
+                updateStatus(state: .standby)
+            }
+            return
+        }
+        autoConnectAttempts += 1
         updateStatus(state: .searching)
         central.scanForPeripherals(
             withServices: nil,
@@ -301,6 +357,14 @@ extension RemoteBLEAudioAdapter {
     func scheduleReconnectLocked() {
         guard shouldRun else { return }
         reconnectItem?.cancel()
+        let permitScan = acceptsVoiceAudio || allowActiveScanOnce
+        guard permitScan, autoConnectAttempts < Self.maxAutoScanAttempts else {
+            allowActiveScanOnce = false
+            if currentStatus.state != .bluetoothOff && currentStatus.state != .unauthorized {
+                updateStatus(state: .standby)
+            }
+            return
+        }
         let index = min(consecutiveFailures, Self.reconnectDelays.count - 1)
         let delay = Self.reconnectDelays[index]
         consecutiveFailures += 1

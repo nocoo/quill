@@ -76,18 +76,8 @@ extension AppDelegate {
         coordinator.onDictationCommitted = { [weak self] finalText in
             self?.recordHotwordHits(in: finalText)
         }
-        coordinator.onHotwordsExtracted = { [weak self] terms in
-            self?.mergeExtractedHotwords(terms)
-        }
-        coordinator.onHotwordsRetired = { [weak self] suggestions in
-            self?.applyHotwordRetirements(suggestions)
-        }
-        coordinator.onVocabularyCorrectionLearned = { [weak self] mapping in
-            guard let self else { return }
-            if let updated = try? self.store.updateVocabulary({ _ = $0.applyLearnedCorrection(mapping) }) {
-                self.snapshotCache.setVocabulary(updated)
-            }
-            self.activeSettingsVM?.refreshHotwords()
+        coordinator.onVocabularyDecisionApplied = { [weak self] outcome in
+            self?.applyCombinedVocabularyDecision(outcome)
         }
         coordinator.postInsertHooks = PostInsertObservationHooks(
             observe: { [weak self] req, completion in
@@ -107,19 +97,39 @@ extension AppDelegate {
         }
         coordinator.onHistoryRecordedWithAudio = { [weak self] entry, audioData in
             guard let self else { return }
-            if let updated = try? self.store.appendHistory(entry, audioData: audioData) {
-                self.activeSettingsVM?.applyHistoryEntries(updated)
+            let store = self.store
+            let storeClearEpoch = store.currentClearEpoch
+            self.enqueueHistoryMutation {
+                try store.appendHistory(entry, audioData: audioData, expectedClearEpoch: storeClearEpoch)
             }
         }
         coordinator.onHistoryDecisionUpdated = { [weak self] entryID, candidates, kept, summary in
             guard let self else { return }
-            if let updated = try? self.store.updateHistoryDecision(
-                entryID: entryID,
-                candidates: candidates,
-                kept: kept,
-                statusSummary: summary
-            ) {
-                self.activeSettingsVM?.applyHistoryEntries(updated)
+            let store = self.store
+            self.enqueueHistoryMutation {
+                try store.updateHistoryDecision(
+                    entryID: entryID,
+                    candidates: candidates,
+                    kept: kept,
+                    statusSummary: summary
+                )
+            }
+        }
+    }
+
+    private func enqueueHistoryMutation(
+        _ operation: @escaping @Sendable () throws -> [DictationHistoryEntry]
+    ) {
+        let expectedEpoch = activeSettingsVM?.historyMutationEpoch
+        historyIOQueue.async { [weak self] in
+            guard let updated = try? operation() else { return }
+            Task { @MainActor [weak self] in
+                guard let vm = self?.activeSettingsVM else { return }
+                if expectedEpoch == nil || vm.historyMutationEpoch == expectedEpoch {
+                    vm.applyHistoryEntries(updated)
+                } else {
+                    vm.refreshHistory()
+                }
             }
         }
     }

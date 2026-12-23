@@ -128,7 +128,7 @@ struct RemoteATVVProtocolTests {
         #expect(specificOffline.device?.uid == "builtin" && specificOffline.didFallback)
 
         let allStates: [RemoteAudioLinkState] = [
-            .disabled, .bluetoothOff, .unauthorized, .searching, .connecting, .ready, .streaming, .failed
+            .disabled, .standby, .bluetoothOff, .unauthorized, .searching, .connecting, .ready, .streaming, .failed
         ]
         for state in allStates {
             #expect(!state.title.isEmpty)

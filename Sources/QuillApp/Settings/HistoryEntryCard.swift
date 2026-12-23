@@ -6,6 +6,7 @@ struct HistoryEntryCard: View {
     let entry: DictationHistoryEntry
     let isPlaying: Bool
     let isRetrying: Bool
+    let isRetryDisabled: Bool
     let onTogglePlay: () -> Void
     let onRetry: () -> Void
     let onDelete: () -> Void
@@ -57,6 +58,7 @@ struct HistoryEntryCard: View {
                     durationSeconds: entry.audioDurationSeconds,
                     isPlaying: isPlaying,
                     isRetrying: isRetrying,
+                    isRetryDisabled: isRetryDisabled,
                     onTogglePlay: onTogglePlay,
                     onRetry: onRetry
                 )
@@ -382,6 +384,7 @@ private struct HistoryAudioControls: View {
     let durationSeconds: Double?
     let isPlaying: Bool
     let isRetrying: Bool
+    let isRetryDisabled: Bool
     let onTogglePlay: () -> Void
     let onRetry: () -> Void
 
@@ -413,8 +416,12 @@ private struct HistoryAudioControls: View {
                 }
             }
             .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 10))
-            .disabled(isRetrying)
-            .help("使用 MAI-2.5 批量模型与大模型重新转写本条录音")
+            .disabled(isRetryDisabled)
+            .help(
+                !isRetrying && isRetryDisabled
+                    ? "已有 \(SettingsViewModel.maxConcurrentRetries) 条录音正在重跑，请稍候"
+                    : "使用 MAI-2.5 批量模型与大模型重新转写本条录音"
+            )
         }
     }
 }

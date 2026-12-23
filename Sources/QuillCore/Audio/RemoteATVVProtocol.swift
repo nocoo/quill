@@ -209,8 +209,14 @@ public struct RemoteIMAADPCMDecoder: Sendable {
 
     public mutating func decode(_ data: Data) -> [Int16] {
         var samples: [Int16] = []
-        samples.reserveCapacity(data.count * 2)
-        for byte in data {
+        decodeSlice(data[...], into: &samples)
+        return samples
+    }
+
+    mutating func decodeSlice(_ bytes: Data.SubSequence, into samples: inout [Int16]) {
+        samples.removeAll(keepingCapacity: true)
+        samples.reserveCapacity(bytes.count * 2)
+        for byte in bytes {
             if lowNibbleFirst {
                 samples.append(decodeNibble(Int(byte & 0x0F)))
                 samples.append(decodeNibble(Int(byte >> 4)))
@@ -219,7 +225,6 @@ public struct RemoteIMAADPCMDecoder: Sendable {
                 samples.append(decodeNibble(Int(byte & 0x0F)))
             }
         }
-        return samples
     }
 
     private mutating func decodeNibble(_ nibble: Int) -> Int16 {
@@ -240,6 +245,7 @@ public struct RemoteATVVAudioDecoder: Sendable {
     private var pending = Data()
     private var pendingSync: (predictor: Int, stepIndex: Int)?
     private var decoder: RemoteIMAADPCMDecoder
+    private var scratchDecoded: [Int16] = []
 
     public init(frameSize: Int = 120, lowNibbleFirst: Bool = false) {
         self.frameSize = max(1, frameSize)
@@ -271,22 +277,38 @@ public struct RemoteATVVAudioDecoder: Sendable {
         guard !data.isEmpty else { return [] }
         pending.append(data)
         var out: [Float] = []
+        let expectedFrames = pending.count / frameSize
+        if expectedFrames > 0 {
+            out.reserveCapacity(expectedFrames * frameSize * 2)
+        }
         while pending.count >= frameSize {
-            let frame = Data(pending.prefix(frameSize))
-            pending.removeFirst(frameSize)
             if let sync = pendingSync {
                 decoder.reset(predictor: sync.predictor, stepIndex: sync.stepIndex)
                 pendingSync = nil
             }
-            let decoded = decoder.decode(frame)
-            let smoothed = Self.smoothThreePoint(decoded)
-            out.reserveCapacity(out.count + smoothed.count)
-            for sample in smoothed {
-                let normalized = Float(sample) / 32_767.0
-                out.append(min(1.0, max(-1.0, normalized)))
-            }
+            decoder.decodeSlice(pending.prefix(frameSize), into: &scratchDecoded)
+            pending.removeFirst(frameSize)
+            Self.appendSmoothedFloat(from: scratchDecoded, into: &out)
         }
         return out
+    }
+
+    private static func appendSmoothedFloat(from input: [Int16], into out: inout [Float]) {
+        let count = input.count
+        guard count > 0 else { return }
+        if count < 3 {
+            for sample in input {
+                out.append(min(1.0, max(-1.0, Float(sample) / 32_767.0)))
+            }
+            return
+        }
+        out.append(min(1.0, max(-1.0, Float(input[0]) / 32_767.0)))
+        for index in 1..<(count - 1) {
+            let value = (Int(input[index - 1]) + 2 * Int(input[index]) + Int(input[index + 1])) >> 2
+            let clamped = Int16(min(32_767, max(-32_768, value)))
+            out.append(min(1.0, max(-1.0, Float(clamped) / 32_767.0)))
+        }
+        out.append(min(1.0, max(-1.0, Float(input[count - 1]) / 32_767.0)))
     }
 
     public static func smoothThreePoint(_ input: [Int16]) -> [Int16] {

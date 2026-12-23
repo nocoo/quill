@@ -22,6 +22,7 @@ struct SessionHistoryTrace: Sendable {
     let llmTrace: HistoryLLMTrace?
     let decisionMergeText: String?
     let willRunHotwordDecision: Bool
+    let willObservePostEdit: Bool
 
     init(
         engineMode: EngineMode,
@@ -32,7 +33,8 @@ struct SessionHistoryTrace: Sendable {
         selectedSourceText: String? = nil,
         llmTrace: HistoryLLMTrace? = nil,
         decisionMergeText: String? = nil,
-        willRunHotwordDecision: Bool = false
+        willRunHotwordDecision: Bool = false,
+        willObservePostEdit: Bool = false
     ) {
         self.engineMode = engineMode
         self.kind = kind
@@ -43,6 +45,22 @@ struct SessionHistoryTrace: Sendable {
         self.llmTrace = llmTrace
         self.decisionMergeText = decisionMergeText
         self.willRunHotwordDecision = willRunHotwordDecision
+        self.willObservePostEdit = willObservePostEdit
+    }
+
+    func withObservePostEdit(_ observing: Bool) -> SessionHistoryTrace {
+        SessionHistoryTrace(
+            engineMode: engineMode,
+            kind: kind,
+            strategyLabel: strategyLabel,
+            realtimeText: realtimeText,
+            batchText: batchText,
+            selectedSourceText: selectedSourceText,
+            llmTrace: llmTrace,
+            decisionMergeText: decisionMergeText,
+            willRunHotwordDecision: willRunHotwordDecision,
+            willObservePostEdit: observing
+        )
     }
 }
 
@@ -196,7 +214,8 @@ extension DictationSessionCoordinator {
         llmEnabled: Bool,
         allowHotwordDecision: Bool = true
     ) -> HistoryDecisionTrace {
-        let hasDecisionSink = onHotwordsExtracted != nil || onHistoryDecisionUpdated != nil
+        let hasDecisionSink = onVocabularyDecisionApplied != nil || onHotwordsExtracted != nil
+            || onHotwordsRetired != nil || onVocabularyCorrectionLearned != nil || onHistoryDecisionUpdated != nil
         let canRunHotwordDecision = allowHotwordDecision
             && trace.willRunHotwordDecision
             && llmEnabled
@@ -204,7 +223,7 @@ extension DictationSessionCoordinator {
             && hasDecisionSink
         let status: String
         if canRunHotwordDecision {
-            status = "Decision 筛选中…"
+            status = (trace.willObservePostEdit && postInsertHooks != nil) ? "观察编辑中…" : "Decision 筛选中…"
         } else if trace.decisionMergeText != nil {
             status = "已完成双擎选句"
         } else if !llmEnabled {
@@ -293,35 +312,22 @@ extension DictationSessionCoordinator {
         )
         let cfg = configProvider()
         var historyEntryID: UUID?
+        let inserted = outcome == .insertedAX || outcome == .pastedHID
+        let observation = inserted
+            ? PostInsertObservationRequest(insertedText: pending.text, snapshot: pending.captured)
+            : nil
         if pending.insertID == activeInsertID {
-            recordLatencyMetrics(RealtimeLatencyMetrics(
-                connectMs: pending.rtMetrics?.connectMs ?? 0,
-                firstTextMs: pending.rtMetrics?.firstTextMs,
-                finishMs: 0,
-                reusedConnection: pending.rtMetrics?.reusedConnection ?? false,
-                strategyLabel: "RT即刻上屏"
-            ))
-            let trace = SessionHistoryTrace(
-                engineMode: cfg.engineMode,
-                kind: .skipWait,
-                strategyLabel: "RT即刻上屏",
-                realtimeText: pending.text,
-                llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
-                willRunHotwordDecision: pending.ownsFast && cfg.llmEnabled
-            )
-            historyEntryID = recordSessionHistory(
-                finalText: pending.text,
+            recordSkipWaitHistoryAndFeedback(
+                pending: pending,
                 outcome: outcome,
-                trace: trace,
-                audioData: pending.audioData
+                observing: observation != nil,
+                cfg: cfg,
+                entryID: &historyEntryID
             )
-            presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
         }
         if pending.ownsFast && cfg.llmEnabled {
-            let inserted = outcome == .insertedAX || outcome == .pastedHID
-            let observation = inserted
-                ? PostInsertObservationRequest(insertedText: pending.text, snapshot: pending.captured)
-                : nil
+            let seeded = historyEntryID != nil && observation != nil
+                && (onHistoryRecorded != nil || onHistoryRecordedWithAudio != nil)
             scheduleHotwordExtraction(
                 from: pending.text,
                 token: pending.token,
@@ -330,11 +336,44 @@ extension DictationSessionCoordinator {
                     historyEntryID: historyEntryID,
                     observation: observation,
                     rtText: pending.text,
-                    audioData: pending.audioData
+                    audioData: pending.audioData,
+                    historyStatusSeeded: seeded
                 )
             )
         }
         return outcome
+    }
+
+    private func recordSkipWaitHistoryAndFeedback(
+        pending: PendingSkipWaitCommit,
+        outcome: InsertionOutcome,
+        observing: Bool,
+        cfg: QuillConfig,
+        entryID: inout UUID?
+    ) {
+        recordLatencyMetrics(RealtimeLatencyMetrics(
+            connectMs: pending.rtMetrics?.connectMs ?? 0,
+            firstTextMs: pending.rtMetrics?.firstTextMs,
+            finishMs: 0,
+            reusedConnection: pending.rtMetrics?.reusedConnection ?? false,
+            strategyLabel: "RT即刻上屏"
+        ))
+        let trace = SessionHistoryTrace(
+            engineMode: cfg.engineMode,
+            kind: .skipWait,
+            strategyLabel: "RT即刻上屏",
+            realtimeText: pending.text,
+            llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
+            willRunHotwordDecision: pending.ownsFast && cfg.llmEnabled,
+            willObservePostEdit: observing
+        )
+        entryID = recordSessionHistory(
+            finalText: pending.text,
+            outcome: outcome,
+            trace: trace,
+            audioData: pending.audioData
+        )
+        presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
     }
 
     public func commitStreamingPreviewNow() async -> InsertionOutcome {

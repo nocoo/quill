@@ -236,6 +236,7 @@ public struct RemoteButtonBinding: Codable, Sendable, Equatable, Identifiable {
 
 public enum RemoteAudioLinkState: String, Sendable, Equatable {
     case disabled
+    case standby
     case bluetoothOff
     case unauthorized
     case searching
@@ -247,6 +248,7 @@ public enum RemoteAudioLinkState: String, Sendable, Equatable {
     public var title: String {
         switch self {
         case .disabled: "未启用"
+        case .standby: "待机中"
         case .bluetoothOff: "蓝牙已关闭"
         case .unauthorized: "未授予蓝牙权限"
         case .searching: "正在搜索遥控器…"
@@ -328,6 +330,8 @@ public struct RemoteConnectionStatus: Sendable, Equatable {
             return "\(audioLinkState.title)（可按一下遥控器按键唤醒）"
         case .failed:
             return "蓝牙语音初始化失败，可点击重新连接"
+        case .standby:
+            return "蓝牙语音待机中，按遥控器语音键或点击重新连接"
         case .disabled:
             return "等待启动蓝牙语音通道"
         }

@@ -2,6 +2,8 @@ import Foundation
 import QuillCore
 
 extension AppDelegate {
+    private static let autoAuditFailureBackoffSeconds: [TimeInterval] = [300, 900, 1_800]
+
     func attachVocabularyHooks(to vm: SettingsViewModel) {
         vm.vocabularyAuditor = { [weak self] in
             self?.runVocabularyAudit(manual: true)
@@ -14,34 +16,36 @@ extension AppDelegate {
         guard !current.didBackfillHitsFromHistory else { return }
         let history = (try? store.loadHistory()) ?? []
         if let updated = try? store.updateVocabulary({ $0.backfillHits(from: history) }) {
-            snapshotCache.setVocabulary(updated)
+            publishLocalVocabularyUpdate(updated)
         }
     }
 
     func recordHotwordHits(in text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if let updated = try? store.updateVocabulary({ _ = $0.recordHits(in: text) }) {
-            snapshotCache.setVocabulary(updated)
-            activeSettingsVM?.refreshHotwords()
+        let current = snapshotCache.vocabulary()
+        guard !current.entries.isEmpty else { return }
+        var matchedAny = false
+        if let updated = try? store.updateVocabulary({ vocab in
+            matchedAny = !vocab.recordHits(in: text).isEmpty
+        }), matchedAny {
+            publishLocalVocabularyUpdate(updated)
         }
     }
 
-    func mergeExtractedHotwords(_ terms: [String]) {
-        guard !terms.isEmpty else { return }
-        guard let updated = try? store.updateVocabulary({ _ = $0.merge(terms, source: .auto) }) else {
+    func applyCombinedVocabularyDecision(_ outcome: PostEditDecisionOutcome) {
+        guard !outcome.approvedCorrections.isEmpty
+                || !outcome.keptTerms.isEmpty
+                || !outcome.retiredTerms.isEmpty else {
             return
         }
-        snapshotCache.setVocabulary(updated)
-        activeSettingsVM?.refreshHotwords()
-        if updated.needsAutoAudit {
-            runVocabularyAudit(manual: false)
-        }
-    }
-
-    func applyHotwordRetirements(_ suggestions: [VocabularyRetirementSuggestion]) {
-        guard !suggestions.isEmpty else { return }
         guard let updated = try? store.updateVocabulary({ vocab in
-            for item in suggestions {
+            for mapping in outcome.approvedCorrections {
+                _ = vocab.applyLearnedCorrection(mapping)
+            }
+            if !outcome.keptTerms.isEmpty {
+                _ = vocab.merge(outcome.keptTerms, source: .auto)
+            }
+            for item in outcome.retiredTerms {
                 vocab.retire(
                     item.term,
                     reason: item.reason,
@@ -50,12 +54,17 @@ extension AppDelegate {
                 )
             }
         }) else { return }
-        snapshotCache.setVocabulary(updated)
-        activeSettingsVM?.refreshHotwords()
+        publishLocalVocabularyUpdate(updated)
+        if updated.needsAutoAudit {
+            runVocabularyAudit(manual: false)
+        }
     }
 
     func runVocabularyAudit(manual: Bool) {
         guard !paths.isTestMode, !isAuditingVocabulary else { return }
+        if !manual, ProcessInfo.processInfo.systemUptime < nextAutoAuditAllowedUptime {
+            return
+        }
         let cfg = snapshotCache.config()
         let vocab = snapshotCache.vocabulary()
         guard cfg.llmEnabled, !vocab.unlockedEntries.isEmpty else {
@@ -86,11 +95,18 @@ extension AppDelegate {
         isAuditingVocabulary = false
         activeSettingsVM?.applyVocabularyAuditing(false)
         guard outcome.succeeded else {
-            if manual {
+            if !manual {
+                let idx = min(autoAuditFailureCount, Self.autoAuditFailureBackoffSeconds.count - 1)
+                autoAuditFailureCount += 1
+                nextAutoAuditAllowedUptime = ProcessInfo.processInfo.systemUptime
+                    + Self.autoAuditFailureBackoffSeconds[idx]
+            } else {
                 publishHotwordStatus("词典整理失败 · 请检查 Decision 2 配置与网络")
             }
             return
         }
+        autoAuditFailureCount = 0
+        nextAutoAuditAllowedUptime = 0
         var retiredCount = 0
         if let updated = try? store.updateVocabulary({ vocab in
             for item in outcome.retired where vocab.retire(
@@ -103,8 +119,7 @@ extension AppDelegate {
             }
             vocab.markAuditCompleted()
         }) {
-            snapshotCache.setVocabulary(updated)
-            activeSettingsVM?.refreshHotwords()
+            publishLocalVocabularyUpdate(updated)
         }
         let prefix = manual ? "手动整理完成" : "自动整理完成"
         if retiredCount > 0 {
@@ -112,6 +127,11 @@ extension AppDelegate {
         } else {
             publishHotwordStatus("\(prefix)：词典状态良好，无需淘汰")
         }
+    }
+
+    private func publishLocalVocabularyUpdate(_ updated: HotwordVocabulary) {
+        snapshotCache.setVocabulary(updated)
+        activeSettingsVM?.applyVocabularySnapshot(updated)
     }
 
     private func publishHotwordStatus(_ text: String) {

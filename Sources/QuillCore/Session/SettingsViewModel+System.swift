@@ -28,7 +28,14 @@ extension SettingsViewModel {
         }
     }
 
-    public func refreshMagpieStatus() {
+    public static let maxConcurrentRetries = 2
+
+    public var isRetryCapacityFull: Bool {
+        retryingHistoryEntryIDs.count >= Self.maxConcurrentRetries
+    }
+
+    public func refreshMagpieStatus(force: Bool = false) {
+        if force { onForceMagpieRefresh?() }
         guard let magpieChecker, !isCheckingMagpie else { return }
         magpieCheckGeneration &+= 1
         let expected = magpieCheckGeneration
@@ -73,9 +80,15 @@ extension SettingsViewModel {
         remoteAudioReconnectRequester?()
     }
 
+    public func ensureHistoryLoaded() {
+        guard !hasLoadedHistory else { return }
+        refreshHistory()
+    }
+
     public func refreshHistory() {
         do {
             historyEntries = try historyStore?.loadHistory() ?? []
+            hasLoadedHistory = true
             if let playing = playingHistoryEntryID, !historyEntries.contains(where: { $0.id == playing }) {
                 stopHistoryPlayback()
             }
@@ -86,6 +99,7 @@ extension SettingsViewModel {
 
     public func applyHistoryEntries(_ entries: [DictationHistoryEntry]) {
         historyEntries = entries
+        hasLoadedHistory = true
         if let playing = playingHistoryEntryID, !entries.contains(where: { $0.id == playing }) {
             stopHistoryPlayback()
         }
@@ -95,6 +109,7 @@ extension SettingsViewModel {
         if playingHistoryEntryID == id { stopHistoryPlayback() }
         guard let historyStore else { return }
         do {
+            historyMutationEpoch &+= 1
             historyEntries = try historyStore.removeHistory(id: id)
             statusMessage = nil
         } catch {
@@ -106,6 +121,7 @@ extension SettingsViewModel {
         stopHistoryPlayback()
         guard let historyStore else { return }
         do {
+            historyMutationEpoch &+= 1
             try historyStore.clearHistory()
             historyEntries = []
             statusMessage = nil
@@ -132,18 +148,11 @@ extension SettingsViewModel {
     }
 
     public func retranscribeHistoryEntry(_ entry: DictationHistoryEntry) {
-        guard !retryingHistoryEntryIDs.contains(entry.id) else { return }
+        guard !retryingHistoryEntryIDs.contains(entry.id), !isRetryCapacityFull else { return }
         guard let fileName = entry.audioFileName,
               let historyStore,
               let retranscriber = historyRetranscriber else {
             statusMessage = "该条记录没有可重跑的原始录音"
-            return
-        }
-        let wavData: Data
-        do {
-            wavData = try historyStore.loadHistoryAudio(fileName: fileName)
-        } catch {
-            statusMessage = "读取原始录音失败 · 文件可能已被移走或删除"
             return
         }
         retryingHistoryEntryIDs.insert(entry.id)
@@ -152,8 +161,20 @@ extension SettingsViewModel {
         let currentHotwords = hotwords
         let currentMappings = vocabularyMappings
         Task { @MainActor [weak self] in
-            let result = await retranscriber(entry, wavData, currentConfig, currentHotwords, currentMappings)
+            let loadedWAV: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try historyStore.loadHistoryAudio(fileName: fileName) }
+            }.value
             guard let self else { return }
+            let wavData: Data
+            switch loadedWAV {
+            case .success(let data):
+                wavData = data
+            case .failure:
+                self.retryingHistoryEntryIDs.remove(entry.id)
+                self.statusMessage = "读取原始录音失败 · 文件可能已被移走或删除"
+                return
+            }
+            let result = await retranscriber(entry, wavData, currentConfig, currentHotwords, currentMappings)
             self.retryingHistoryEntryIDs.remove(entry.id)
             if let error = result.errorMessage {
                 self.statusMessage = error
@@ -166,7 +187,7 @@ extension SettingsViewModel {
                     $0.merge(result.keptHotwords)
                 }) {
                     self.onVocabularyUpdated?(vocab)
-                    self.refreshHotwords()
+                    self.applyVocabularySnapshot(vocab)
                 }
                 self.statusMessage = nil
             } catch {

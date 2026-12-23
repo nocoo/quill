@@ -43,6 +43,7 @@ struct SettingsHistoryPage: View {
             }
             historyContent
         }
+        .onAppear { vm.ensureHistoryLoaded() }
         .onChange(of: vm.historyEntries.isEmpty) { if vm.historyEntries.isEmpty { query = "" } }
         .onDisappear { vm.stopHistoryPlayback() }
     }
@@ -77,6 +78,7 @@ struct SettingsHistoryPage: View {
                             entry: entry,
                             isPlaying: vm.playingHistoryEntryID == entry.id,
                             isRetrying: vm.retryingHistoryEntryIDs.contains(entry.id),
+                            isRetryDisabled: vm.retryingHistoryEntryIDs.contains(entry.id) || vm.isRetryCapacityFull,
                             onTogglePlay: { vm.toggleHistoryPlayback(for: entry) },
                             onRetry: { vm.retranscribeHistoryEntry(entry) },
                             onDelete: {
