@@ -2,47 +2,6 @@ import AVFoundation
 import Foundation
 import QuillCore
 
-struct AudioCaptureFinishSummary: Sendable, Equatable {
-    static let empty = Self(passesSpeechGate: false, pcmByteCount: 0, queuedEvents: [], tailChunk: nil, wavData: nil)
-    let passesSpeechGate: Bool
-    let pcmByteCount: Int
-    let queuedEvents: [AVAudioCaptureAdapter.OutboxItem]
-    let tailChunk: Data?
-    let wavData: Data?
-}
-
-enum AudioCaptureStartError: Error, Sendable, LocalizedError {
-    case microphoneDenied
-    case invalidInputFormat
-    case engineStartFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .microphoneDenied:
-            return "未授予麦克风权限 · 请在偏好设置中开启"
-        case .invalidInputFormat:
-            return "未检测到可用麦克风输入格式"
-        case .engineStartFailed(let detail):
-            return "麦克风启动失败 · \(detail)"
-        }
-    }
-}
-
-struct AudioCaptureStartInfo: Sendable, Equatable {
-    let deviceUID: String?
-    let hardwareStartUptime: TimeInterval?
-    let recordingTimeLimitSeconds: Int?
-}
-
-struct AudioCaptureCallbacks: Sendable {
-    let onStartResult: @Sendable (UInt64, Result<AudioCaptureStartInfo, Error>) -> Void
-    let onSpectrum: @Sendable (UInt64, AudioSpectrumFrame) -> Void
-    let onPCMChunk: @Sendable (UInt64, Data) -> Void
-    let onCommitSegment: @Sendable (UInt64) -> Void
-    let onNoAudioWarning: @Sendable (UInt64, Bool) -> Void
-    let onMaxDurationReached: @Sendable (UInt64) -> Void
-}
-
 // Realtime HAL AudioUnit callback writes exclusively into the pre-allocated lock-free SPSC ring
 // using an immutable epoch. AudioUnit is created lazily on start and disposed immediately on stop
 // so Bluetooth headphones never remain stuck in low-bitrate HFP mode.
@@ -59,6 +18,8 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
     private let ring = AudioRingBuffer(capacity: 96, maxSamplesPerFrame: 4_096)
     private let tapScratch: UnsafeMutablePointer<Float>
     private var analyzer = SpeechSpectrumAnalyzer()
+    private var normalizer = AudioLoudnessNormalizer()
+    private var rememberedGainByUID: [String: Float] = [:]
     private var resampler = LinearPCMResampler(targetSampleRate: 16_000)
     private var accumulator = PCMBufferAccumulator(speechRMSFloor: AVAudioCaptureAdapter.speechRMSFloor)
     private var pendingPCMBytes: [UInt8] = []
@@ -121,6 +82,9 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             let nextGen = self.captureGeneration
             self.activeGeneration = nextGen
             self.resetPipelineStateLocked()
+            if let uid = selectedMicrophoneUID, let savedGain = self.rememberedGainByUID[uid] {
+                self.normalizer.seedInitialGainIfUnadapted(savedGain)
+            }
             self.recordWAV = recordWAV
             self.captureStartUptime = ProcessInfo.processInfo.systemUptime
             self.callbacks = callbacks
@@ -151,6 +115,7 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
 
     func finish(includeWAV: Bool = false) -> AudioCaptureFinishSummary {
         stopConsumerTimer()
+        let finishedUID = currentActiveDeviceUID()
         // Seal the ring epoch immediately and dispose HAL AudioUnit off the main thread so a
         // concurrent Bluetooth disconnect cannot AB-BA deadlock UI teardown.
         let sealed = ring.sealForFinish()
@@ -164,7 +129,10 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             self.processFramesLocked(drained, emitLiveChunks: false, allowSegmentCommit: false)
             let tail = self.resampler.flushTail()
             if !tail.isEmpty {
-                self.appendResampledLocked(tail, emitLiveChunks: false, allowSegmentCommit: false)
+                self.appendResampledLocked(tail, emitLiveChunks: false, allowSegmentCommit: false, isSpeechFrame: false)
+            }
+            if self.normalizer.hasAdaptedSpeech, let activeUID = finishedUID {
+                self.rememberedGainByUID[activeUID] = self.normalizer.currentGain
             }
             let available = self.pendingPCMBytes.count - self.pendingPCMReadOffset
             let remainingTail = available > 0 ? Data(self.pendingPCMBytes[self.pendingPCMReadOffset...]) : nil
@@ -271,9 +239,12 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
         emitLiveChunks: Bool,
         allowSegmentCommit: Bool
     ) {
+        var latestNormalized: (samples: [Float], sampleRate: Double)?
         for frame in frames {
+            let normalized = normalizer.process(samples: frame.samples, sampleRate: frame.header.sampleRate)
+            latestNormalized = (normalized.samples, frame.header.sampleRate)
             let resampled = resampler.process(
-                samples: frame.samples,
+                samples: normalized.samples,
                 sampleRate: frame.header.sampleRate,
                 engineEpoch: engineEpoch
             )
@@ -281,17 +252,23 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
                 appendResampledLocked(
                     resampled,
                     emitLiveChunks: emitLiveChunks,
-                    allowSegmentCommit: allowSegmentCommit
+                    allowSegmentCommit: allowSegmentCommit,
+                    isSpeechFrame: normalized.isSpeech
                 )
             }
         }
-        if emitLiveChunks, let latest = frames.last, let cb = callbacks {
-            let spectrum = analyzer.analyze(samples: latest.samples, sampleRate: latest.header.sampleRate)
+        if emitLiveChunks, let latest = latestNormalized, let cb = callbacks {
+            let spectrum = analyzer.analyze(samples: latest.samples, sampleRate: latest.sampleRate)
             cb.onSpectrum(activeGeneration, spectrum)
         }
     }
 
-    private func appendResampledLocked(_ samples: [Int16], emitLiveChunks: Bool, allowSegmentCommit: Bool) {
+    private func appendResampledLocked(
+        _ samples: [Int16],
+        emitLiveChunks: Bool,
+        allowSegmentCommit: Bool,
+        isSpeechFrame: Bool
+    ) {
         let remainingBytes = max(0, PCMBufferAccumulator.maxPCMByteCount - totalPCMBytes)
         let allowedCount = min(samples.count, remainingBytes / MemoryLayout<Int16>.size)
         guard allowedCount > 0 else {
@@ -309,13 +286,14 @@ final class AVAudioCaptureAdapter: @unchecked Sendable {
             sumSquares += normalized * normalized
         }
         let rms = Float(sqrt(sumSquares / Double(slice.count)))
+        let speechRMS: Float = isSpeechFrame ? rms : 0
         if recordWAV {
-            accumulator.appendEncoded(bytes: encoded, rms: rms, sampleCount: slice.count)
+            accumulator.appendEncoded(bytes: encoded, rms: speechRMS, sampleCount: slice.count)
         }
         pendingPCMBytes.append(contentsOf: encoded)
         totalPCMBytes += slice.count * MemoryLayout<Int16>.size
         if emitLiveChunks { emitAvailableChunksLocked() }
-        updateSegmentTrackerLocked(sampleCount: slice.count, rms: rms, allowSegmentCommit: allowSegmentCommit)
+        updateSegmentTrackerLocked(sampleCount: slice.count, rms: speechRMS, allowSegmentCommit: allowSegmentCommit)
         if totalPCMBytes >= PCMBufferAccumulator.maxPCMByteCount {
             notifyMaxDurationIfNeeded()
         }
@@ -359,20 +337,21 @@ private extension AVAudioCaptureAdapter {
                 currentActiveUID = report.deviceUID
                 currentActiveName = report.deviceName
             }
-            if let uid = report.deviceUID,
-               let id = AudioInputDeviceManager.deviceID(forUID: uid),
-               !AudioInputDeviceManager.isDeviceAlive(id) {
-                onDeviceInterrupted?(generation, "麦克风已断开 · 已自动收尾")
+            if let uid = report.deviceUID {
+                seedRememberedGain(forUID: uid, generation: generation)
+                if let id = AudioInputDeviceManager.deviceID(forUID: uid), !AudioInputDeviceManager.isDeviceAlive(id) {
+                    onDeviceInterrupted?(generation, "麦克风已断开 · 已自动收尾")
+                }
             }
-            if report.didFallback, let name = report.deviceName {
-                onFallbackDevice?(generation, name)
-            }
-            let info = AudioCaptureStartInfo(
-                deviceUID: report.deviceUID,
-                hardwareStartUptime: nil,
-                recordingTimeLimitSeconds: nil
+            if report.didFallback, let name = report.deviceName { onFallbackDevice?(generation, name) }
+            onStartResult(
+                generation,
+                .success(AudioCaptureStartInfo(
+                    deviceUID: report.deviceUID,
+                    hardwareStartUptime: nil,
+                    recordingTimeLimitSeconds: nil
+                ))
             )
-            onStartResult(generation, .success(info))
         } catch let err as AudioCaptureStartError {
             onStartResult(generation, .failure(err))
         } catch {
@@ -400,6 +379,7 @@ private extension AVAudioCaptureAdapter {
             currentActiveUID = AudioInputDeviceInfo.xiaomiRemoteBLEUID
             currentActiveName = start.deviceName
         }
+        seedRememberedGain(forUID: AudioInputDeviceInfo.xiaomiRemoteBLEUID, generation: generation)
         return AudioCaptureStartInfo(
             deviceUID: AudioInputDeviceInfo.xiaomiRemoteBLEUID,
             hardwareStartUptime: start.hardwareStreamStartUptime,
@@ -475,9 +455,18 @@ private extension AVAudioCaptureAdapter {
         }
     }
 
+    func seedRememberedGain(forUID uid: String, generation: UInt64) {
+        consumerQueue.async { [weak self] in
+            guard let self, self.activeGeneration == generation,
+                  let savedGain = self.rememberedGainByUID[uid] else { return }
+            self.normalizer.seedInitialGainIfUnadapted(savedGain)
+        }
+    }
+
     func resetPipelineStateLocked() {
         engineEpoch &+= 1
         analyzer.reset()
+        normalizer.reset()
         resampler = LinearPCMResampler(targetSampleRate: 16_000)
         accumulator = PCMBufferAccumulator(speechRMSFloor: Self.speechRMSFloor)
         pendingPCMBytes.removeAll(keepingCapacity: true)

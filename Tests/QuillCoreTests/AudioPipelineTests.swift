@@ -220,4 +220,51 @@ struct AudioPipelineTests {
             #expect(!stopped)
         }
     }
+
+    private static func makeTone(freqHz: Double, amplitude: Float, count: Int = 320, dc: Float = 0) -> [Float] {
+        (0..<count).map { idx in
+            dc + amplitude * Float(sin(2.0 * .pi * freqHz * Double(idx) / 16_000.0))
+        }
+    }
+
+    @Test("AudioLoudnessNormalizer boosts quiet speech, attenuates hot mics, holds steady on noise, and soft-limits")
+    func loudnessNormalizerQuietHotAndNoise() {
+        var quietNorm = AudioLoudnessNormalizer()
+        #expect(quietNorm.process(samples: [], sampleRate: 16_000).samples.isEmpty)
+        #expect(quietNorm.process(samples: [0.1], sampleRate: 0).postRMS == 0)
+        quietNorm.seedInitialGainIfUnadapted(2.0)
+        #expect(quietNorm.currentGain == 2.0)
+
+        let quietFloor = Self.makeTone(freqHz: 250, amplitude: 0.0005, dc: 0.02)
+        for _ in 0..<8 { _ = quietNorm.process(samples: quietFloor, sampleRate: 16_000) }
+        #expect(!quietNorm.hasAdaptedSpeech && quietNorm.currentGain == 2.0)
+
+        let quietSpeech = Self.makeTone(freqHz: 440, amplitude: 0.006)
+        var lastQuiet = NormalizedAudioFrame(samples: [], postRMS: 0, isSpeech: false)
+        for _ in 0..<45 { lastQuiet = quietNorm.process(samples: quietSpeech, sampleRate: 16_000) }
+        #expect(quietNorm.hasAdaptedSpeech && lastQuiet.isSpeech && quietNorm.currentGain > 10.0)
+        #expect(lastQuiet.postRMS > 0.08 && lastQuiet.postRMS < 0.25)
+        quietNorm.seedInitialGainIfUnadapted(1.0)
+        #expect(quietNorm.currentGain > 10.0)
+
+        // Prolonged pause after high boost smoothly engages gentle pause attenuation without hard gating.
+        for _ in 0..<30 { _ = quietNorm.process(samples: quietFloor, sampleRate: 16_000) }
+        #expect(quietNorm.expanderGain < 0.5)
+        let resumed = quietNorm.process(samples: quietSpeech, sampleRate: 16_000)
+        #expect(resumed.samples.allSatisfy { abs($0) <= 0.96 })
+
+        var hotNorm = AudioLoudnessNormalizer()
+        let hotSpeech = Self.makeTone(freqHz: 440, amplitude: 0.65)
+        var lastHot = NormalizedAudioFrame(samples: [], postRMS: 0, isSpeech: false)
+        for _ in 0..<30 { lastHot = hotNorm.process(samples: hotSpeech, sampleRate: 16_000) }
+        #expect(hotNorm.currentGain < 0.55 && lastHot.postRMS < 0.25)
+        #expect(lastHot.samples.allSatisfy { abs($0) <= 0.96 })
+
+        #expect(AudioLoudnessNormalizer.softLimit(0.5) == 0.5)
+        let posLim = AudioLoudnessNormalizer.softLimit(1.5)
+        let negLim = AudioLoudnessNormalizer.softLimit(-1.5)
+        #expect(posLim > 0.84 && posLim < 0.96 && negLim < -0.84 && negLim > -0.96)
+        hotNorm.reset(initialGain: 3.0)
+        #expect(hotNorm.currentGain == 3.0 && !hotNorm.hasAdaptedSpeech)
+    }
 }

@@ -11,7 +11,6 @@ public enum RemoteATVVProtocol {
     public static let modelNumberUUID = "2A24"
 
     public static let supportedSampleRate = 16_000.0
-    public static let defaultVoiceGain: Float = 8.0
     public static let getCapabilitiesV10 = Data([0x0A, 0x01, 0x00, 0x00, 0x03, 0x03])
 
     private static let xiaomiAdvertisedNames: Set<String> = [
@@ -238,24 +237,13 @@ public struct RemoteIMAADPCMDecoder: Sendable {
 
 public struct RemoteATVVAudioDecoder: Sendable {
     public private(set) var frameSize: Int
-    public var voiceGain: Float
     private var pending = Data()
     private var pendingSync: (predictor: Int, stepIndex: Int)?
     private var decoder: RemoteIMAADPCMDecoder
 
-    public init(frameSize: Int = 120, lowNibbleFirst: Bool = false, voiceGain: Float = 1.0) {
+    public init(frameSize: Int = 120, lowNibbleFirst: Bool = false) {
         self.frameSize = max(1, frameSize)
-        self.voiceGain = max(0.1, voiceGain)
         self.decoder = RemoteIMAADPCMDecoder(lowNibbleFirst: lowNibbleFirst)
-    }
-
-    public static func applyVoiceGain(_ sample: Float, gain: Float) -> Float {
-        guard gain != 1.0 else { return min(1.0, max(-1.0, sample)) }
-        let scaled = sample * gain
-        let magnitude = abs(scaled)
-        guard magnitude > 0.85 else { return scaled }
-        let limited = 0.85 + 0.15 * tanh((magnitude - 0.85) / 0.15)
-        return scaled < 0 ? -limited : limited
     }
 
     public var pendingByteCount: Int { pending.count }
@@ -294,7 +282,8 @@ public struct RemoteATVVAudioDecoder: Sendable {
             let smoothed = Self.smoothThreePoint(decoded)
             out.reserveCapacity(out.count + smoothed.count)
             for sample in smoothed {
-                out.append(Self.applyVoiceGain(Float(sample) / 32_767.0, gain: voiceGain))
+                let normalized = Float(sample) / 32_767.0
+                out.append(min(1.0, max(-1.0, normalized)))
             }
         }
         return out

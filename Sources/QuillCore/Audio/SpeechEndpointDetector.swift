@@ -126,7 +126,7 @@ public struct SpeechEndpointDetector: Sendable, Equatable {
             let similarity = Self.cosineSimilarity(slice, voiceTemplate)
             let energyFloor = max(
                 Self.minVoiceBandEnergy,
-                max(backgroundEnergy + 0.09, min(voicePeakEnergy * 0.45, 0.32))
+                max(backgroundEnergy + 0.09, min(voicePeakEnergy * 0.48, 0.38))
             )
             if energy >= energyFloor && similarity >= Self.minVoiceSimilarity {
                 return true
