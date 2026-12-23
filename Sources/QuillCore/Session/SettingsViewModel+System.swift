@@ -219,14 +219,14 @@ extension SettingsViewModel {
             return
         }
         guard let credentialProvider else {
-            keyFeedbackMessage = "钥匙串适配器未就绪"
+            keyFeedbackMessage = "凭据存储未就绪"
             return
         }
         do {
             let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
             try credentialProvider.saveKey(trimmed, forOrigin: origin)
             invalidateProbe()
-            keyFeedbackMessage = "已安全写入钥匙串（绑定 \(origin)）"
+            keyFeedbackMessage = "已安全写入 ~/.config/larky/keys/quill.env（0600）"
             refreshCredentialStatus()
         } catch {
             keyFeedbackMessage = "保存失败：\(error)"
@@ -239,7 +239,7 @@ extension SettingsViewModel {
             let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
             try credentialProvider.deleteKey(forOrigin: origin)
             invalidateProbe()
-            keyFeedbackMessage = "已清除钥匙串中的 Key"
+            keyFeedbackMessage = "已清除配置文件中的 Key"
             refreshCredentialStatus()
         } catch {
             keyFeedbackMessage = "清除失败：\(error)"

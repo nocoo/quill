@@ -194,7 +194,7 @@ struct SettingsTelemetryTests {
             probeRunner: { _ in
                 LarkyProbeReport(
                     gatewayOrigin: "https://larky.hexly.ai",
-                    keySource: "keychain",
+                    keySource: "file",
                     maskedKey: "lky_***",
                     maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 123),
                     exitCodeValue: 0

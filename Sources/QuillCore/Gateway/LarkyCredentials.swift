@@ -1,7 +1,6 @@
 import Foundation
 
 public enum CredentialSource: String, Sendable, Equatable {
-    case keychain
     case environment
     case envFile = "file"
     case magpieConfig = "magpie"
@@ -82,5 +81,53 @@ public enum EnvFileParser {
             }
         }
         return result
+    }
+
+    public static func upsert(contents: String?, updates: [(key: String, value: String)]) -> String {
+        let updateMap = Dictionary(uniqueKeysWithValues: updates)
+        var remaining = updates.map(\.key)
+        var lines: [String] = []
+        if let contents, !contents.isEmpty {
+            for rawLine in contents.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+                let line = String(rawLine)
+                if let key = lineKey(line), let replacement = updateMap[key] {
+                    if let idx = remaining.firstIndex(of: key) {
+                        lines.append("\(key)=\(replacement)")
+                        remaining.remove(at: idx)
+                    }
+                } else {
+                    lines.append(line)
+                }
+            }
+            while lines.last?.isEmpty == true { lines.removeLast() }
+        }
+        for key in remaining {
+            if let value = updateMap[key] {
+                lines.append("\(key)=\(value)")
+            }
+        }
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
+    public static func removing(contents: String, keys: Set<String>) -> String {
+        var lines: [String] = []
+        for rawLine in contents.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            if let key = lineKey(line), keys.contains(key) { continue }
+            lines.append(line)
+        }
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func lineKey(_ rawLine: String) -> String? {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
+        let body = trimmed.hasPrefix("export ")
+            ? String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            : trimmed
+        guard let eqIdx = body.firstIndex(of: "=") else { return nil }
+        let key = String(body[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+        return key.isEmpty ? nil : key
     }
 }

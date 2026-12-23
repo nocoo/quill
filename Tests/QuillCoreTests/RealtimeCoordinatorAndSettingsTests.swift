@@ -19,7 +19,7 @@ private final class StubCredentialProvider: LarkyCredentialProviding, @unchecked
     func saveKey(_ apiKey: String, forOrigin origin: String) throws {
         if shouldThrow { throw ConfigError.lockTimeout }
         saved = (apiKey, origin)
-        resolved = ResolvedLarkyCredentials(baseURL: origin, apiKey: apiKey, source: .keychain)
+        resolved = ResolvedLarkyCredentials(baseURL: origin, apiKey: apiKey, source: .envFile)
     }
 
     func deleteKey(forOrigin origin: String) throws {
@@ -224,7 +224,7 @@ struct RealtimeCoordinatorAndSettingsTests {
         creds.resolved = ResolvedLarkyCredentials(
             baseURL: "https://larky.hexly.ai/mai",
             apiKey: "lky_ok",
-            source: .keychain
+            source: .envFile
         )
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 600))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 720))
@@ -287,7 +287,7 @@ struct RealtimeCoordinatorAndSettingsTests {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
         let creds = StubCredentialProvider(
-            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .keychain)
+            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
         )
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
@@ -336,16 +336,16 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(!coordinator.isRealtimeSessionActive)
     }
 
-    @Test("SettingsViewModel manages Larky URL, Keychain key lifecycle, and probe execution")
+    @Test("SettingsViewModel manages Larky URL, file key lifecycle, and probe execution")
     @MainActor
-    func settingsKeychainAndProbe() async {
+    func settingsCredentialFileAndProbe() async {
         let store = InMemoryConfigStore()
         let creds = StubCredentialProvider(
             resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
         )
         let sampleReport = LarkyProbeReport(
             gatewayOrigin: "https://larky.hexly.ai",
-            keySource: "keychain",
+            keySource: "file",
             maskedKey: "lky_1234****",
             maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 180),
             exitCodeValue: CLIExitCode.ok.rawValue
@@ -372,7 +372,7 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(settingsVM.keyFeedbackMessage?.contains("不能为空") == true)
         settingsVM.saveLarkyAPIKey("lky_12345678")
         #expect(creds.saved?.origin == "https://larky.hexly.ai")
-        #expect(settingsVM.larkyKeyStatus.contains("keychain"))
+        #expect(settingsVM.larkyKeyStatus.contains("file"))
         settingsVM.applyConfig(key: "larkyBaseURL", value: "https://larky.hexly.ai/mai")
         #expect(settingsVM.statusMessage == nil)
         settingsVM.applyConfig(key: "larkyBaseURL", value: "http://evil.example.com")

@@ -11,9 +11,9 @@ public struct SpeechEndpointDetector: Sendable, Equatable {
     public static let lookbackWindowSeconds = 1.6
     public static let lookbackGuardSeconds = 0.05
     public static let requiredUncalibratedSpeechSeconds = 0.30
-    public static let minVoiceBandEnergy: Float = 0.32
-    public static let minVoiceSimilarity: Float = 0.86
-    public static let minSpeechDominance: Float = 0.10
+    public static let minVoiceBandEnergy: Float = 0.18
+    public static let minVoiceSimilarity: Float = 0.72
+    public static let minSpeechDominance: Float = 0.06
 
     public private(set) var hasCalibratedVoice = false
     public private(set) var voiceTemplate: [Float] = Array(repeating: 0, count: 5)
@@ -124,14 +124,17 @@ public struct SpeechEndpointDetector: Sendable, Equatable {
         if hasCalibratedVoice {
             let slice = Self.voiceSlice(of: bands)
             let similarity = Self.cosineSimilarity(slice, voiceTemplate)
-            let energyFloor = max(Self.minVoiceBandEnergy, max(backgroundEnergy + 0.14, voicePeakEnergy * 0.62))
+            let energyFloor = max(
+                Self.minVoiceBandEnergy,
+                max(backgroundEnergy + 0.09, min(voicePeakEnergy * 0.45, 0.32))
+            )
             if energy >= energyFloor && similarity >= Self.minVoiceSimilarity {
                 return true
             }
-            let loudSpeechFloor = max(0.42, max(backgroundEnergy + 0.20, voicePeakEnergy * 0.78))
+            let loudSpeechFloor = max(0.20, backgroundEnergy + 0.11)
             return energy >= loudSpeechFloor && dominance >= Self.minSpeechDominance
         }
-        let fallbackFloor = max(0.40, backgroundEnergy + 0.18)
+        let fallbackFloor = max(0.18, backgroundEnergy + 0.10)
         return energy >= fallbackFloor && dominance >= Self.minSpeechDominance
     }
 
@@ -145,7 +148,7 @@ public struct SpeechEndpointDetector: Sendable, Equatable {
         guard !window.isEmpty else { return nil }
         let sorted = window.sorted { $0.speechEnergy > $1.speechEnergy }
         let takeCount = max(1, Int(ceil(Double(sorted.count) * 0.4)))
-        let voiced = sorted.prefix(takeCount).filter { $0.speechEnergy >= 0.24 }
+        let voiced = sorted.prefix(takeCount).filter { $0.speechEnergy >= 0.16 }
         guard !voiced.isEmpty else { return nil }
         var sum = Array(repeating: Float(0), count: 5)
         var peakSum: Float = 0
@@ -158,7 +161,7 @@ public struct SpeechEndpointDetector: Sendable, Equatable {
         let normalized = normalize(mean)
         guard normalized.contains(where: { $0 > 0 }) else { return nil }
         let avgPeak = peakSum / Float(voiced.count)
-        let threshold = max(0.24, avgPeak * 0.72)
+        let threshold = max(0.16, avgPeak * 0.65)
         let latest = window.last { $0.speechEnergy >= threshold }?.timestamp
         return CalibrationResult(template: normalized, peakEnergy: avgPeak, latestPeakTimestamp: latest)
     }
@@ -169,11 +172,13 @@ public struct SpeechEndpointDetector: Sendable, Equatable {
     }
 
     private static func speechEnergy(of bands: [Float]) -> Float {
-        (bands[1] + bands[2] + bands[3] + bands[4]) * 0.25
+        let peak = max(max(bands[1], bands[2]), max(bands[3], bands[4]))
+        let mean = (bands[1] + bands[2] + bands[3] + bands[4]) * 0.25
+        return peak * 0.5 + mean * 0.5
     }
 
     private static func speechDominance(of bands: [Float], speechEnergy: Float) -> Float {
-        let nonVoice = max(bands[0] * 0.45, bands[6] * 0.60)
+        let nonVoice = max(bands[0] * 0.38, bands[6] * 0.60)
         return speechEnergy - nonVoice
     }
 

@@ -100,54 +100,70 @@ struct IslandPrompt: View {
     }
 }
 
+private struct TranscriptViewportLayout: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let ideal = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ceil(ideal.height), maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let ideal = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: ceil(ideal.height))
+        )
+    }
+}
+
 struct IslandTranscript: View {
     let preview: RealtimeTranscriptPreview
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var textHeight: CGFloat = 20
+    @State private var contentHeight: CGFloat = 0
     private let maxHeight: CGFloat = 134
+
+    private var scrollOffset: CGFloat {
+        preview.isEmpty ? 0 : max(0, contentHeight - maxHeight)
+    }
 
     private var transcript: AttributedString {
         var confirmed = AttributedString(preview.confirmed)
         confirmed.font = .system(size: 14.5, weight: .medium)
         confirmed.foregroundColor = .white
         var pending = AttributedString(preview.hypothesis)
-        pending.font = .system(size: 14.5)
+        pending.font = .system(size: 14.5, weight: .medium)
         pending.foregroundColor = contrast == .increased ? IslandPalette.ice : Color(red: 0.68, green: 0.8, blue: 1)
         confirmed.append(pending)
         return confirmed
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                Text(transcript)
-                    .lineSpacing(5)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        ceil(proxy.size.height)
-                    } action: { textHeight = $0 }
-                    .id("transcript")
-            }
-            .defaultScrollAnchor(.bottom)
-            .frame(height: min(textHeight, maxHeight))
-            .mask(
-                LinearGradient(
-                    colors: [textHeight > maxHeight ? .clear : .black, .black],
-                    startPoint: .top,
-                    endPoint: UnitPoint(x: 0.5, y: 0.1)
-                )
-            )
-            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: textHeight)
-            .onChange(of: preview) { _, _ in
-                guard textHeight > maxHeight else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.13)) {
-                    proxy.scrollTo("transcript", anchor: .bottom)
+        TranscriptViewportLayout(maxHeight: maxHeight) {
+            Text(transcript)
+                .lineSpacing(5)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    ceil(proxy.size.height)
+                } action: { newHeight in
+                    contentHeight = newHeight
                 }
-            }
+                .offset(y: -scrollOffset)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: scrollOffset)
         }
+        .clipped()
+        .mask(
+            LinearGradient(
+                colors: [scrollOffset > 0 ? .clear : .black, .black],
+                startPoint: .top,
+                endPoint: UnitPoint(x: 0.5, y: 0.12)
+            )
+        )
     }
 }
 

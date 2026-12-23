@@ -111,7 +111,7 @@ struct SettingsAboutPage: View {
                 Text("Local Magpie").font(QuillTheme.label).foregroundStyle(QuillTheme.detail)
             }
             Divider()
-            PreferenceRow("本地隐私边界", detail: "凭据仅存于钥匙串或 0600 配置文件，默认关闭远端缓存", symbol: "lock.shield") {
+            PreferenceRow("本地隐私边界", detail: "凭据仅存于 0600 本地配置文件，默认关闭远端缓存", symbol: "lock.shield") {
                 Text("无遥测上报").font(QuillTheme.label).foregroundStyle(QuillTheme.detail)
             }
         }

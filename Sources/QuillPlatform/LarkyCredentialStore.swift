@@ -1,15 +1,14 @@
+import Darwin
 import Foundation
 import QuillCore
-import Security
 
 public enum CredentialStoreError: Error, Sendable, Equatable {
-    case testModeBlocksKeychain
-    case keychainFailure(Int32)
+    case testModeBlocksCredentialWrite
+    case writeFailed(Int32)
 }
 
 public final class LarkyCredentialStore: LarkyCredentialProviding, GoogleDecisionCredentialProviding,
     @unchecked Sendable {
-    public static let keychainService = "ai.hexly.quill"
     public static let defaultEnvFileURL = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent(".config/larky/keys/quill.env")
     public static let defaultMagpieProvidersURL = URL(fileURLWithPath: NSHomeDirectory())
@@ -19,68 +18,65 @@ public final class LarkyCredentialStore: LarkyCredentialProviding, GoogleDecisio
     private let environment: [String: String]
     private let envFileURL: URL
     private let magpieProvidersURL: URL
-    private let readKeychain: @Sendable (String) -> String?
-    private let writeKeychain: @Sendable (String, String) throws -> Void
-    private let removeKeychain: @Sendable (String) throws -> Void
 
     public init(
         isTestMode: Bool,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         envFileURL: URL = LarkyCredentialStore.defaultEnvFileURL,
-        magpieProvidersURL: URL = LarkyCredentialStore.defaultMagpieProvidersURL,
-        readKeychain: (@Sendable (String) -> String?)? = nil,
-        writeKeychain: (@Sendable (String, String) throws -> Void)? = nil,
-        removeKeychain: (@Sendable (String) throws -> Void)? = nil
+        magpieProvidersURL: URL = LarkyCredentialStore.defaultMagpieProvidersURL
     ) {
         self.isTestMode = isTestMode
         self.environment = environment
         self.envFileURL = envFileURL
         self.magpieProvidersURL = magpieProvidersURL
-        self.readKeychain = readKeychain ?? { account in Self.defaultReadKeychain(account: account) }
-        self.writeKeychain = writeKeychain ?? { account, value in
-            try Self.defaultWriteKeychain(account: account, value: value)
-        }
-        self.removeKeychain = removeKeychain ?? { account in
-            try Self.defaultRemoveKeychain(account: account)
-        }
     }
 
     public func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        // Test isolation strictly forbids reading host Keychain, host env, or ~/.config/larky/keys/quill.env.
+        // Test isolation strictly forbids reading host env or ~/.config/larky/keys/quill.env.
         guard !isTestMode else {
             return ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: nil, source: .unset)
-        }
-        let origin = (try? LarkyEndpointResolver.resolve(preferredBaseURL).gatewayOrigin) ?? preferredBaseURL
-        let account = "larky::\(origin)"
-        if let stored = readKeychain(account), !stored.isEmpty {
-            return ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: stored, source: .keychain)
-        }
-        if let envKey = environment["LARKY_API_KEY"], !envKey.isEmpty {
-            let envURL = environment["LARKY_MAI_BASE_URL"] ?? environment["LARKY_BASE_URL"] ?? preferredBaseURL
-            let envOrigin = (try? LarkyEndpointResolver.resolve(envURL).gatewayOrigin)
-            if envOrigin == origin || envURL == preferredBaseURL || environment["LARKY_MAI_BASE_URL"] == nil {
-                return ResolvedLarkyCredentials(baseURL: envURL, apiKey: envKey, source: .environment)
-            }
         }
         if let parsed = loadEnvFile(), let fileKey = parsed["LARKY_API_KEY"], !fileKey.isEmpty {
             let fileURL = parsed["LARKY_MAI_BASE_URL"] ?? parsed["LARKY_BASE_URL"] ?? preferredBaseURL
             return ResolvedLarkyCredentials(baseURL: fileURL, apiKey: fileKey, source: .envFile)
+        }
+        if let envKey = environment["LARKY_API_KEY"], !envKey.isEmpty {
+            let envURL = environment["LARKY_MAI_BASE_URL"] ?? environment["LARKY_BASE_URL"] ?? preferredBaseURL
+            let origin = (try? LarkyEndpointResolver.resolve(preferredBaseURL).gatewayOrigin) ?? preferredBaseURL
+            let envOrigin = (try? LarkyEndpointResolver.resolve(envURL).gatewayOrigin)
+            if envOrigin == origin || envURL == preferredBaseURL || environment["LARKY_MAI_BASE_URL"] == nil {
+                return ResolvedLarkyCredentials(baseURL: envURL, apiKey: envKey, source: .environment)
+            }
         }
         return ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: nil, source: .unset)
     }
 
     public func saveKey(_ apiKey: String, forOrigin origin: String) throws {
         guard !isTestMode else {
-            throw CredentialStoreError.testModeBlocksKeychain
+            throw CredentialStoreError.testModeBlocksCredentialWrite
         }
-        try writeKeychain("larky::\(origin)", apiKey)
+        let existing = try? String(contentsOf: envFileURL, encoding: .utf8)
+        let cleaned = existing.map { EnvFileParser.removing(contents: $0, keys: ["LARKY_MAI_BASE_URL"]) }
+        let updated = EnvFileParser.upsert(
+            contents: cleaned,
+            updates: [("LARKY_BASE_URL", origin), ("LARKY_API_KEY", apiKey)]
+        )
+        try writePrivateFileAtomically(Data(updated.utf8), to: envFileURL)
     }
 
     public func deleteKey(forOrigin origin: String) throws {
         guard !isTestMode else {
-            throw CredentialStoreError.testModeBlocksKeychain
+            throw CredentialStoreError.testModeBlocksCredentialWrite
         }
-        try removeKeychain("larky::\(origin)")
+        guard let existing = try? String(contentsOf: envFileURL, encoding: .utf8) else {
+            return
+        }
+        let updated = EnvFileParser.removing(contents: existing, keys: ["LARKY_API_KEY"])
+        if updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try? FileManager.default.removeItem(at: envFileURL)
+            return
+        }
+        try writePrivateFileAtomically(Data(updated.utf8), to: envFileURL)
     }
 
     public func resolveGoogleDecision() -> ResolvedLarkyCredentials {
@@ -118,51 +114,41 @@ public final class LarkyCredentialStore: LarkyCredentialProviding, GoogleDecisio
         return EnvFileParser.parse(content)
     }
 
-    public static func readQuery(account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-    }
-
-    public static func baseQuery(account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: account
-        ]
-    }
-
-    private static func defaultReadKeychain(account: String) -> String? {
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(readQuery(account: account) as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+    private func writePrivateFileAtomically(_ data: Data, to destination: URL) throws {
+        let dir = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let tmpURL = dir.appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw CredentialStoreError.writeFailed(errno)
         }
-        return String(bytes: data, encoding: .utf8)
-    }
-
-    private static func defaultWriteKeychain(account: String, value: String) throws {
-        let data = Data(value.utf8)
-        let query = baseQuery(account: account)
-        if SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess {
-            return
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        var writeErr: Int32 = 0
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var remaining = raw.count
+            var offset = 0
+            while remaining > 0 {
+                let written = write(fd, base.advanced(by: offset), remaining)
+                if written < 0 {
+                    writeErr = errno
+                    break
+                }
+                offset += written
+                remaining -= written
+            }
         }
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        if addStatus != errSecSuccess {
-            throw CredentialStoreError.keychainFailure(addStatus)
+        _ = fchmod(fd, S_IRUSR | S_IWUSR)
+        _ = close(fd)
+        guard writeErr == 0 else {
+            throw CredentialStoreError.writeFailed(writeErr)
         }
-    }
-
-    private static func defaultRemoveKeychain(account: String) throws {
-        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
-        if status != errSecSuccess && status != errSecItemNotFound {
-            throw CredentialStoreError.keychainFailure(status)
+        guard rename(tmpURL.path, destination.path) == 0 else {
+            throw CredentialStoreError.writeFailed(errno)
         }
     }
 }

@@ -53,7 +53,7 @@ final class RemoteBLEAudioAdapter: NSObject, @unchecked Sendable {
     var capabilitiesRequested = false
     var capabilitiesConfirmed = false
     var capabilities = RemoteATVVCapabilities.defaultV10
-    var decoder = RemoteATVVAudioDecoder()
+    var decoder = RemoteATVVAudioDecoder(voiceGain: RemoteATVVProtocol.defaultVoiceGain)
     var sessionID: UInt8 = 0
     var microphoneOpened = false
     var isStreaming = false

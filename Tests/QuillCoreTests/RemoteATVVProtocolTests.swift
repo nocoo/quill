@@ -96,6 +96,13 @@ struct RemoteATVVProtocolTests {
         #expect(pipeline.pendingByteCount == 0)
         #expect(RemoteATVVAudioDecoder.smoothThreePoint([10, 20]) == [10, 20])
         #expect(RemoteATVVAudioDecoder.smoothThreePoint([0, 400, 0]) == [0, 200, 0])
+
+        #expect(RemoteATVVAudioDecoder.applyVoiceGain(0.05, gain: 8.0) == 0.4)
+        let softPos = RemoteATVVAudioDecoder.applyVoiceGain(0.12, gain: 8.0)
+        let softNeg = RemoteATVVAudioDecoder.applyVoiceGain(-0.12, gain: 8.0)
+        #expect(softPos > 0.85 && softPos < 0.96 && softNeg < -0.85 && softNeg > -0.96)
+        #expect(RemoteATVVAudioDecoder.applyVoiceGain(0.5, gain: 8.0) <= 1.0)
+        #expect(RemoteATVVProtocol.defaultVoiceGain == 8.0)
     }
 
     @Test("BLE mic device integrates with MicrophoneSelectionResolver and RemoteConnectionStatus summaries")

@@ -235,7 +235,7 @@ private struct GatewaySettings: View {
                         .focused($keyFocused)
                         .quillField(focused: keyFocused)
                         .onSubmit(saveKey)
-                    Button("存入钥匙串", action: saveKey)
+                    Button("保存密钥", action: saveKey)
                         .buttonStyle(QuillButtonStyle(role: .primary))
                         .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("清除") {
@@ -244,7 +244,7 @@ private struct GatewaySettings: View {
                         onConfigChanged()
                     }
                     .buttonStyle(QuillButtonStyle(role: .destructive))
-                    .help("清除当前网关保存在钥匙串中的密钥")
+                    .help("清除 ~/.config/larky/keys/quill.env 中保存的密钥")
                 }
                 .disabled(addressChanged)
                 credentialStatus
@@ -258,7 +258,7 @@ private struct GatewaySettings: View {
         HStack(spacing: 12) {
             Label("\(vm.gatewayHost) · \(vm.larkyKeyStatus)", systemImage: "key.horizontal")
                 .lineLimit(1)
-                .help("读取顺序：钥匙串 ai.hexly.quill → 环境变量 LARKY_API_KEY → 0600 文件 ~/.config/larky/keys/quill.env")
+                .help("读取顺序：0600 文件 ~/.config/larky/keys/quill.env → 环境变量 LARKY_API_KEY")
             Spacer(minLength: 8)
             if addressChanged {
                 Text("先保存网关地址，再管理对应的 API Key。")

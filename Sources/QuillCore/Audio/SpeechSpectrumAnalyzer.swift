@@ -119,7 +119,7 @@ public final class SpeechSpectrumAnalyzer: @unchecked Sendable {
                 if value > peak { peak = value }
             }
             let db = 20.0 * log10(max(peak, 1e-6)) + Float(band) * 2.2
-            let normalized = max(0.0, min(1.0, (db + 54.0) / 48.0))
+            let normalized = max(0.0, min(1.0, (db + 58.0) / 52.0))
             out[band] = normalized
         }
         return out

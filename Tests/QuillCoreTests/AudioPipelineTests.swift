@@ -200,4 +200,24 @@ struct AudioPipelineTests {
         #expect(SpeechGateEvaluator.passes(hadContinuousSpeech: true, usableSpeechDurationMs: 180, peakRMS: 0.007))
         #expect(SpeechGateEvaluator.passes(hadContinuousSpeech: false, usableSpeechDurationMs: 200, peakRMS: 0.025))
     }
+
+    @Test("SpeechEndpointDetector keeps quiet male Bluetooth speech alive during streaming text pauses")
+    func endpointDetectorQuietBluetoothSpeech() {
+        var quietVoice = SpeechEndpointDetector()
+        let maleBLE = AudioSpectrumFrame(
+            bands: [0.41, 0.35, 0.44, 0.08, 0.06, 0.0, 0.0],
+            level: 0.44,
+            isAudioAlive: true
+        )
+        quietVoice.recordStreamingText("测试蓝牙轻声说话", at: 1.0)
+        for idx in 11...55 {
+            let stopped = quietVoice.ingest(
+                frame: maleBLE,
+                at: Double(idx) * 0.1,
+                isStreamingMode: true,
+                thresholdSeconds: 3.0
+            )
+            #expect(!stopped)
+        }
+    }
 }

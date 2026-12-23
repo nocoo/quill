@@ -46,8 +46,8 @@ struct LarkyEndpointAndCredsTests {
         #expect(LarkyEndpointResolver.maskAPIKey("lky_NSGi12345678") == "lky_NSGi****")
     }
 
-    @Test("parses env file and resolves credentials strictly by origin with test-mode isolation")
-    func credentialStoreAndTestIsolation() throws {
+    @Test("EnvFileParser parses, upserts, and removes keys while preserving comments")
+    func envFileParserRoundTrip() {
         let parsed = EnvFileParser.parse("""
         # comment
         export LARKY_BASE_URL="https://larky.hexly.ai"
@@ -56,6 +56,18 @@ struct LarkyEndpointAndCredsTests {
         #expect(parsed["LARKY_BASE_URL"] == "https://larky.hexly.ai")
         #expect(parsed["LARKY_API_KEY"] == "lky_TestSecret1234")
 
+        let upserted = EnvFileParser.upsert(
+            contents: "# header\nexport LARKY_API_KEY=old\nEXTRA=1\n",
+            updates: [("LARKY_BASE_URL", "https://larky.hexly.ai"), ("LARKY_API_KEY", "new_key")]
+        )
+        #expect(upserted.contains("# header") && upserted.contains("EXTRA=1"))
+        #expect(upserted.contains("LARKY_API_KEY=new_key") && upserted.contains("LARKY_BASE_URL=https://larky.hexly.ai"))
+        let removed = EnvFileParser.removing(contents: upserted, keys: ["LARKY_API_KEY"])
+        #expect(!removed.contains("LARKY_API_KEY") && removed.contains("EXTRA=1"))
+    }
+
+    @Test("LarkyCredentialStore resolves, saves 0600 env file, deletes cleanly, and isolates test mode")
+    func credentialStoreAndTestIsolation() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-env-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -66,41 +78,41 @@ struct LarkyEndpointAndCredsTests {
             isTestMode: true,
             environment: ["LARKY_API_KEY": "lky_ShouldBeIgnored"],
             envFileURL: envFile
-        ) { _ in "lky_ShouldBeIgnored" }
+        )
         #expect(isolated.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
-        #expect(throws: CredentialStoreError.testModeBlocksKeychain) {
+        #expect(throws: CredentialStoreError.testModeBlocksCredentialWrite) {
             try isolated.saveKey("secret", forOrigin: "https://larky.hexly.ai")
         }
-        #expect(throws: CredentialStoreError.testModeBlocksKeychain) {
+        #expect(throws: CredentialStoreError.testModeBlocksCredentialWrite) {
             try isolated.deleteKey(forOrigin: "https://larky.hexly.ai")
         }
 
-        final class FakeKC: @unchecked Sendable { var values: [String: String] = [:] }
-        let kc = FakeKC()
-        let prodFromFile = LarkyCredentialStore(
-            isTestMode: false,
-            environment: [:],
-            envFileURL: envFile,
-            readKeychain: { kc.values[$0] },
-            writeKeychain: { kc.values[$0] = $1 },
-            removeKeychain: { kc.values[$0] = nil }
-        )
-        let rFile = prodFromFile.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
+        let prodStore = LarkyCredentialStore(isTestMode: false, environment: [:], envFileURL: envFile)
+        let rFile = prodStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
         #expect(rFile.source == .envFile && rFile.maskedKey == "lky_File****")
 
+        let missingEnvFile = dir.appendingPathComponent("missing.env")
         let prodFromEnv = LarkyCredentialStore(
             isTestMode: false,
             environment: ["LARKY_API_KEY": "lky_EnvKey123456"],
-            envFileURL: envFile
-        ) { _ in nil }
+            envFileURL: missingEnvFile
+        )
         #expect(prodFromEnv.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .environment)
 
-        try prodFromFile.saveKey("lky_KCKey999999", forOrigin: "https://larky.hexly.ai")
-        let rKC = prodFromFile.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
-        #expect(rKC.source == .keychain && rKC.maskedKey == "lky_KCKe****")
-        #expect(prodFromFile.resolve(preferredBaseURL: "https://other.example.com/mai").source == .envFile)
-        try prodFromFile.deleteKey(forOrigin: "https://larky.hexly.ai")
-        #expect(kc.values.isEmpty)
+        try prodStore.saveKey("lky_SavedKey99999", forOrigin: "https://larky.hexly.ai")
+        let attrs = try FileManager.default.attributesOfItem(atPath: envFile.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let rSaved = prodStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
+        #expect(rSaved.source == .envFile && rSaved.maskedKey == "lky_Save****")
+
+        try prodStore.deleteKey(forOrigin: "https://larky.hexly.ai")
+        #expect(prodStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
+
+        let freshFile = dir.appendingPathComponent("sub/fresh.env")
+        let freshStore = LarkyCredentialStore(isTestMode: false, environment: [:], envFileURL: freshFile)
+        try freshStore.saveKey("lky_Fresh1234567", forOrigin: "https://larky.hexly.ai")
+        try freshStore.deleteKey(forOrigin: "https://larky.hexly.ai")
+        #expect(freshStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
     }
 
     @Test("Google Decision reads Magpie providers.json, falls back to env, isolates in test mode, and redacts AIza")
@@ -163,8 +175,6 @@ struct LarkyEndpointAndCredsTests {
         #expect(config.urlCache == nil)
         #expect(config.httpCookieStorage == nil)
         #expect(config.urlCredentialStorage == nil)
-        #expect(LarkyCredentialStore.readQuery(account: "larky::a")["svce"] as? String == "ai.hexly.quill")
-        #expect(LarkyCredentialStore.baseQuery(account: "larky::a")["acct"] as? String == "larky::a")
 
         let errors: [TransportError] = [
             .testModeBlocksExternalHost("h"),
