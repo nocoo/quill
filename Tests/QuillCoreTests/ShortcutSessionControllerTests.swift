@@ -116,4 +116,86 @@ struct ShortcutSessionControllerTests {
         #expect((try? cfg.apply(key: "activationMode", value: "hold")) != nil)
         #expect(cfg.activationMode == .hold)
     }
+
+    @Test("tap timeout while remote or primary key is still held never cancels toggle or hold dictation")
+    func tapTimeoutPreservesHeldKeysWithoutCancelling() {
+        let tracked = EventTapHeldState(pressedPrimaryKeyCode: RemoteHIDUsage.directTriggerKeyCode)
+        #expect(tracked.hasTrackedKeys)
+        let stillHeld = EventTapTimeoutRecovery.reconcile(
+            tracked: tracked,
+            hardware: EventTapHardwareProbe(isPrimaryKeyDown: true),
+            nowMs: 25_000
+        )
+        #expect(stillHeld.state == tracked)
+        #expect(stillHeld.events.isEmpty)
+
+        var toggleCtrl = ShortcutSessionController()
+        #expect(toggleCtrl.handle(.nonModifierPrimaryDown(nowMs: 0), activationMode: .toggle) ==
+            .latchToHandsFree(generation: 1))
+        let releasedDuringStall = EventTapTimeoutRecovery.reconcile(
+            tracked: tracked,
+            hardware: EventTapHardwareProbe(isPrimaryKeyDown: false),
+            nowMs: 25_000
+        )
+        #expect(releasedDuringStall.state == EventTapHeldState())
+        #expect(releasedDuringStall.events == [.primaryUp(nowMs: 25_000, doubleTapEnabled: false)])
+        for event in releasedDuringStall.events {
+            #expect(toggleCtrl.handle(event, activationMode: .toggle) == .none)
+        }
+        #expect(toggleCtrl.state == .latchedListening)
+    }
+
+    @Test("tap timeout finishes hold dictation cleanly when key released during stall and reconciles command keys")
+    func tapTimeoutReconcilesHoldAndCommandKeys() {
+        var holdCtrl = ShortcutSessionController()
+        #expect(holdCtrl.handle(.modifierPrimaryDown(nowMs: 0), activationMode: .hold) ==
+            .startLocalBufferOnly(graceWindowMs: 120))
+        #expect(holdCtrl.handle(.chordGraceTimeout(nowMs: 130), activationMode: .hold) ==
+            .promoteToLockedDictationAndConnect(generation: 1))
+
+        let modHeld = EventTapHeldState(isPrimaryModifierPressed: true)
+        let stillDown = EventTapTimeoutRecovery.reconcile(
+            tracked: modHeld,
+            hardware: EventTapHardwareProbe(isPrimaryModifierDown: true),
+            nowMs: 10_000
+        )
+        #expect(stillDown.events.isEmpty)
+        #expect(stillDown.state.isPrimaryModifierPressed)
+
+        let released = EventTapTimeoutRecovery.reconcile(
+            tracked: modHeld,
+            hardware: EventTapHardwareProbe(isPrimaryModifierDown: false),
+            nowMs: 10_500
+        )
+        #expect(released.events == [.primaryUp(nowMs: 10_500, doubleTapEnabled: false)])
+        #expect(holdCtrl.handle(released.events[0], activationMode: .hold) ==
+            .finishAndTranscribe(isCommand: false, generation: 1))
+        #expect(holdCtrl.state == .refining(isCommand: false))
+
+        let mixed = EventTapHeldState(
+            isPrimaryModifierPressed: true,
+            pressedPrimaryKeyCode: 80,
+            isCommandModifierPressed: true,
+            pressedCommandKeyCode: 49,
+            suppressedConfirmKeyCode: 36
+        )
+        let allReleased = EventTapTimeoutRecovery.reconcile(
+            tracked: mixed,
+            hardware: EventTapHardwareProbe(),
+            nowMs: 20_000
+        )
+        #expect(!allReleased.state.hasTrackedKeys)
+        #expect(allReleased.events == [
+            .primaryUp(nowMs: 20_000, doubleTapEnabled: false),
+            .commandShortcutUp(nowMs: 20_000)
+        ])
+
+        let confirmStillDown = EventTapTimeoutRecovery.reconcile(
+            tracked: EventTapHeldState(suppressedConfirmKeyCode: 36),
+            hardware: EventTapHardwareProbe(isSuppressedConfirmKeyDown: true),
+            nowMs: 21_000
+        )
+        #expect(confirmStillDown.state.suppressedConfirmKeyCode == 36)
+        #expect(confirmStillDown.events.isEmpty)
+    }
 }

@@ -43,7 +43,7 @@ final class MenuBarPanelController: NSObject {
         }
         guard waveTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(65), leeway: .milliseconds(8))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(160), leeway: .milliseconds(30))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             let bucket = StatusWave.quantizedBucket(bands: self.island.spectrum.bands)

@@ -99,7 +99,11 @@ extension AppDelegate {
             primary: cfg.primaryShortcut,
             command: cfg.commandShortcut
         ) { [weak self] event in
-            Task { @MainActor in self?.handleShortcut(event) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleShortcut(event)
+                }
+            }
         }
         let resolvedRemote = RemoteVoiceMappingResolver.resolve(
             enabled: cfg.remoteControlEnabled,
