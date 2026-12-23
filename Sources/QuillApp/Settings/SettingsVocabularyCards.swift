@@ -1,3 +1,4 @@
+import AppKit
 import QuillCore
 import SwiftUI
 
@@ -5,50 +6,69 @@ enum VocabularyHeatStyle {
     static func overlayColor(for level: HotwordHeatLevel) -> Color {
         switch level {
         case .cold: .clear
-        case .warm: QuillTheme.caution.opacity(0.08)
-        case .active: QuillTheme.caution.opacity(0.15)
-        case .hot: Color.orange.opacity(0.20)
-        case .blazing: QuillTheme.danger.opacity(0.20)
+        case .warm: dynamic(0x9BE9A8, 0x0E4429, lightAlpha: 0.24, darkAlpha: 0.48)
+        case .active: dynamic(0x40C463, 0x006D32, lightAlpha: 0.20, darkAlpha: 0.44)
+        case .hot: dynamic(0x30A14E, 0x26A641, lightAlpha: 0.24, darkAlpha: 0.34)
+        case .blazing: dynamic(0x216E39, 0x39D353, lightAlpha: 0.26, darkAlpha: 0.32)
         }
     }
 
     static func swatchColor(for level: HotwordHeatLevel) -> Color {
         switch level {
-        case .cold: QuillTheme.inset
-        case .warm: QuillTheme.caution.opacity(0.28)
-        case .active: QuillTheme.caution.opacity(0.50)
-        case .hot: Color.orange.opacity(0.72)
-        case .blazing: QuillTheme.danger.opacity(0.85)
+        case .cold: dynamic(0xEBEDF0, 0x2D3343)
+        case .warm: dynamic(0x9BE9A8, 0x0E4429)
+        case .active: dynamic(0x40C463, 0x006D32)
+        case .hot: dynamic(0x30A14E, 0x26A641)
+        case .blazing: dynamic(0x216E39, 0x39D353)
         }
     }
 
     static func borderColor(for level: HotwordHeatLevel) -> Color {
         switch level {
         case .cold: QuillTheme.edge
-        case .warm: QuillTheme.caution.opacity(0.26)
-        case .active: QuillTheme.caution.opacity(0.42)
-        case .hot: Color.orange.opacity(0.52)
-        case .blazing: QuillTheme.danger.opacity(0.58)
+        case .warm: dynamic(0x40C463, 0x196C2E, lightAlpha: 0.40, darkAlpha: 0.72)
+        case .active: dynamic(0x30A14E, 0x2EA043, lightAlpha: 0.48, darkAlpha: 0.68)
+        case .hot: dynamic(0x216E39, 0x39D353, lightAlpha: 0.52, darkAlpha: 0.68)
+        case .blazing: dynamic(0x196C2E, 0x56D364, lightAlpha: 0.68, darkAlpha: 0.82)
         }
     }
 
     static func badgeFill(for level: HotwordHeatLevel) -> Color {
         switch level {
         case .cold: QuillTheme.inset
-        case .warm: QuillTheme.caution.opacity(0.16)
-        case .active: QuillTheme.caution.opacity(0.24)
-        case .hot: Color.orange.opacity(0.28)
-        case .blazing: QuillTheme.danger.opacity(0.26)
+        case .warm: dynamic(0x40C463, 0x0E4429, lightAlpha: 0.18, darkAlpha: 0.90)
+        case .active: dynamic(0x30A14E, 0x006D32, lightAlpha: 0.20, darkAlpha: 0.85)
+        case .hot: dynamic(0x216E39, 0x26A641, lightAlpha: 0.20, darkAlpha: 0.35)
+        case .blazing: dynamic(0x1A7F37, 0x39D353, lightAlpha: 0.24, darkAlpha: 0.32)
         }
     }
 
     static func badgeTextColor(for level: HotwordHeatLevel) -> Color {
         switch level {
         case .cold: QuillTheme.detail
-        case .warm, .active: QuillTheme.caution
-        case .hot: Color.orange
-        case .blazing: QuillTheme.danger
+        case .warm, .active: dynamic(0x1A7F37, 0x7EE787)
+        case .hot: dynamic(0x116329, 0x56D364)
+        case .blazing: dynamic(0x0E4429, 0x7EE787)
         }
+    }
+
+    private static func dynamic(
+        _ light: UInt32,
+        _ dark: UInt32,
+        lightAlpha: CGFloat = 1,
+        darkAlpha: CGFloat = 1
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let value = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
+            return NSColor(
+                srgbRed: CGFloat(value >> 16) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255,
+                alpha: alpha
+            )
+        })
     }
 }
 
