@@ -89,10 +89,12 @@ extension DictationSessionCoordinator {
         let audioData: Data?
         let postProcessor: any TranscriptPostProcessor
         let config: QuillConfig
+        let vocabularySnapshot: HotwordVocabulary
         let existing: [String]
         let mappings: [VocabularyMapping]
         let historyEntryID: UUID?
         let hotwordCB: (@MainActor ([String]) -> Void)?
+        let retiredCB: (@MainActor ([VocabularyRetirementSuggestion]) -> Void)?
         let correctionCB: (@MainActor (VocabularyMapping) -> Void)?
         let statusCB: (@MainActor (String) -> Void)?
         let historyDecisionCB: (@MainActor (UUID, [String], [String], String) -> Void)?
@@ -132,10 +134,15 @@ extension DictationSessionCoordinator {
         options: HotwordScheduleOptions = HotwordScheduleOptions()
     ) {
         let config = configProvider()
-        let hasSink = onHotwordsExtracted != nil || onVocabularyCorrectionLearned != nil
-            || onHistoryDecisionUpdated != nil
+        let hasSink = onHotwordsExtracted != nil || onHotwordsRetired != nil
+            || onVocabularyCorrectionLearned != nil || onHistoryDecisionUpdated != nil
         guard config.llmEnabled, let postProcessor, hasSink else { return }
         guard claimToken(&shadowOwnerTokens, token) else { return }
+        let vocabSnapshot = vocabularySnapshotProvider?()
+            ?? HotwordVocabulary(
+                terms: vocabularyProvider?() ?? [],
+                mappings: vocabularyMappingsProvider?() ?? []
+            )
         let baseRequest = HotwordExtractionRequest(
             rtText: options.rtText,
             batchText: options.batchText,
@@ -148,10 +155,12 @@ extension DictationSessionCoordinator {
             audioData: options.audioData,
             postProcessor: postProcessor,
             config: config,
-            existing: vocabularyProvider?() ?? [],
-            mappings: vocabularyMappingsProvider?() ?? [],
+            vocabularySnapshot: vocabSnapshot,
+            existing: vocabularyProvider?() ?? vocabSnapshot.terms,
+            mappings: vocabularyMappingsProvider?() ?? vocabSnapshot.mappings,
             historyEntryID: options.historyEntryID,
             hotwordCB: onHotwordsExtracted,
+            retiredCB: onHotwordsRetired,
             correctionCB: onVocabularyCorrectionLearned,
             statusCB: onHotwordStatus,
             historyDecisionCB: onHistoryDecisionUpdated
@@ -194,10 +203,12 @@ extension DictationSessionCoordinator {
                 audioData: base.audioData,
                 postProcessor: base.postProcessor,
                 config: base.config,
+                vocabularySnapshot: base.vocabularySnapshot,
                 existing: base.existing,
                 mappings: base.mappings,
                 historyEntryID: base.historyEntryID,
                 hotwordCB: base.hotwordCB,
+                retiredCB: base.retiredCB,
                 correctionCB: base.correctionCB,
                 statusCB: base.statusCB,
                 historyDecisionCB: base.historyDecisionCB
@@ -225,6 +236,7 @@ extension DictationSessionCoordinator {
             }
             return
         }
+        let overlapping = req.vocabularySnapshot.overlappingUnlockedTerms(for: prepared.candidates)
         let decisionReq = PostEditDecisionRequest(
             rtText: req.rtText,
             batchText: req.batchText,
@@ -232,6 +244,9 @@ extension DictationSessionCoordinator {
             editedText: prepared.workingText,
             candidates: prepared.candidates,
             corrections: prepared.corrections,
+            existingVocabulary: req.vocabularySnapshot.stablePromptTerms,
+            lockedTerms: req.vocabularySnapshot.lockedTermKeys,
+            overlappingExisting: overlapping,
             audioData: req.audioData
         )
         let outcome = await req.postProcessor.evaluatePostEdit(decisionReq, config: req.config)
@@ -239,6 +254,7 @@ extension DictationSessionCoordinator {
         await MainActor.run {
             for approved in outcome.approvedCorrections { req.correctionCB?(approved) }
             if !outcome.keptTerms.isEmpty { req.hotwordCB?(outcome.keptTerms) }
+            if !outcome.retiredTerms.isEmpty { req.retiredCB?(outcome.retiredTerms) }
             let summary = Self.formatDecisionSummary(candidates: prepared.candidates, outcome: outcome)
             req.statusCB?("上次提取：\(summary)")
             if let entryID = req.historyEntryID {
@@ -289,7 +305,8 @@ extension DictationSessionCoordinator {
         let candidates = MagpieCleanupClient.mergeHotwordCandidates(
             proposed: terms,
             transcript: workingText,
-            existing: req.existing
+            existing: req.existing,
+            excluded: req.vocabularySnapshot.retiredTermKeys
         )
         return PreparedPostEditDecision(workingText: workingText, candidates: candidates, corrections: corrections)
     }
@@ -311,6 +328,10 @@ extension DictationSessionCoordinator {
         if !candidates.isEmpty {
             let detail = outcome.keptTerms.isEmpty ? "Decision 未保留" : outcome.keptTerms.joined(separator: ", ")
             parts.append("候选 \(candidates.count) → 保留 \(outcome.keptTerms.count)（\(detail)）")
+        }
+        if !outcome.retiredTerms.isEmpty {
+            let retiredNames = outcome.retiredTerms.map(\.term).joined(separator: ", ")
+            parts.append("移出冗余：\(retiredNames)")
         }
         return parts.isEmpty ? "未保留新词或纠错" : parts.joined(separator: " · ")
     }

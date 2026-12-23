@@ -6,32 +6,61 @@ struct SettingsVocabularyPage: View {
     @State private var draft = ""
     @State private var query = ""
     @State private var confirmClear = false
+    @State private var confirmClearRetired = false
+    @State private var isRetiredExpanded = false
     @FocusState private var draftFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var matches: [String] { SettingsTelemetrySummary.filterHotwords(vm.hotwords, query: query) }
+
+    private var matches: [HotwordEntry] {
+        HotwordVocabulary.sortAndFilter(vm.hotwordEntries, query: query, order: vm.hotwordSortOrder)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            PageHeader("热词词典") {
-                Text("\(vm.hotwords.count) / \(HotwordVocabulary.maxTerms)")
-                    .font(QuillTheme.label.monospacedDigit())
-                    .foregroundStyle(QuillTheme.detail)
-                    .contentTransition(.numericText())
-                if !vm.hotwords.isEmpty || !vm.vocabularyMappings.isEmpty {
-                    Button("清空") { confirmClear = true }
-                        .buttonStyle(QuillButtonStyle(role: .destructive, compact: true))
-                        .confirmationDialog("清空全部热词？", isPresented: $confirmClear, titleVisibility: .visible) {
-                            Button("清空全部热词", role: .destructive) { vm.clearHotwords() }
-                            Button("取消", role: .cancel) {}
-                        }
-                }
-            }
+            header
             editor
             dictionary
+            retiredSection
         }
-        .onChange(of: vm.hotwords.isEmpty) { if vm.hotwords.isEmpty { query = "" } }
+        .onChange(of: vm.hotwordEntries.isEmpty) {
+            if vm.hotwordEntries.isEmpty { query = "" }
+        }
+    }
+
+    private var header: some View {
+        PageHeader("热词词典") {
+            Text("\(vm.hotwordEntries.count) / \(HotwordVocabulary.maxTerms)")
+                .font(QuillTheme.label.monospacedDigit())
+                .foregroundStyle(QuillTheme.detail)
+                .contentTransition(.numericText())
+            if !vm.hotwordEntries.isEmpty {
+                Button {
+                    vm.runVocabularyAuditNow()
+                } label: {
+                    HStack(spacing: 6) {
+                        if vm.isAuditingVocabulary {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                        }
+                        Text(vm.isAuditingVocabulary ? "整理中…" : "立即整理")
+                    }
+                }
+                .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+                .disabled(!vm.canRunVocabularyAudit)
+                .help("调用 Decision 2 审查未锁定热词，低质或冗余词将移入底部淘汰列表")
+            }
+            if !vm.hotwordEntries.isEmpty || !vm.vocabularyMappings.isEmpty || !vm.retiredHotwords.isEmpty {
+                Button("清空") { confirmClear = true }
+                    .buttonStyle(QuillButtonStyle(role: .destructive, compact: true))
+                    .confirmationDialog("清空全部热词？", isPresented: $confirmClear, titleVisibility: .visible) {
+                        Button("清空全部热词与淘汰词", role: .destructive) { vm.clearHotwords() }
+                        Button("取消", role: .cancel) {}
+                    }
+            }
+        }
     }
 
     private var isDraftTooLong: Bool {
@@ -42,7 +71,7 @@ struct SettingsVocabularyPage: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Label("自动提取", systemImage: "sparkles")
+                Label("智能词典", systemImage: "sparkles")
                     .font(QuillTheme.heading)
                     .foregroundStyle(QuillTheme.accent)
                 Spacer()
@@ -51,11 +80,14 @@ struct SettingsVocabularyPage: View {
                     .foregroundStyle(isDraftTooLong ? QuillTheme.caution : QuillTheme.detail)
                     .lineLimit(1)
             }
-            Text("听写结束后，\(vm.config.llmModel) 提取中英文候选词，gemini-decision-2 筛选入库。也支持用 错词 -> 正确词 添加显式纠错规则。")
-                .font(.system(size: 13.5))
-                .foregroundStyle(QuillTheme.detail)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "手动添加的热词默认锁定保护；每新增 \(HotwordVocabulary.autoAuditThreshold) 个自动词将由"
+                    + " Decision 2 后台静默整理，淘汰词移入底部列表可随时捞回。支持 错词 -> 正确词 纠错映射。"
+            )
+            .font(.system(size: 13.5))
+            .foregroundStyle(QuillTheme.detail)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 TextField("输入人名、术语，或 错词 -> 正确词", text: $draft)
                     .focused($draftFocused)
@@ -92,17 +124,21 @@ struct SettingsVocabularyPage: View {
             .padding(.leading, 4)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
                 ForEach(vm.vocabularyMappings, id: \.wrong) { rule in
-                    mappingRow(rule)
+                    VocabularyMappingCard(rule: rule) {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+                            vm.removeMapping(wrong: rule.wrong)
+                        }
+                    }
                 }
             }
         }
-        if vm.hotwords.isEmpty && vm.vocabularyMappings.isEmpty {
+        if vm.hotwordEntries.isEmpty && vm.vocabularyMappings.isEmpty && vm.retiredHotwords.isEmpty {
             QuillEmptyState(
                 symbol: "character.book.closed",
                 title: "还没有热词",
                 description: "在上方添加常用人名或术语，或完成一次听写以自动提取。"
             )
-        } else if !vm.hotwords.isEmpty {
+        } else if !vm.hotwordEntries.isEmpty {
             hotwordHeader
             if matches.isEmpty {
                 QuillEmptyState(
@@ -112,9 +148,21 @@ struct SettingsVocabularyPage: View {
                     minHeight: 180
                 )
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 10)], spacing: 10) {
-                    ForEach(matches, id: \.self) { term in
-                        termRow(term)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 204), spacing: 10)], spacing: 10) {
+                    ForEach(matches) { entry in
+                        HotwordEntryCard(
+                            entry: entry,
+                            onToggleLock: {
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.16)) {
+                                    vm.toggleHotwordLock(entry.term)
+                                }
+                            },
+                            onRemove: {
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+                                    vm.removeHotword(entry.term)
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -122,89 +170,143 @@ struct SettingsVocabularyPage: View {
     }
 
     private var hotwordHeader: some View {
-        HStack {
-            Text("已保存").font(QuillTheme.heading).accessibilityAddTraits(.isHeader)
+        HStack(spacing: 10) {
+            Text("活跃热词").font(QuillTheme.heading).accessibilityAddTraits(.isHeader)
+            heatLegend
             Spacer()
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass").foregroundStyle(QuillTheme.detail)
-                TextField("筛选热词", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .onExitCommand { query = "" }
-                if !query.isEmpty {
-                    Button("清除筛选", systemImage: "xmark.circle.fill") { query = "" }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(QuillTheme.detail)
-                }
-            }
-            .padding(.horizontal, 13)
-            .frame(width: 224, height: 36)
-            .background(QuillTheme.surface.opacity(0.8), in: .capsule)
-            .overlay {
-                Capsule().strokeBorder(QuillTheme.edge, lineWidth: 0.7)
-            }
+            sortMenu
+            searchField
         }
         .padding(.leading, 4)
     }
 
-    private func termRow(_ term: String) -> some View {
-        HStack(spacing: 7) {
-            Text(term)
-                .font(QuillTheme.label)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(term)
-            Spacer(minLength: 0)
-            Button {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { vm.removeHotword(term) }
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(QuillTheme.detail)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Circle())
+    private var heatLegend: some View {
+        HStack(spacing: 3) {
+            ForEach(HotwordHeatLevel.allCases, id: \.rawValue) { level in
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(VocabularyHeatStyle.swatchColor(for: level))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .strokeBorder(VocabularyHeatStyle.borderColor(for: level), lineWidth: 0.5)
+                    }
+                    .frame(width: 9, height: 9)
             }
-            .buttonStyle(PressFeedback())
-            .accessibilityLabel("移除热词 \(term)")
-            .help("移除热词")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 7)
-        .frame(height: 44)
-        .background(QuillTheme.surface.opacity(0.76), in: .rect(cornerRadius: 13))
-        .overlay {
-            RoundedRectangle(cornerRadius: 13).strokeBorder(QuillTheme.edge, lineWidth: 0.6)
+        .help("热力色阶：0 / 1–2 / 3–5 / 6–12 / 13+ 次命中")
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            ForEach(HotwordSortOrder.allCases) { order in
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { vm.hotwordSortOrder = order }
+                } label: {
+                    if vm.hotwordSortOrder == order {
+                        Label(order.title, systemImage: "checkmark")
+                    } else {
+                        Text(order.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.up.arrow.down").font(.system(size: 11.5, weight: .medium))
+                Text(vm.hotwordSortOrder.title).font(.system(size: 12.5, weight: .medium))
+            }
+            .foregroundStyle(QuillTheme.detail)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(QuillTheme.surface.opacity(0.8), in: .capsule)
+            .overlay { Capsule().strokeBorder(QuillTheme.edge, lineWidth: 0.7) }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("排序方式")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(QuillTheme.detail)
+            TextField("筛选热词", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .onExitCommand { query = "" }
+            if !query.isEmpty {
+                Button("清除筛选", systemImage: "xmark.circle.fill") { query = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(QuillTheme.detail)
+            }
+        }
+        .padding(.horizontal, 13)
+        .frame(width: 196, height: 36)
+        .background(QuillTheme.surface.opacity(0.8), in: .capsule)
+        .overlay { Capsule().strokeBorder(QuillTheme.edge, lineWidth: 0.7) }
+    }
+
+    @ViewBuilder
+    private var retiredSection: some View {
+        if !vm.retiredHotwords.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                retiredHeader
+                if isRetiredExpanded {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
+                        ForEach(vm.retiredHotwords) { item in
+                            RetiredHotwordCard(
+                                item: item,
+                                onRescue: {
+                                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+                                        vm.rescueRetiredHotword(item.term)
+                                    }
+                                },
+                                onRemove: {
+                                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+                                        vm.removeRetiredHotword(item.term)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .padding(16)
+            .preferenceSurface()
         }
     }
 
-    private func mappingRow(_ rule: VocabularyMapping) -> some View {
-        HStack(spacing: 7) {
-            Text(rule.displayText)
-                .font(QuillTheme.label)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(rule.displayText)
-            Spacer(minLength: 0)
+    private var retiredHeader: some View {
+        HStack(spacing: 8) {
             Button {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { vm.removeMapping(wrong: rule.wrong) }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { isRetiredExpanded.toggle() }
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(QuillTheme.detail)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Circle())
+                HStack(spacing: 8) {
+                    Image(systemName: isRetiredExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(QuillTheme.detail)
+                        .frame(width: 14)
+                    Text("淘汰词").font(QuillTheme.heading)
+                    Text("\(vm.retiredHotwords.count)")
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(QuillTheme.detail)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(QuillTheme.inset.opacity(0.9), in: .capsule)
+                    Text("已暂停注入 · 捞回将自动锁定")
+                        .font(QuillTheme.caption)
+                        .foregroundStyle(QuillTheme.detail)
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
             }
-            .buttonStyle(PressFeedback())
-            .accessibilityLabel("移除映射 \(rule.displayText)")
-            .help("移除映射")
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 7)
-        .frame(height: 44)
-        .background(QuillTheme.surface.opacity(0.76), in: .rect(cornerRadius: 13))
-        .overlay {
-            RoundedRectangle(cornerRadius: 13).strokeBorder(QuillTheme.edge, lineWidth: 0.6)
+            .buttonStyle(.plain)
+            Spacer()
+            Button("清空淘汰词") { confirmClearRetired = true }
+                .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
+                .confirmationDialog("清空全部淘汰词？", isPresented: $confirmClearRetired, titleVisibility: .visible) {
+                    Button("清空淘汰词", role: .destructive) { vm.clearRetiredHotwords() }
+                    Button("取消", role: .cancel) {}
+                }
         }
     }
 
@@ -221,7 +323,7 @@ struct SettingsVocabularyPage: View {
         }
         guard raw.count <= HotwordVocabulary.maxTermLength else { return }
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { vm.addHotword(raw) }
-        if vm.hotwords.contains(where: { $0.lowercased() == raw.lowercased() }) {
+        if vm.hotwordEntries.contains(where: { $0.id == raw.lowercased() }) {
             draft = ""
             query = ""
         }

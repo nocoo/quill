@@ -31,18 +31,45 @@ public extension MagpieCleanupClient {
         return Array(result.prefix(40))
     }
 
-    static func mergeHotwordCandidates(proposed: [String], transcript: String, existing: [String] = []) -> [String] {
-        let existingKeys = Set(existing.map { $0.lowercased() })
+    static func mergeHotwordCandidates(
+        proposed: [String],
+        transcript: String,
+        existing: [String] = [],
+        excluded: Set<String> = []
+    ) -> [String] {
+        var blockedKeys = Set(existing.map { $0.lowercased() })
+        for key in excluded { blockedKeys.insert(key.lowercased()) }
         var seen = Set<String>()
         var merged: [String] = []
-        for raw in proposed + harvestHotwordCandidates(from: transcript, existing: existing) {
+        var compoundSubTokens = Set<String>()
+        for term in existing {
+            let parts = compoundTokens(for: term)
+            if parts.count >= 2 { compoundSubTokens.formUnion(parts) }
+        }
+        for raw in proposed {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed.count <= 40 else { continue }
             let key = trimmed.lowercased()
-            guard !existingKeys.contains(key), seen.insert(key).inserted else { continue }
+            guard !blockedKeys.contains(key), seen.insert(key).inserted else { continue }
             merged.append(trimmed)
+            let parts = compoundTokens(for: trimmed)
+            if parts.count >= 2 { compoundSubTokens.formUnion(parts) }
+        }
+        for raw in harvestHotwordCandidates(from: transcript, existing: existing) {
+            let key = raw.lowercased()
+            guard !blockedKeys.contains(key),
+                  !compoundSubTokens.contains(key),
+                  seen.insert(key).inserted else {
+                continue
+            }
+            merged.append(raw)
         }
         return Array(merged.prefix(40))
+    }
+
+    private static func compoundTokens(for term: String) -> [String] {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-_/"))
+        return term.lowercased().components(separatedBy: separators).filter { !$0.isEmpty }
     }
 }
 

@@ -73,12 +73,14 @@ final class HistoryAudioPlayer: NSObject, AVAudioPlayerDelegate {
 
 extension AppDelegate {
     func bindVocabularyAndHistoryCallbacks(_ coordinator: DictationSessionCoordinator) {
+        coordinator.onDictationCommitted = { [weak self] finalText in
+            self?.recordHotwordHits(in: finalText)
+        }
         coordinator.onHotwordsExtracted = { [weak self] terms in
-            guard let self else { return }
-            if let updated = try? self.store.updateVocabulary({ $0.merge(terms) }) {
-                self.snapshotCache.setVocabulary(updated)
-            }
-            self.activeSettingsVM?.refreshHotwords()
+            self?.mergeExtractedHotwords(terms)
+        }
+        coordinator.onHotwordsRetired = { [weak self] suggestions in
+            self?.applyHotwordRetirements(suggestions)
         }
         coordinator.onVocabularyCorrectionLearned = { [weak self] mapping in
             guard let self else { return }
@@ -143,6 +145,7 @@ extension AppDelegate {
             try? self.paths.ensureRecordingsDirectoryExists()
             NSWorkspace.shared.open(dir)
         }
+        attachVocabularyHooks(to: vm)
         let creds = credentialStore
         let network = networkAdapter
         vm.historyRetranscriber = { entry, wavData, cfg, vocab, mappings in

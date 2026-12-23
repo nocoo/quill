@@ -16,8 +16,12 @@ public final class SettingsViewModel {
     public private(set) var telemetry = SettingsTelemetrySummary.empty
     public private(set) var probeReport: LarkyProbeReport?
     public private(set) var isProbing = false
-    public private(set) var hotwords: [String] = []
-    public private(set) var vocabularyMappings: [VocabularyMapping] = []
+    public internal(set) var hotwords: [String] = []
+    public internal(set) var hotwordEntries: [HotwordEntry] = []
+    public internal(set) var vocabularyMappings: [VocabularyMapping] = []
+    public internal(set) var retiredHotwords: [RetiredHotwordEntry] = []
+    public internal(set) var isAuditingVocabulary = false
+    public var hotwordSortOrder: HotwordSortOrder = .heat
     public private(set) var hotwordStatusText: String = "暂无提取记录"
     public private(set) var availableMicrophones: [AudioInputDeviceInfo] = []
     public internal(set) var historyEntries: [DictationHistoryEntry] = []
@@ -40,6 +44,7 @@ public final class SettingsViewModel {
     public var historyAudioToggler: (@MainActor (DictationHistoryEntry) -> Void)?
     public var historyAudioStopper: (@MainActor () -> Void)?
     public var historyFolderOpener: (@MainActor () -> Void)?
+    public var vocabularyAuditor: (@MainActor () -> Void)?
     public var historyRetranscriber: (
         @Sendable (
             DictationHistoryEntry,
@@ -149,8 +154,7 @@ public final class SettingsViewModel {
     public func refreshHotwords() {
         do {
             let vocab = try hotwordStore?.loadVocabulary() ?? HotwordVocabulary()
-            hotwords = vocab.terms
-            vocabularyMappings = vocab.mappings
+            applyVocabularySnapshot(vocab)
         } catch {
             statusMessage = "读取热词失败 · \(error)"
         }
@@ -160,32 +164,18 @@ public final class SettingsViewModel {
         hotwordStatusText = status
     }
 
-    public func addHotword(_ raw: String) {
-        if let mapping = HotwordVocabulary.parseMapping(raw) {
-            updateVocabulary { $0.mergeMapping(wrong: mapping.wrong, right: mapping.right) }
-        } else {
-            updateVocabulary { $0.merge([raw]) }
-        }
+    func applyVocabularySnapshot(_ vocab: HotwordVocabulary) {
+        hotwordEntries = vocab.entries
+        hotwords = vocab.terms
+        vocabularyMappings = vocab.mappings
+        retiredHotwords = vocab.retired
     }
 
-    public func removeHotword(_ term: String) {
-        updateVocabulary { $0.remove(term) }
-    }
-
-    public func removeMapping(wrong: String) {
-        updateVocabulary { $0.removeMapping(wrong: wrong) }
-    }
-
-    public func clearHotwords() {
-        updateVocabulary { $0.clear() }
-    }
-
-    private func updateVocabulary(_ transform: (inout HotwordVocabulary) -> Void) {
+    func updateVocabulary(_ transform: (inout HotwordVocabulary) -> Void) {
         guard let hotwordStore else { return }
         do {
             let updated = try hotwordStore.updateVocabulary(transform)
-            hotwords = updated.terms
-            vocabularyMappings = updated.mappings
+            applyVocabularySnapshot(updated)
             onVocabularyUpdated?(updated)
             statusMessage = nil
         } catch {

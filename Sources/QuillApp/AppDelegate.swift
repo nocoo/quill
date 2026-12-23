@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var settingsWindow: SettingsWindowController?
     weak var activeSettingsVM: SettingsViewModel?
     var lastHotwordStatusText: String = "暂无提取记录"
+    var isAuditingVocabulary = false
     var elapsedTimer: DispatchSourceTimer?
     var audioSessionStartUptime: TimeInterval = 0
     var activeCaptureGeneration: UInt64 = 0
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         refreshSnapshotCache()
+        backfillHotwordHitsIfNeeded()
         audioMuteAdapter.onRestoreFailed = { [weak self] in
             guard let self else { return }
             _ = self.coordinator.islandVM.showFeedback(
@@ -243,20 +245,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             },
-            batchClientFactory: { config in
-                MaiBatchTranscribeClient(config: config, transport: capturedNetwork)
-            },
-            postProcessor: MagpieCleanupClient(
-                transport: capturedNetwork,
-                googleDecisionCredentials: credentialStore
-            ),
+            batchClientFactory: { MaiBatchTranscribeClient(config: $0, transport: capturedNetwork) },
+            postProcessor: MagpieCleanupClient(transport: capturedNetwork, googleDecisionCredentials: credentialStore),
             vocabularyProvider: {
                 TriggerWordMatcher.effectiveVocabulary(
-                    base: capturedCache.vocabulary().terms,
+                    base: capturedCache.vocabulary().stablePromptTerms,
                     triggerWords: capturedCache.config().triggerWords
                 )
             },
             vocabularyMappingsProvider: { capturedCache.vocabulary().mappings },
+            vocabularySnapshotProvider: { capturedCache.vocabulary() },
             triggerCommandExecutor: TriggerCommandRunner(),
             pasteSettleDelay: { [weak self] in
                 await self?.menuBarController?.dismiss()

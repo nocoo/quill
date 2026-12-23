@@ -3,7 +3,7 @@ import Foundation
 public extension MagpieCleanupClient {
     static let googleDecisionModelID = "gemini-decision-2"
     static let maxDecisionAudioBytes = 4 * 1_024 * 1_024
-    static let minHotwordConfidence = 0.72
+    static let minHotwordConfidence = 0.60
     static let minCorrectionConfidence = 0.75
 
     static let postEditProposalSystemPrompt = """
@@ -59,7 +59,9 @@ public extension MagpieCleanupClient {
         _ request: PostEditDecisionRequest,
         config: QuillConfig
     ) async -> PostEditDecisionOutcome {
-        let hasWork = !request.candidates.isEmpty || !request.corrections.isEmpty
+        let hasWork = !request.candidates.isEmpty
+            || !request.corrections.isEmpty
+            || !request.overlappingExisting.isEmpty
         guard config.llmEnabled, hasWork, !Task.isCancelled else {
             return PostEditDecisionOutcome()
         }
@@ -111,8 +113,7 @@ extension MagpieCleanupClient {
         }
         return Self.parseGooglePostEditDecisionAnswers(
             from: response.body,
-            candidates: request.candidates,
-            corrections: request.corrections,
+            request: request,
             backend: hasUsableAudio ? .googleAudio : .googleText
         )
     }
@@ -139,8 +140,7 @@ extension MagpieCleanupClient {
         }
         return Self.parseMagpiePostEditDecisionAnswers(
             from: response.body,
-            candidates: request.candidates,
-            corrections: request.corrections
+            request: request
         )
     }
 
@@ -264,13 +264,20 @@ extension MagpieCleanupClient {
         let rtLine = trimmedNonEmpty(request.rtText) ?? "(none)"
         let batchLine = trimmedNonEmpty(request.batchText) ?? "(none)"
         let finalLine = request.editedText == request.originalText ? "(unchanged)" : request.editedText
-        return """
-        Dictation Pipeline Trace:
-        [1] Streaming ASR (MAI-2-RT): \(rtLine)
-        [2] Batch ASR (MAI-2.5):      \(batchLine)
-        [3] LLM Cleaned (Inserted):   \(request.originalText)
-        [4] User Post-Edit Final:     \(finalLine)
-        """
+        var lines = [
+            "Dictation Pipeline Trace:",
+            "[1] Streaming ASR (MAI-2-RT): \(rtLine)",
+            "[2] Batch ASR (MAI-2.5):      \(batchLine)",
+            "[3] LLM Cleaned (Inserted):   \(request.originalText)",
+            "[4] User Post-Edit Final:     \(finalLine)"
+        ]
+        if !request.existingVocabulary.isEmpty {
+            let formatted = request.existingVocabulary.map { term -> String in
+                request.lockedTerms.contains(term.lowercased()) ? "\(term) [locked]" : term
+            }
+            lines.append("Existing Vocabulary: \(formatted.joined(separator: ", "))")
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func buildMagpiePostEditDecisionPayload(request: PostEditDecisionRequest) -> [String: Any] {
@@ -286,6 +293,14 @@ extension MagpieCleanupClient {
                 "type": "choice",
                 "instructions": correctionInstructions(for: mapping, hasAudio: false),
                 "choices": correctionCriteriaList().map { ["value": $0.key, "description": $0.description] }
+            ])
+        }
+        let auditChoices = auditCriteriaList().map { ["value": $0.key, "description": $0.description] }
+        for overlap in request.overlappingExisting {
+            questions.append([
+                "type": "choice",
+                "instructions": overlapInstructions(for: overlap),
+                "choices": auditChoices
             ])
         }
         return [
@@ -313,6 +328,7 @@ extension MagpieCleanupClient {
         inputBlocks.append(["type": "text", "text": trace])
         let hotwordCriteria = Dictionary(uniqueKeysWithValues: hotwordCriteriaList().map { ($0.key, $0.description) })
         let editCriteria = Dictionary(uniqueKeysWithValues: correctionCriteriaList().map { ($0.key, $0.description) })
+        let overlapCriteria = Dictionary(uniqueKeysWithValues: auditCriteriaList().map { ($0.key, $0.description) })
         var questions: [String: Any] = [:]
         for (idx, token) in request.candidates.enumerated() {
             questions["term_\(idx)"] = [
@@ -328,6 +344,13 @@ extension MagpieCleanupClient {
                 "criteria": editCriteria
             ]
         }
+        for (idx, overlap) in request.overlappingExisting.enumerated() {
+            questions["overlap_\(idx)"] = [
+                "type": "choice",
+                "instructions": overlapInstructions(for: overlap),
+                "criteria": overlapCriteria
+            ]
+        }
         return [
             "model": model,
             "input": inputBlocks,
@@ -337,51 +360,64 @@ extension MagpieCleanupClient {
 
     static func parseMagpiePostEditDecisionAnswers(
         from data: Data,
-        candidates: [String],
-        corrections: [VocabularyMapping],
+        request: PostEditDecisionRequest,
         minHotwordConfidence: Double = minHotwordConfidence,
-        minCorrectionConfidence: Double = minCorrectionConfidence
+        minCorrectionConfidence: Double = minCorrectionConfidence,
+        minRetireConfidence: Double = minRetireConfidence
     ) -> PostEditDecisionOutcome {
-        let expectedCount = candidates.count + corrections.count
+        let expectedCount = request.candidates.count + request.corrections.count + request.overlappingExisting.count
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let answers = obj["answers"] as? [[String: Any]],
               answers.count == expectedCount else {
             return PostEditDecisionOutcome()
         }
         var kept: [String] = []
-        for idx in 0..<candidates.count {
+        for idx in 0..<request.candidates.count {
             let choice = answers[idx]["choice"] as? String
             let confidence = (answers[idx]["confidence"] as? Double) ?? 0
             if choice == "save_hotword" && confidence >= minHotwordConfidence {
-                kept.append(candidates[idx])
+                kept.append(request.candidates[idx])
             }
         }
         var approved: [VocabularyMapping] = []
-        for idx in 0..<corrections.count {
-            let answer = answers[candidates.count + idx]
+        let corrOffset = request.candidates.count
+        for idx in 0..<request.corrections.count {
+            let answer = answers[corrOffset + idx]
             let choice = answer["choice"] as? String
             let confidence = (answer["confidence"] as? Double) ?? 0
             if choice == "asr_misrecognition" && confidence >= minCorrectionConfidence {
-                approved.append(corrections[idx])
+                approved.append(request.corrections[idx])
             }
         }
-        return PostEditDecisionOutcome(keptTerms: kept, approvedCorrections: approved, backend: .magpie)
+        let overlapAnswers = Array(answers.dropFirst(corrOffset + request.corrections.count))
+        let retired = resolveOverlapRetirements(
+            checks: request.overlappingExisting,
+            answers: overlapAnswers,
+            keptTerms: kept,
+            minRetireConfidence: minRetireConfidence
+        )
+        return PostEditDecisionOutcome(
+            keptTerms: kept,
+            approvedCorrections: approved,
+            retiredTerms: retired,
+            backend: .magpie
+        )
     }
 
     static func parseGooglePostEditDecisionAnswers(
         from data: Data,
-        candidates: [String],
-        corrections: [VocabularyMapping],
+        request: PostEditDecisionRequest,
         backend: DecisionBackend,
         minHotwordConfidence: Double = minHotwordConfidence,
-        minCorrectionConfidence: Double = minCorrectionConfidence
+        minCorrectionConfidence: Double = minCorrectionConfidence,
+        minRetireConfidence: Double = minRetireConfidence
     ) -> PostEditDecisionOutcome? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let answers = obj["answers"] as? [String: [String: Any]] else {
             return nil
         }
         var kept: [String] = []
-        for (idx, token) in candidates.enumerated() {
+        for (idx, token) in request.candidates.enumerated() {
             guard let answer = answers["term_\(idx)"] else { continue }
             let choice = answer["choice"] as? String
             let confidence = (answer["confidence"] as? Double) ?? 0
@@ -390,7 +426,7 @@ extension MagpieCleanupClient {
             }
         }
         var approved: [VocabularyMapping] = []
-        for (idx, mapping) in corrections.enumerated() {
+        for (idx, mapping) in request.corrections.enumerated() {
             guard let answer = answers["edit_\(idx)"] else { continue }
             let choice = answer["choice"] as? String
             let confidence = (answer["confidence"] as? Double) ?? 0
@@ -398,7 +434,21 @@ extension MagpieCleanupClient {
                 approved.append(mapping)
             }
         }
-        return PostEditDecisionOutcome(keptTerms: kept, approvedCorrections: approved, backend: backend)
+        let overlapAnswers: [[String: Any]] = request.overlappingExisting.indices.map {
+            answers["overlap_\($0)"] ?? [:]
+        }
+        let retired = resolveOverlapRetirements(
+            checks: request.overlappingExisting,
+            answers: overlapAnswers,
+            keptTerms: kept,
+            minRetireConfidence: minRetireConfidence
+        )
+        return PostEditDecisionOutcome(
+            keptTerms: kept,
+            approvedCorrections: approved,
+            retiredTerms: retired,
+            backend: backend
+        )
     }
 
     private static func hotwordInstructions(for token: String, hasAudio: Bool) -> String {
@@ -409,35 +459,6 @@ extension MagpieCleanupClient {
     private static func correctionInstructions(for mapping: VocabularyMapping, hasAudio: Bool) -> String {
         let base = "Classify why the user edited '\(mapping.wrong)' to '\(mapping.right)' right after dictation."
         return hasAudio ? "\(base) Listen to the audio to verify what the speaker actually pronounced." : base
-    }
-
-    private static func hotwordCriteriaList() -> [(key: String, description: String)] {
-        [
-            (
-                "save_hotword",
-                "Specific brand, product, proper noun, or code identifier confirmed in User Post-Edit Final"
-                    + " (or clearly spoken when unchanged)"
-            ),
-            ("generic_word", "Common word, verb, number, or general term not needing a custom hotword"),
-            (
-                "asr_conflict",
-                "Misheard ASR word, unconfirmed RT/Batch conflict, or word absent from User Post-Edit Final"
-            )
-        ]
-    }
-
-    private static func correctionCriteriaList() -> [(key: String, description: String)] {
-        [
-            (
-                "asr_misrecognition",
-                "Speaker actually said something matching the new word, and ASR misrecognized it — save mapping"
-            ),
-            (
-                "meaning_change",
-                "Speaker actually said the original word, then intentionally changed facts, numbers, or wording"
-            ),
-            ("unclear", "Not enough evidence to determine")
-        ]
     }
 
     private static func trimmedNonEmpty(_ text: String?) -> String? {

@@ -88,6 +88,9 @@ extension DictationSessionCoordinator {
         if case .deniedNoWrite(.securityBlocked) = outcome {
             return nil
         }
+        if !finalText.isEmpty {
+            onDictationCommitted?(finalText)
+        }
         let config = configProvider()
         guard config.historyLimit > 0 else { return nil }
         let statusInfo = Self.insertionHistoryStatus(for: outcome)

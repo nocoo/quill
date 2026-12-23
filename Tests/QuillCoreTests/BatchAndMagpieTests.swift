@@ -337,7 +337,7 @@ struct BatchAndMagpieTests {
             let json = #"""
             {"answers":[
                 {"choice":"save_hotword","confidence":0.95},
-                {"choice":"save_hotword","confidence":0.60},
+                {"choice":"save_hotword","confidence":0.55},
                 {"choice":"generic_word","confidence":0.99}
             ]}
             """#

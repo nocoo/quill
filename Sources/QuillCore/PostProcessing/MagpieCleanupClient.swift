@@ -77,6 +77,9 @@ public struct PostEditDecisionRequest: Sendable, Equatable {
     public let editedText: String
     public let candidates: [String]
     public let corrections: [VocabularyMapping]
+    public let existingVocabulary: [String]
+    public let lockedTerms: Set<String>
+    public let overlappingExisting: [VocabularyOverlapCheck]
     public let audioData: Data?
 
     public init(
@@ -86,6 +89,9 @@ public struct PostEditDecisionRequest: Sendable, Equatable {
         editedText: String,
         candidates: [String],
         corrections: [VocabularyMapping] = [],
+        existingVocabulary: [String] = [],
+        lockedTerms: Set<String> = [],
+        overlappingExisting: [VocabularyOverlapCheck] = [],
         audioData: Data? = nil
     ) {
         self.rtText = rtText
@@ -94,6 +100,9 @@ public struct PostEditDecisionRequest: Sendable, Equatable {
         self.editedText = editedText
         self.candidates = candidates
         self.corrections = corrections
+        self.existingVocabulary = existingVocabulary
+        self.lockedTerms = lockedTerms
+        self.overlappingExisting = overlappingExisting
         self.audioData = audioData
     }
 }
@@ -101,15 +110,18 @@ public struct PostEditDecisionRequest: Sendable, Equatable {
 public struct PostEditDecisionOutcome: Sendable, Equatable {
     public let keptTerms: [String]
     public let approvedCorrections: [VocabularyMapping]
+    public let retiredTerms: [VocabularyRetirementSuggestion]
     public let backend: DecisionBackend?
 
     public init(
         keptTerms: [String] = [],
         approvedCorrections: [VocabularyMapping] = [],
+        retiredTerms: [VocabularyRetirementSuggestion] = [],
         backend: DecisionBackend? = nil
     ) {
         self.keptTerms = keptTerms
         self.approvedCorrections = approvedCorrections
+        self.retiredTerms = retiredTerms
         self.backend = backend
     }
 
@@ -155,6 +167,11 @@ public protocol TranscriptPostProcessor: Sendable {
         config: QuillConfig
     ) async -> PostEditDecisionOutcome
 
+    func auditVocabulary(
+        _ request: VocabularyAuditRequest,
+        config: QuillConfig
+    ) async -> VocabularyAuditOutcome
+
     func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult
 }
 
@@ -189,6 +206,13 @@ public extension TranscriptPostProcessor {
     ) async -> PostEditDecisionOutcome {
         let kept = await extractHotwords(from: request.editedText, candidates: request.candidates, config: config)
         return PostEditDecisionOutcome(keptTerms: kept, approvedCorrections: request.corrections)
+    }
+
+    func auditVocabulary(
+        _ request: VocabularyAuditRequest,
+        config: QuillConfig
+    ) async -> VocabularyAuditOutcome {
+        VocabularyAuditOutcome()
     }
 
     func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult {

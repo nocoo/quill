@@ -45,8 +45,11 @@ public final class DictationSessionCoordinator {
     let postProcessor: (any TranscriptPostProcessor)?
     let vocabularyProvider: (@Sendable () -> [String])?
     let vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])?
+    let vocabularySnapshotProvider: (@Sendable () -> HotwordVocabulary)?
     let triggerCommandExecutor: (any TriggerCommandExecuting)?
+    public var onDictationCommitted: (@MainActor (String) -> Void)?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
+    public var onHotwordsRetired: (@MainActor ([VocabularyRetirementSuggestion]) -> Void)?
     public var onVocabularyCorrectionLearned: (@MainActor (VocabularyMapping) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
     public var onHistoryRecorded: (@MainActor (DictationHistoryEntry) -> Void)?
@@ -102,6 +105,7 @@ public final class DictationSessionCoordinator {
         postProcessor: (any TranscriptPostProcessor)? = nil,
         vocabularyProvider: (@Sendable () -> [String])? = nil,
         vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])? = nil,
+        vocabularySnapshotProvider: (@Sendable () -> HotwordVocabulary)? = nil,
         triggerCommandExecutor: (any TriggerCommandExecuting)? = nil,
         pasteSettleDelay: @escaping @Sendable () async -> Void = {},
         restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
@@ -119,6 +123,7 @@ public final class DictationSessionCoordinator {
         self.postProcessor = postProcessor
         self.vocabularyProvider = vocabularyProvider
         self.vocabularyMappingsProvider = vocabularyMappingsProvider
+        self.vocabularySnapshotProvider = vocabularySnapshotProvider
         self.triggerCommandExecutor = triggerCommandExecutor
         self.pasteSettleDelay = pasteSettleDelay
         self.restoreScheduler = restoreScheduler
