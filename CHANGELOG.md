@@ -3,6 +3,19 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.6.1] - 2026-12-24
+
+Patch release isolating `CGEventTap` on a dedicated high-priority RunLoop thread and eliminating silent mid-dictation cancellation under heavy macOS WindowServer contention.
+
+### Fixed
+
+- **Dedicated Event Tap Thread & Timeout Recovery**: Moved `CGEventTapAdapter` off `CFRunLoopGetMain()` onto a dedicated `.userInteractive` `EventTapRunner` thread (`ai.hexly.quill.eventtap`) with lock-protected state and FIFO `DispatchQueue.main.async` hotkey delivery, preventing main-thread UI/WindowServer stalls from triggering `tapDisabledByTimeout` and leaking held remote keys. Added `EventTapTimeoutRecovery` to reconcile tracked keys against live `CGEventSource` hardware state on tap re-enable—never synthesizing `Escape` to silently discard active dictation in `toggle` or `hold` mode.
+- **Menu Bar Status Item Fence Contention**: Throttled `MenuBarPanelController` active wave icon updates from `65ms` to `160ms` (matching the 6 Hz wave cadence) to reduce synchronous `NSSceneStatusItem` WindowServer fence stalls during recording.
+
+### Chore
+
+- **CI**: Updated `base-ci` reusable workflow reference to `v2026.29`.
+
 ## [0.6.0] - 2026-12-23
 
 Minor feature release adding lossless ALAC local audio recording cache synchronized with dictation history (playback and one-click MAI-2.5 Batch + LLM retranscription), delayed post-edit multimodal Decision learning, unified `-16 dBFS` front-end loudness normalization, hotword vocabulary heatmaps/locks/retirement with automatic Decision 2 audits, file-only credential storage, and comprehensive runtime resource compression.
