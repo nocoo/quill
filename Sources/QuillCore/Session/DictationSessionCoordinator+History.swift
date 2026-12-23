@@ -282,14 +282,13 @@ extension DictationSessionCoordinator {
     }
 
     public func executeSkipWaitCommit(_ pending: PendingSkipWaitCommit) async -> InsertionOutcome {
-        guard pending.insertID == activeInsertID else {
-            return .deniedNoWrite(.cancelled)
-        }
+        guard pending.insertID == activeInsertID else { return .deniedNoWrite(.cancelled) }
         let outcome = await performInsertion(
             text: pending.text,
             capturedOverride: pending.captured,
             ownerInsertID: pending.insertID
         )
+        let cfg = configProvider()
         var historyEntryID: UUID?
         if pending.insertID == activeInsertID {
             recordLatencyMetrics(RealtimeLatencyMetrics(
@@ -300,12 +299,12 @@ extension DictationSessionCoordinator {
                 strategyLabel: "RT即刻上屏"
             ))
             let trace = SessionHistoryTrace(
-                engineMode: configProvider().engineMode,
+                engineMode: cfg.engineMode,
                 kind: .skipWait,
                 strategyLabel: "RT即刻上屏",
                 realtimeText: pending.text,
                 llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
-                willRunHotwordDecision: pending.ownsFast && configProvider().llmEnabled
+                willRunHotwordDecision: pending.ownsFast && cfg.llmEnabled
             )
             historyEntryID = recordSessionHistory(
                 finalText: pending.text,
@@ -315,7 +314,7 @@ extension DictationSessionCoordinator {
             )
             presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
         }
-        if pending.ownsFast && configProvider().llmEnabled {
+        if pending.ownsFast && cfg.llmEnabled {
             let inserted = outcome == .insertedAX || outcome == .pastedHID
             let observation = inserted
                 ? PostInsertObservationRequest(insertedText: pending.text, snapshot: pending.captured)
@@ -326,7 +325,9 @@ extension DictationSessionCoordinator {
                 options: HotwordScheduleOptions(
                     needsFastPass: true,
                     historyEntryID: historyEntryID,
-                    observation: observation
+                    observation: observation,
+                    rtText: pending.text,
+                    audioData: pending.audioData
                 )
             )
         }

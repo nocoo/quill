@@ -32,33 +32,88 @@ public struct CleanupResult: Sendable, Equatable {
     }
 }
 
+public enum DecisionBackend: String, Sendable, Equatable {
+    case magpie
+    case googleAudio
+    case googleText
+}
+
+public struct PostEditProposalRequest: Sendable, Equatable {
+    public let rtText: String?
+    public let batchText: String?
+    public let insertedText: String
+    public let editedText: String
+    public let existingVocabulary: [String]
+
+    public init(
+        rtText: String? = nil,
+        batchText: String? = nil,
+        insertedText: String,
+        editedText: String,
+        existingVocabulary: [String] = []
+    ) {
+        self.rtText = rtText
+        self.batchText = batchText
+        self.insertedText = insertedText
+        self.editedText = editedText
+        self.existingVocabulary = existingVocabulary
+    }
+}
+
+public struct PostEditProposalResult: Sendable, Equatable {
+    public let terms: [String]
+    public let mappings: [VocabularyMapping]
+
+    public init(terms: [String] = [], mappings: [VocabularyMapping] = []) {
+        self.terms = terms
+        self.mappings = mappings
+    }
+}
+
 public struct PostEditDecisionRequest: Sendable, Equatable {
+    public let rtText: String?
+    public let batchText: String?
     public let originalText: String
     public let editedText: String
     public let candidates: [String]
-    public let correction: VocabularyMapping?
+    public let corrections: [VocabularyMapping]
+    public let audioData: Data?
 
     public init(
+        rtText: String? = nil,
+        batchText: String? = nil,
         originalText: String,
         editedText: String,
         candidates: [String],
-        correction: VocabularyMapping? = nil
+        corrections: [VocabularyMapping] = [],
+        audioData: Data? = nil
     ) {
+        self.rtText = rtText
+        self.batchText = batchText
         self.originalText = originalText
         self.editedText = editedText
         self.candidates = candidates
-        self.correction = correction
+        self.corrections = corrections
+        self.audioData = audioData
     }
 }
 
 public struct PostEditDecisionOutcome: Sendable, Equatable {
     public let keptTerms: [String]
-    public let approvedCorrection: VocabularyMapping?
+    public let approvedCorrections: [VocabularyMapping]
+    public let backend: DecisionBackend?
 
-    public init(keptTerms: [String] = [], approvedCorrection: VocabularyMapping? = nil) {
+    public init(
+        keptTerms: [String] = [],
+        approvedCorrections: [VocabularyMapping] = [],
+        backend: DecisionBackend? = nil
+    ) {
         self.keptTerms = keptTerms
-        self.approvedCorrection = approvedCorrection
+        self.approvedCorrections = approvedCorrections
+        self.backend = backend
     }
+
+    public var approvedCorrection: VocabularyMapping? { approvedCorrections.first }
 }
 
 public protocol TranscriptPostProcessor: Sendable {
@@ -90,6 +145,11 @@ public protocol TranscriptPostProcessor: Sendable {
         config: QuillConfig
     ) async -> [String]
 
+    func proposePostEditCandidates(
+        _ request: PostEditProposalRequest,
+        config: QuillConfig
+    ) async -> PostEditProposalResult?
+
     func evaluatePostEdit(
         _ request: PostEditDecisionRequest,
         config: QuillConfig
@@ -116,12 +176,19 @@ public extension TranscriptPostProcessor {
         await extractHotwords(from: text, proposedTerms: candidates, existing: [], config: config)
     }
 
+    func proposePostEditCandidates(
+        _ request: PostEditProposalRequest,
+        config: QuillConfig
+    ) async -> PostEditProposalResult? {
+        nil
+    }
+
     func evaluatePostEdit(
         _ request: PostEditDecisionRequest,
         config: QuillConfig
     ) async -> PostEditDecisionOutcome {
         let kept = await extractHotwords(from: request.editedText, candidates: request.candidates, config: config)
-        return PostEditDecisionOutcome(keptTerms: kept, approvedCorrection: request.correction)
+        return PostEditDecisionOutcome(keptTerms: kept, approvedCorrections: request.corrections)
     }
 
     func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult {
@@ -159,9 +226,14 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
         """
 
     let transport: any BatchHTTPTransport
+    let googleDecisionCredentials: (any GoogleDecisionCredentialProviding)?
 
-    public init(transport: any BatchHTTPTransport) {
+    public init(
+        transport: any BatchHTTPTransport,
+        googleDecisionCredentials: (any GoogleDecisionCredentialProviding)? = nil
+    ) {
         self.transport = transport
+        self.googleDecisionCredentials = googleDecisionCredentials
     }
 
     public func cleanup(
@@ -284,37 +356,9 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
             originalText: text,
             editedText: text,
             candidates: candidates,
-            correction: nil
+            corrections: []
         )
         return await evaluatePostEdit(req, config: config).keptTerms
-    }
-
-    public func evaluatePostEdit(
-        _ request: PostEditDecisionRequest,
-        config: QuillConfig
-    ) async -> PostEditDecisionOutcome {
-        let hasWork = !request.candidates.isEmpty || request.correction != nil
-        guard config.llmEnabled, hasWork, !Task.isCancelled,
-              let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/decisions") else {
-            return PostEditDecisionOutcome()
-        }
-        let payload = Self.buildPostEditDecisionPayload(request: request)
-        guard let body = try? JSONSerialization.data(withJSONObject: payload),
-              let response = try? await transport.post(
-                url: url,
-                headers: ["Content-Type": "application/json"],
-                body: body,
-                timeoutSeconds: TimeInterval(config.llmTimeoutMs) / 1_000.0
-              ),
-              !Task.isCancelled,
-              response.statusCode == 200 else {
-            return PostEditDecisionOutcome()
-        }
-        return Self.parsePostEditDecisionAnswers(
-            from: response.body,
-            candidates: request.candidates,
-            correction: request.correction
-        )
     }
 }
 

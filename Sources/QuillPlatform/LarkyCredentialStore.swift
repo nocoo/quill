@@ -7,14 +7,18 @@ public enum CredentialStoreError: Error, Sendable, Equatable {
     case keychainFailure(Int32)
 }
 
-public final class LarkyCredentialStore: LarkyCredentialProviding, @unchecked Sendable {
+public final class LarkyCredentialStore: LarkyCredentialProviding, GoogleDecisionCredentialProviding,
+    @unchecked Sendable {
     public static let keychainService = "ai.hexly.quill"
     public static let defaultEnvFileURL = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent(".config/larky/keys/quill.env")
+    public static let defaultMagpieProvidersURL = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent(".config/magpie/providers.json")
 
     private let isTestMode: Bool
     private let environment: [String: String]
     private let envFileURL: URL
+    private let magpieProvidersURL: URL
     private let readKeychain: @Sendable (String) -> String?
     private let writeKeychain: @Sendable (String, String) throws -> Void
     private let removeKeychain: @Sendable (String) throws -> Void
@@ -23,6 +27,7 @@ public final class LarkyCredentialStore: LarkyCredentialProviding, @unchecked Se
         isTestMode: Bool,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         envFileURL: URL = LarkyCredentialStore.defaultEnvFileURL,
+        magpieProvidersURL: URL = LarkyCredentialStore.defaultMagpieProvidersURL,
         readKeychain: (@Sendable (String) -> String?)? = nil,
         writeKeychain: (@Sendable (String, String) throws -> Void)? = nil,
         removeKeychain: (@Sendable (String) throws -> Void)? = nil
@@ -30,6 +35,7 @@ public final class LarkyCredentialStore: LarkyCredentialProviding, @unchecked Se
         self.isTestMode = isTestMode
         self.environment = environment
         self.envFileURL = envFileURL
+        self.magpieProvidersURL = magpieProvidersURL
         self.readKeychain = readKeychain ?? { account in Self.defaultReadKeychain(account: account) }
         self.writeKeychain = writeKeychain ?? { account, value in
             try Self.defaultWriteKeychain(account: account, value: value)
@@ -75,6 +81,34 @@ public final class LarkyCredentialStore: LarkyCredentialProviding, @unchecked Se
             throw CredentialStoreError.testModeBlocksKeychain
         }
         try removeKeychain("larky::\(origin)")
+    }
+
+    public func resolveGoogleDecision() -> ResolvedLarkyCredentials {
+        let fallbackURL = QuillConfig.defaultGoogleDecisionBaseURL
+        guard !isTestMode else {
+            return ResolvedLarkyCredentials(baseURL: fallbackURL, apiKey: nil, source: .unset)
+        }
+        if let data = try? Data(contentsOf: magpieProvidersURL),
+           let parsed = MagpieProvidersParser.extractGoogleDecision(from: data) {
+            return ResolvedLarkyCredentials(
+                baseURL: parsed.baseURL,
+                apiKey: parsed.apiKey,
+                source: .magpieConfig
+            )
+        }
+        if let envKey = firstNonEmpty(environment, keys: ["GOOGLE_DECISION_API_KEY", "GEMINI_API_KEY"]) {
+            return ResolvedLarkyCredentials(baseURL: fallbackURL, apiKey: envKey, source: .environment)
+        }
+        return ResolvedLarkyCredentials(baseURL: fallbackURL, apiKey: nil, source: .unset)
+    }
+
+    private func firstNonEmpty(_ dict: [String: String], keys: [String]) -> String? {
+        for key in keys {
+            if let value = dict[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 
     private func loadEnvFile() -> [String: String]? {

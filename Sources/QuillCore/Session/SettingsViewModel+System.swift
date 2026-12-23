@@ -198,4 +198,68 @@ extension SettingsViewModel {
         }
         refreshPermissions()
     }
+
+    public func refreshCredentialStatus() {
+        guard let credentialProvider else {
+            larkyKeyStatus = "未配置"
+            return
+        }
+        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
+        if creds.apiKey == nil || creds.source == .unset {
+            larkyKeyStatus = "未配置"
+        } else {
+            larkyKeyStatus = "\(creds.source.rawValue) · \(creds.maskedKey)"
+        }
+    }
+
+    public func saveLarkyAPIKey(_ rawKey: String) {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            keyFeedbackMessage = "API Key 不能为空"
+            return
+        }
+        guard let credentialProvider else {
+            keyFeedbackMessage = "钥匙串适配器未就绪"
+            return
+        }
+        do {
+            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
+            try credentialProvider.saveKey(trimmed, forOrigin: origin)
+            invalidateProbe()
+            keyFeedbackMessage = "已安全写入钥匙串（绑定 \(origin)）"
+            refreshCredentialStatus()
+        } catch {
+            keyFeedbackMessage = "保存失败：\(error)"
+        }
+    }
+
+    public func deleteLarkyAPIKey() {
+        guard let credentialProvider else { return }
+        do {
+            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
+            try credentialProvider.deleteKey(forOrigin: origin)
+            invalidateProbe()
+            keyFeedbackMessage = "已清除钥匙串中的 Key"
+            refreshCredentialStatus()
+        } catch {
+            keyFeedbackMessage = "清除失败：\(error)"
+        }
+    }
+
+    public var isGoogleDecisionKeyConfigured: Bool {
+        googleDecisionKeyStatus != "未配置"
+    }
+
+    public func refreshGoogleDecisionCredentialStatus() {
+        guard let provider = googleDecisionCredentialProvider else {
+            googleDecisionKeyStatus = "未配置"
+            return
+        }
+        let creds = provider.resolveGoogleDecision()
+        if creds.apiKey == nil || creds.source == .unset {
+            googleDecisionKeyStatus = "未配置"
+        } else {
+            googleDecisionKeyStatus = "\(creds.source.rawValue) · \(creds.maskedKey)"
+        }
+    }
 }

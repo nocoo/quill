@@ -336,9 +336,9 @@ struct BatchAndMagpieTests {
             #expect(url.path.hasSuffix("/decisions"))
             let json = #"""
             {"answers":[
-                {"choice":"keep","confidence":0.95},
-                {"choice":"keep","confidence":0.60},
-                {"choice":"drop","confidence":0.99}
+                {"choice":"save_hotword","confidence":0.95},
+                {"choice":"save_hotword","confidence":0.60},
+                {"choice":"generic_word","confidence":0.99}
             ]}
             """#
             return (200, Data(json.utf8))

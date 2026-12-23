@@ -109,7 +109,8 @@ extension AppDelegate {
         audioSessionStartUptime = ProcessInfo.processInfo.systemUptime
         coordinator.islandVM.noAudioWarning = false
         let cfg = snapshotCache.config()
-        let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid || cfg.historyLimit > 0
+        let needsWAV = cfg.engineMode == .batchOnly || cfg.engineMode == .hybrid
+            || cfg.historyLimit > 0 || cfg.decisionRoute == .googleNative
         let callbacks = makeAudioCallbacks()
         isAudioRunning = true
         resetCaptureReadiness()

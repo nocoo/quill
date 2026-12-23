@@ -156,7 +156,10 @@ extension AppDelegate {
                 config: MaiBatchConfig(baseURL: resolved.baseURL, apiKey: apiKey, phrases: vocab),
                 transport: network
             )
-            let postProcessor = MagpieCleanupClient(transport: network)
+            let postProcessor = MagpieCleanupClient(
+                transport: network,
+                googleDecisionCredentials: creds
+            )
             return await DualEnginePostProcessor.retranscribeHistoryEntry(
                 entry,
                 wavData: wavData,

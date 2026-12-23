@@ -4,7 +4,8 @@ public enum ErrorSanitizer {
     private static let fallback = "上游服务未提供可显示的错误摘要"
     private static let embeddedURL = try? NSRegularExpression(pattern: #"(?i)(?:https?|wss?)://[^\s<>"]+"#)
     private static let credentialPath =
-        #"(?i)sk-|/(?:bearer|(?:api[ _-]?)?key|(?:access[ _-]?)?token|authorization|password)[/\s:=_-]"#
+        #"(?i)sk-|AIza[A-Za-z0-9_-]{16,}"#
+        + #"|/(?:bearer|(?:api[ _-]?)?key|(?:access[ _-]?)?token|authorization|password)[/\s:=_-]"#
     private static let contextFence =
         #"(?i)<\s*/?\s*(?:recent_history|context|transcript|vocabulary|corrections)"#
 
@@ -98,6 +99,7 @@ public enum ErrorSanitizer {
         let patterns = [
             #"(?i)bearer\s+["']?[^\s,;"']+"#,
             #"(?i)sk-[a-z0-9_./+=-]+"#,
+            #"AIza[A-Za-z0-9_-]{16,}"#,
             #"(?i)(api[ _-]?key|(?:access[_-]?)?token|authorization|password)\b["']?\s*[:=]\s*["']?[^\s,;"']+"#
         ]
         for pattern in patterns {

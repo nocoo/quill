@@ -6,7 +6,8 @@ import Observation
 public final class SettingsViewModel {
     public private(set) var config: QuillConfig
     public private(set) var permissions: PermissionsSnapshot
-    public private(set) var larkyKeyStatus: String = "未配置"
+    public internal(set) var larkyKeyStatus: String = "未配置"
+    public internal(set) var googleDecisionKeyStatus: String = "未配置"
     public private(set) var lastInsertionDiagnostic: String = "暂无插入记录"
     public private(set) var warmStatusText: String = "待机"
     public private(set) var warmStatusState: WarmConnectionStatus = .cold
@@ -60,7 +61,8 @@ public final class SettingsViewModel {
     let micRequester: @Sendable () -> Void
     let axPrompter: @Sendable () -> Void
     let openSettings: @Sendable (PermissionAction) -> Void
-    private let credentialProvider: (any LarkyCredentialProviding)?
+    let credentialProvider: (any LarkyCredentialProviding)?
+    let googleDecisionCredentialProvider: (any GoogleDecisionCredentialProviding)?
     private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
     private let diagnosticProvider: (@Sendable () -> String)?
     private let microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])?
@@ -75,6 +77,7 @@ public final class SettingsViewModel {
         probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)? = nil,
         diagnosticProvider: (@Sendable () -> String)? = nil,
         credentialProvider: (any LarkyCredentialProviding)? = nil,
+        googleDecisionCredentialProvider: (any GoogleDecisionCredentialProviding)? = nil,
         onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)? = nil,
         hotwordStore: (any HotwordStoreProviding)? = nil,
         historyStore: (any HistoryStoreProviding)? = nil,
@@ -93,6 +96,8 @@ public final class SettingsViewModel {
         self.axPrompter = axPrompter
         self.openSettings = openSettings
         self.credentialProvider = credentialProvider
+        self.googleDecisionCredentialProvider = googleDecisionCredentialProvider
+            ?? (credentialProvider as? (any GoogleDecisionCredentialProviding))
         self.probeRunner = probeRunner
         self.diagnosticProvider = diagnosticProvider
         self.microphonesReader = microphonesReader
@@ -104,6 +109,7 @@ public final class SettingsViewModel {
         }
         if let savedConfig { onShortcutChanged?(savedConfig.primaryShortcut, savedConfig.commandShortcut) }
         refreshCredentialStatus()
+        refreshGoogleDecisionCredentialStatus()
         refreshHotwords()
         refreshHistory()
         refreshMicrophones()
@@ -223,19 +229,6 @@ public final class SettingsViewModel {
         telemetry = SettingsTelemetrySummary(metrics: recentLatencies)
     }
 
-    public func refreshCredentialStatus() {
-        guard let credentialProvider else {
-            larkyKeyStatus = "未配置"
-            return
-        }
-        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
-        if creds.apiKey == nil || creds.source == .unset {
-            larkyKeyStatus = "未配置"
-        } else {
-            larkyKeyStatus = "\(creds.source.rawValue) · \(creds.maskedKey)"
-        }
-    }
-
     public func applyConfig(key: String, value: String) {
         updateConfig { try $0.apply(key: key, value: value) }
     }
@@ -295,45 +288,14 @@ public final class SettingsViewModel {
         }
         if gatewayChanged { keyFeedbackMessage = nil }
         if gatewayChanged || reloading { refreshCredentialStatus() }
+        if reloading || previous.decisionRoute != updated.decisionRoute {
+            refreshGoogleDecisionCredentialStatus()
+        }
         if previous.primaryShortcut != updated.primaryShortcut || previous.commandShortcut != updated.commandShortcut {
             onShortcutChanged?(updated.primaryShortcut, updated.commandShortcut)
         }
         if previous.historyLimit != updated.historyLimit {
             refreshHistory()
-        }
-    }
-
-    public func saveLarkyAPIKey(_ rawKey: String) {
-        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            keyFeedbackMessage = "API Key 不能为空"
-            return
-        }
-        guard let credentialProvider else {
-            keyFeedbackMessage = "钥匙串适配器未就绪"
-            return
-        }
-        do {
-            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
-            try credentialProvider.saveKey(trimmed, forOrigin: origin)
-            invalidateProbe()
-            keyFeedbackMessage = "已安全写入钥匙串（绑定 \(origin)）"
-            refreshCredentialStatus()
-        } catch {
-            keyFeedbackMessage = "保存失败：\(error)"
-        }
-    }
-
-    public func deleteLarkyAPIKey() {
-        guard let credentialProvider else { return }
-        do {
-            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
-            try credentialProvider.deleteKey(forOrigin: origin)
-            invalidateProbe()
-            keyFeedbackMessage = "已清除钥匙串中的 Key"
-            refreshCredentialStatus()
-        } catch {
-            keyFeedbackMessage = "清除失败：\(error)"
         }
     }
 
@@ -349,7 +311,7 @@ public final class SettingsViewModel {
         probeReport = report
     }
 
-    private func invalidateProbe() {
+    func invalidateProbe() {
         probeGeneration &+= 1
         probeReport = nil
     }

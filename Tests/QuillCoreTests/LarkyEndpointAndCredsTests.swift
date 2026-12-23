@@ -103,6 +103,60 @@ struct LarkyEndpointAndCredsTests {
         #expect(kc.values.isEmpty)
     }
 
+    @Test("Google Decision reads Magpie providers.json, falls back to env, isolates in test mode, and redacts AIza")
+    func googleDecisionMagpieProvidersAndRedaction() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-magpie-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let providersFile = dir.appendingPathComponent("providers.json")
+        let providersJSON = #"""
+        {"providers":[
+            {"id":"openai","key":"sk-other"},
+            {"id":"google","key":"AIzaSyMagpieKey1234567890123","decide":"https://generativelanguage.googleapis.com/v1beta"}
+        ]}
+        """#
+        try Data(providersJSON.utf8).write(to: providersFile)
+
+        let isolated = LarkyCredentialStore(
+            isTestMode: true,
+            environment: ["GEMINI_API_KEY": "AIzaSyIgnored12345678901234"],
+            magpieProvidersURL: providersFile
+        )
+        #expect(isolated.resolveGoogleDecision().source == .unset)
+
+        let fromMagpie = LarkyCredentialStore(
+            isTestMode: false,
+            environment: [:],
+            magpieProvidersURL: providersFile
+        )
+        let resolved = fromMagpie.resolveGoogleDecision()
+        #expect(resolved.source == .magpieConfig && resolved.maskedKey == "AIzaSyMa****")
+        #expect(resolved.baseURL == "https://generativelanguage.googleapis.com/v1beta")
+
+        let missingFile = dir.appendingPathComponent("missing.json")
+        let fromEnv = LarkyCredentialStore(
+            isTestMode: false,
+            environment: ["GEMINI_API_KEY": "AIzaSyEnvKey12345678901234"],
+            magpieProvidersURL: missingFile
+        )
+        #expect(fromEnv.resolveGoogleDecision().source == .environment)
+
+        let unsetStore = LarkyCredentialStore(isTestMode: false, environment: [:], magpieProvidersURL: missingFile)
+        #expect(unsetStore.resolveGoogleDecision().source == .unset)
+
+        let presetFallback = #"""
+        {"providers":[{"id":"custom","preset":"google","key":"AIzaSyPresetKey1234567890","gemini":"http://127.0.0.1:9000/v1beta"}]}
+        """#
+        let parsedPreset = MagpieProvidersParser.extractGoogleDecision(from: Data(presetFallback.utf8))
+        #expect(parsedPreset?.baseURL == "http://127.0.0.1:9000/v1beta")
+        #expect(MagpieProvidersParser.extractGoogleDecision(from: Data("{}".utf8)) == nil)
+        let badURL = #"{"providers":[{"id":"google","key":"AIzaSyBadURLKey1234567890","decide":"http://evil.example.com"}]}"#
+        #expect(MagpieProvidersParser.extractGoogleDecision(from: Data(badURL.utf8)) == nil)
+
+        let redacted = ErrorSanitizer.redact("failed with key AIzaSyLeakSecretKey1234567890")
+        #expect(!redacted.contains("AIzaSyLeak"))
+    }
+
     @Test("ephemeral network adapter blocks external hosts and builds zero-cache config")
     func testModeBlocksExternalNetwork() async {
         let config = EphemeralNetworkAdapter.makeEphemeralConfiguration()

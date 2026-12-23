@@ -93,6 +93,8 @@ extension QuillConfig {
             microphoneMode = try Self.parseRaw(MicrophoneMode.self, key: key, value: value)
         case "outputLanguage":
             outputLanguage = try Self.parseRaw(OutputLanguage.self, key: key, value: value)
+        case "decisionRoute":
+            decisionRoute = try Self.parseRaw(DecisionRoute.self, key: key, value: value)
         default:
             return false
         }

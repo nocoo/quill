@@ -140,6 +140,18 @@ public enum IslandDisplayMode: String, Codable, Sendable, Equatable, CaseIterabl
     case primaryScreen
 }
 
+public enum DecisionRoute: String, Codable, Sendable, Equatable, CaseIterable {
+    case googleNative
+    case magpieProxy
+
+    public var title: String {
+        switch self {
+        case .googleNative: "原生（带音频）"
+        case .magpieProxy: "Magpie"
+        }
+    }
+}
+
 public enum OutputLanguage: String, Codable, Sendable, Equatable, CaseIterable {
     case auto
     case english
@@ -168,6 +180,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public static let defaultLLMBaseURL = "http://127.0.0.1:3425/v1"
     public static let defaultLLMModel = "group/fast"
     public static let defaultLLMTimeoutMs = 5_000
+    public static let defaultGoogleDecisionBaseURL = "https://generativelanguage.googleapis.com/v1beta"
     public static let defaultAutoStopSilenceSeconds = 3.0
 
     public var schemaVersion: Int
@@ -178,6 +191,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public var llmBaseURL: String
     public var llmModel: String
     public var llmTimeoutMs: Int
+    public var decisionRoute: DecisionRoute
     public var allowRemoteContext: Bool
     public var primaryShortcut: ShortcutSpec
     public var commandShortcut: ShortcutSpec
@@ -206,6 +220,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         llmBaseURL: String = QuillConfig.defaultLLMBaseURL,
         llmModel: String = QuillConfig.defaultLLMModel,
         llmTimeoutMs: Int = QuillConfig.defaultLLMTimeoutMs,
+        decisionRoute: DecisionRoute = .googleNative,
         allowRemoteContext: Bool = false,
         primaryShortcut: ShortcutSpec = .defaultPrimary,
         commandShortcut: ShortcutSpec = .defaultCommand,
@@ -233,6 +248,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         self.llmBaseURL = llmBaseURL
         self.llmModel = llmModel
         self.llmTimeoutMs = llmTimeoutMs
+        self.decisionRoute = decisionRoute
         self.allowRemoteContext = allowRemoteContext
         self.primaryShortcut = primaryShortcut
         self.commandShortcut = commandShortcut
@@ -255,53 +271,43 @@ public struct QuillConfig: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = QuillConfig()
-        schemaVersion = try box.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
-        larkyBaseURL = try box.decodeIfPresent(String.self, forKey: .larkyBaseURL) ?? defaults.larkyBaseURL
-        if let rawMode = try box.decodeIfPresent(String.self, forKey: .engineMode) {
-            engineMode = EngineMode(rawValue: rawMode) ?? .hybrid
-        } else {
-            engineMode = defaults.engineMode
-        }
+        let def = QuillConfig()
+        schemaVersion = try box.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? def.schemaVersion
+        larkyBaseURL = try box.decodeIfPresent(String.self, forKey: .larkyBaseURL) ?? def.larkyBaseURL
+        let rawMode = try box.decodeIfPresent(String.self, forKey: .engineMode)
+        engineMode = rawMode.map { EngineMode(rawValue: $0) ?? .hybrid } ?? def.engineMode
         hybridMergeStrategy = try box.decodeIfPresent(HybridMergeStrategy.self, forKey: .hybridMergeStrategy)
-            ?? defaults.hybridMergeStrategy
-        llmEnabled = try box.decodeIfPresent(Bool.self, forKey: .llmEnabled) ?? defaults.llmEnabled
-        llmBaseURL = try box.decodeIfPresent(String.self, forKey: .llmBaseURL) ?? defaults.llmBaseURL
-        llmModel = try box.decodeIfPresent(String.self, forKey: .llmModel) ?? defaults.llmModel
-        llmTimeoutMs = try box.decodeIfPresent(Int.self, forKey: .llmTimeoutMs) ?? defaults.llmTimeoutMs
-        allowRemoteContext = try box.decodeIfPresent(Bool.self, forKey: .allowRemoteContext)
-            ?? defaults.allowRemoteContext
-        primaryShortcut = try box.decodeIfPresent(ShortcutSpec.self, forKey: .primaryShortcut)
-            ?? defaults.primaryShortcut
-        commandShortcut = try box.decodeIfPresent(ShortcutSpec.self, forKey: .commandShortcut)
-            ?? defaults.commandShortcut
-        activationMode = try box.decodeIfPresent(ActivationMode.self, forKey: .activationMode)
-            ?? defaults.activationMode
+            ?? def.hybridMergeStrategy
+        llmEnabled = try box.decodeIfPresent(Bool.self, forKey: .llmEnabled) ?? def.llmEnabled
+        llmBaseURL = try box.decodeIfPresent(String.self, forKey: .llmBaseURL) ?? def.llmBaseURL
+        llmModel = try box.decodeIfPresent(String.self, forKey: .llmModel) ?? def.llmModel
+        llmTimeoutMs = try box.decodeIfPresent(Int.self, forKey: .llmTimeoutMs) ?? def.llmTimeoutMs
+        decisionRoute = try box.decodeIfPresent(DecisionRoute.self, forKey: .decisionRoute) ?? def.decisionRoute
+        allowRemoteContext = try box.decodeIfPresent(Bool.self, forKey: .allowRemoteContext) ?? def.allowRemoteContext
+        primaryShortcut = try box.decodeIfPresent(ShortcutSpec.self, forKey: .primaryShortcut) ?? def.primaryShortcut
+        commandShortcut = try box.decodeIfPresent(ShortcutSpec.self, forKey: .commandShortcut) ?? def.commandShortcut
+        activationMode = try box.decodeIfPresent(ActivationMode.self, forKey: .activationMode) ?? def.activationMode
         doubleTapLatchEnabled = try box.decodeIfPresent(Bool.self, forKey: .doubleTapLatchEnabled)
-            ?? defaults.doubleTapLatchEnabled
+            ?? def.doubleTapLatchEnabled
         autoStopSilenceSeconds = try box.decodeIfPresent(Double.self, forKey: .autoStopSilenceSeconds)
-            ?? defaults.autoStopSilenceSeconds
+            ?? def.autoStopSilenceSeconds
         islandDisplayMode = try box.decodeIfPresent(IslandDisplayMode.self, forKey: .islandDisplayMode)
-            ?? defaults.islandDisplayMode
-        showLiveTranscript = try box.decodeIfPresent(Bool.self, forKey: .showLiveTranscript)
-            ?? defaults.showLiveTranscript
+            ?? def.islandDisplayMode
+        showLiveTranscript = try box.decodeIfPresent(Bool.self, forKey: .showLiveTranscript) ?? def.showLiveTranscript
         muteBackgroundAudio = try box.decodeIfPresent(Bool.self, forKey: .muteBackgroundAudio)
-            ?? defaults.muteBackgroundAudio
+            ?? def.muteBackgroundAudio
         soundEffectsEnabled = try box.decodeIfPresent(Bool.self, forKey: .soundEffectsEnabled)
-            ?? defaults.soundEffectsEnabled
-        microphoneMode = try box.decodeIfPresent(MicrophoneMode.self, forKey: .microphoneMode)
-            ?? defaults.microphoneMode
+            ?? def.soundEffectsEnabled
+        microphoneMode = try box.decodeIfPresent(MicrophoneMode.self, forKey: .microphoneMode) ?? def.microphoneMode
         selectedMicrophoneUID = try box.decodeIfPresent(String.self, forKey: .selectedMicrophoneUID)
-        outputLanguage = try box.decodeIfPresent(OutputLanguage.self, forKey: .outputLanguage)
-            ?? defaults.outputLanguage
-        historyLimit = try box.decodeIfPresent(Int.self, forKey: .historyLimit) ?? defaults.historyLimit
-        triggerWords = try box.decodeIfPresent([TriggerWordRule].self, forKey: .triggerWords)
-            ?? defaults.triggerWords
+        outputLanguage = try box.decodeIfPresent(OutputLanguage.self, forKey: .outputLanguage) ?? def.outputLanguage
+        historyLimit = try box.decodeIfPresent(Int.self, forKey: .historyLimit) ?? def.historyLimit
+        triggerWords = try box.decodeIfPresent([TriggerWordRule].self, forKey: .triggerWords) ?? def.triggerWords
         remoteControlEnabled = try box.decodeIfPresent(Bool.self, forKey: .remoteControlEnabled)
-            ?? defaults.remoteControlEnabled
+            ?? def.remoteControlEnabled
         remoteVoiceKeyTarget = try box.decodeIfPresent(RemoteVoiceKeyTarget.self, forKey: .remoteVoiceKeyTarget)
-            ?? defaults.remoteVoiceKeyTarget
+            ?? def.remoteVoiceKeyTarget
         remoteButtonBindings = try box.decodeIfPresent([RemoteButtonBinding].self, forKey: .remoteButtonBindings)
-            ?? defaults.remoteButtonBindings
+            ?? def.remoteButtonBindings
     }
 }

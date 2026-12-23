@@ -78,11 +78,15 @@ extension DictationSessionCoordinator {
     }
 
     private struct HotwordExtractionRequest: Sendable {
+        let rtText: String?
+        let batchText: String?
         let originalText: String
         let text: String
         let proposedTerms: [String]
         let correction: VocabularyMapping?
+        let didUserEdit: Bool
         let needsFastPass: Bool
+        let audioData: Data?
         let postProcessor: any TranscriptPostProcessor
         let config: QuillConfig
         let existing: [String]
@@ -99,17 +103,26 @@ extension DictationSessionCoordinator {
         let needsFastPass: Bool
         let historyEntryID: UUID?
         let observation: PostInsertObservationRequest?
+        let rtText: String?
+        let batchText: String?
+        let audioData: Data?
 
         init(
             proposedTerms: [String] = [],
             needsFastPass: Bool = false,
             historyEntryID: UUID? = nil,
-            observation: PostInsertObservationRequest? = nil
+            observation: PostInsertObservationRequest? = nil,
+            rtText: String? = nil,
+            batchText: String? = nil,
+            audioData: Data? = nil
         ) {
             self.proposedTerms = proposedTerms
             self.needsFastPass = needsFastPass
             self.historyEntryID = historyEntryID
             self.observation = observation
+            self.rtText = rtText
+            self.batchText = batchText
+            self.audioData = audioData
         }
     }
 
@@ -124,11 +137,15 @@ extension DictationSessionCoordinator {
         guard config.llmEnabled, let postProcessor, hasSink else { return }
         guard claimToken(&shadowOwnerTokens, token) else { return }
         let baseRequest = HotwordExtractionRequest(
+            rtText: options.rtText,
+            batchText: options.batchText,
             originalText: text,
             text: text,
             proposedTerms: options.proposedTerms,
             correction: nil,
+            didUserEdit: false,
             needsFastPass: options.needsFastPass,
+            audioData: options.audioData,
             postProcessor: postProcessor,
             config: config,
             existing: vocabularyProvider?() ?? [],
@@ -166,11 +183,15 @@ extension DictationSessionCoordinator {
         case .edited(let finalText, let correction):
             let validProposed = base.proposedTerms.filter { finalText.localizedCaseInsensitiveContains($0) }
             let adjusted = HotwordExtractionRequest(
+                rtText: base.rtText,
+                batchText: base.batchText,
                 originalText: base.originalText,
                 text: finalText,
                 proposedTerms: validProposed,
                 correction: correction,
+                didUserEdit: true,
                 needsFastPass: false,
+                audioData: base.audioData,
                 postProcessor: base.postProcessor,
                 config: base.config,
                 existing: base.existing,
@@ -193,26 +214,9 @@ extension DictationSessionCoordinator {
 
     private static func runHotwordExtraction(_ req: HotwordExtractionRequest) async {
         guard !Task.isCancelled else { return }
-        var workingText = req.text
-        var terms = req.proposedTerms
-        if req.needsFastPass {
-            let fast = await req.postProcessor.cleanup(
-                rtText: nil,
-                batchText: req.text,
-                config: req.config,
-                vocabulary: req.existing,
-                mappings: req.mappings
-            )
-            guard !Task.isCancelled else { return }
-            if !fast.text.isEmpty { workingText = fast.text }
-            terms.append(contentsOf: fast.candidateTerms)
-        }
-        let candidates = MagpieCleanupClient.mergeHotwordCandidates(
-            proposed: terms,
-            transcript: workingText,
-            existing: req.existing
-        )
-        guard !candidates.isEmpty || req.correction != nil else {
+        let prepared = await preparePostEditDecisionInputs(for: req)
+        guard !Task.isCancelled else { return }
+        guard !prepared.candidates.isEmpty || !prepared.corrections.isEmpty else {
             await MainActor.run {
                 req.statusCB?("上次提取：未发现新候选热词")
                 if let entryID = req.historyEntryID {
@@ -222,22 +226,72 @@ extension DictationSessionCoordinator {
             return
         }
         let decisionReq = PostEditDecisionRequest(
+            rtText: req.rtText,
+            batchText: req.batchText,
             originalText: req.originalText,
-            editedText: workingText,
-            candidates: candidates,
-            correction: req.correction
+            editedText: prepared.workingText,
+            candidates: prepared.candidates,
+            corrections: prepared.corrections,
+            audioData: req.audioData
         )
         let outcome = await req.postProcessor.evaluatePostEdit(decisionReq, config: req.config)
         guard !Task.isCancelled else { return }
         await MainActor.run {
-            if let approved = outcome.approvedCorrection { req.correctionCB?(approved) }
+            for approved in outcome.approvedCorrections { req.correctionCB?(approved) }
             if !outcome.keptTerms.isEmpty { req.hotwordCB?(outcome.keptTerms) }
-            let summary = Self.formatDecisionSummary(candidates: candidates, outcome: outcome)
+            let summary = Self.formatDecisionSummary(candidates: prepared.candidates, outcome: outcome)
             req.statusCB?("上次提取：\(summary)")
             if let entryID = req.historyEntryID {
-                req.historyDecisionCB?(entryID, candidates, outcome.keptTerms, summary)
+                req.historyDecisionCB?(entryID, prepared.candidates, outcome.keptTerms, summary)
             }
         }
+    }
+
+    private struct PreparedPostEditDecision {
+        let workingText: String
+        let candidates: [String]
+        let corrections: [VocabularyMapping]
+    }
+
+    private static func preparePostEditDecisionInputs(
+        for req: HotwordExtractionRequest
+    ) async -> PreparedPostEditDecision {
+        var workingText = req.text
+        var terms = req.proposedTerms
+        var corrections: [VocabularyMapping] = []
+        if req.didUserEdit {
+            let proposalReq = PostEditProposalRequest(
+                rtText: req.rtText,
+                batchText: req.batchText,
+                insertedText: req.originalText,
+                editedText: req.text,
+                existingVocabulary: req.existing
+            )
+            if let proposed = await req.postProcessor.proposePostEditCandidates(proposalReq, config: req.config) {
+                terms.append(contentsOf: proposed.terms)
+                terms.append(contentsOf: proposed.mappings.map(\.right))
+                corrections = proposed.mappings
+            } else if let localCorrection = req.correction {
+                terms.append(localCorrection.right)
+                corrections = [localCorrection]
+            }
+        } else if req.needsFastPass {
+            let fast = await req.postProcessor.cleanup(
+                rtText: nil,
+                batchText: req.text,
+                config: req.config,
+                vocabulary: req.existing,
+                mappings: req.mappings
+            )
+            if !fast.text.isEmpty { workingText = fast.text }
+            terms.append(contentsOf: fast.candidateTerms)
+        }
+        let candidates = MagpieCleanupClient.mergeHotwordCandidates(
+            proposed: terms,
+            transcript: workingText,
+            existing: req.existing
+        )
+        return PreparedPostEditDecision(workingText: workingText, candidates: candidates, corrections: corrections)
     }
 
     private static func formatDecisionSummary(
@@ -245,8 +299,14 @@ extension DictationSessionCoordinator {
         outcome: PostEditDecisionOutcome
     ) -> String {
         var parts: [String] = []
-        if let approved = outcome.approvedCorrection {
-            parts.append("已学习纠错：\(approved.displayText)")
+        if outcome.backend == .googleAudio {
+            parts.append("音频裁决")
+        } else if outcome.backend == .googleText {
+            parts.append("Google 裁决")
+        }
+        if !outcome.approvedCorrections.isEmpty {
+            let text = outcome.approvedCorrections.map(\.displayText).joined(separator: "，")
+            parts.append("已学习纠错：\(text)")
         }
         if !candidates.isEmpty {
             let detail = outcome.keptTerms.isEmpty ? "Decision 未保留" : outcome.keptTerms.joined(separator: ", ")

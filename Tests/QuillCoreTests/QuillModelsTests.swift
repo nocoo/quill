@@ -12,6 +12,9 @@ struct QuillModelsTests {
         #expect(cfg.llmEnabled == true)
         #expect(cfg.llmModel == "group/fast")
         #expect(cfg.llmTimeoutMs == 5_000)
+        #expect(cfg.decisionRoute == .googleNative)
+        #expect(DecisionRoute.googleNative.title == "原生（带音频）")
+        #expect(DecisionRoute.magpieProxy.title == "Magpie")
         #expect(cfg.primaryShortcut == .defaultPrimary)
         #expect(cfg.commandShortcut == .defaultCommand)
         #expect(cfg.doubleTapLatchEnabled == true)
@@ -54,6 +57,7 @@ struct QuillModelsTests {
         try cfg.apply(key: "hybridMergeStrategy", value: "decisionSelect")
         try cfg.apply(key: "llmModel", value: "group/fast")
         try cfg.apply(key: "llmBaseURL", value: "http://127.0.0.1:3425/v1")
+        try cfg.apply(key: "decisionRoute", value: "magpieProxy")
         try cfg.apply(key: "primaryShortcut", value: "optionSpace")
         try cfg.apply(key: "commandShortcut", value: "rightCommand")
         try cfg.apply(key: "islandDisplayMode", value: "primaryScreen")
@@ -66,6 +70,7 @@ struct QuillModelsTests {
         #expect(cfg.hybridMergeStrategy == .decisionSelect)
         #expect(cfg.llmModel == "group/fast")
         #expect(cfg.llmBaseURL == "http://127.0.0.1:3425/v1")
+        #expect(cfg.decisionRoute == .magpieProxy)
         #expect(cfg.primaryShortcut == .optionSpace)
         #expect(cfg.commandShortcut.keyCode == 54)
         #expect(cfg.islandDisplayMode == .primaryScreen)
@@ -106,6 +111,7 @@ struct QuillModelsTests {
             InvalidConfigCase("hybridMergeStrategy", "nope"),
             InvalidConfigCase("llmModel", "   "),
             InvalidConfigCase("llmBaseURL", "http://evil.example.com"),
+            InvalidConfigCase("decisionRoute", "invalidRoute"),
             InvalidConfigCase("primaryShortcut", "nope"),
             InvalidConfigCase("doubleTapLatchEnabled", "maybe")
         ]

@@ -373,12 +373,15 @@ public extension DualEnginePostProcessor {
             guard !finalText.isEmpty else {
                 return HistoryRetranscribeResult(errorMessage: "批量转写未识别到有效语音")
             }
-            let (decisionTrace, kept) = await buildRetranscribeDecision(
+            let decisionInput = RetranscribeDecisionInput(
+                rtText: entry.realtimeText,
+                batchText: outcome.batchText,
                 finalText: finalText,
                 proposedTerms: outcome.candidateTerms,
-                postProcessor: postProcessor,
-                config: config,
-                vocabulary: vocabulary
+                wavData: wavData
+            )
+            let (decisionTrace, kept) = await buildRetranscribeDecision(
+                decisionInput, postProcessor: postProcessor, config: config, vocabulary: vocabulary
             )
             let updated = DictationHistoryEntry(
                 id: entry.id,
@@ -402,9 +405,16 @@ public extension DualEnginePostProcessor {
         }
     }
 
+    private struct RetranscribeDecisionInput {
+        let rtText: String?
+        let batchText: String?
+        let finalText: String
+        let proposedTerms: [String]
+        let wavData: Data
+    }
+
     private static func buildRetranscribeDecision(
-        finalText: String,
-        proposedTerms: [String],
+        _ input: RetranscribeDecisionInput,
         postProcessor: (any TranscriptPostProcessor)?,
         config: QuillConfig,
         vocabulary: [String]
@@ -413,17 +423,27 @@ public extension DualEnginePostProcessor {
             return (HistoryDecisionTrace(statusSummary: config.llmEnabled ? "未触发" : "未启用"), [])
         }
         let candidates = MagpieCleanupClient.mergeHotwordCandidates(
-            proposed: proposedTerms,
-            transcript: finalText,
+            proposed: input.proposedTerms,
+            transcript: input.finalText,
             existing: vocabulary
         )
         guard !candidates.isEmpty else {
             return (HistoryDecisionTrace(statusSummary: "未发现候选热词"), [])
         }
-        let kept = await postProcessor.extractHotwords(from: finalText, candidates: candidates, config: config)
+        let req = PostEditDecisionRequest(
+            rtText: input.rtText,
+            batchText: input.batchText,
+            originalText: input.finalText,
+            editedText: input.finalText,
+            candidates: candidates,
+            audioData: input.wavData
+        )
+        let decision = await postProcessor.evaluatePostEdit(req, config: config)
+        let kept = decision.keptTerms
+        let prefix = decision.backend == .googleAudio ? "音频裁决 · " : ""
         let summary = kept.isEmpty
-            ? "候选 \(candidates.count) → 保留 0（Decision 未保留）"
-            : "候选 \(candidates.count) → 保留 \(kept.count)（\(kept.joined(separator: ", "))）"
+            ? "\(prefix)候选 \(candidates.count) → 保留 0（Decision 未保留）"
+            : "\(prefix)候选 \(candidates.count) → 保留 \(kept.count)（\(kept.joined(separator: ", "))）"
         let trace = HistoryDecisionTrace(
             hotwordCandidates: candidates,
             keptHotwords: kept,

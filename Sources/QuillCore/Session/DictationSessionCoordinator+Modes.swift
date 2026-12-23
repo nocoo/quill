@@ -134,7 +134,11 @@ extension DictationSessionCoordinator {
                 scheduleHotwordExtraction(
                     from: finalText,
                     token: token,
-                    options: HotwordScheduleOptions(proposedTerms: cleaned.candidateTerms, needsFastPass: false)
+                    options: HotwordScheduleOptions(
+                        proposedTerms: cleaned.candidateTerms,
+                        needsFastPass: false,
+                        rtText: cleanedInput
+                    )
                 )
             }
             return .deniedNoWrite(.cancelled)
@@ -332,7 +336,12 @@ extension DictationSessionCoordinator {
                 scheduleHotwordExtraction(
                     from: finalText,
                     token: token,
-                    options: HotwordScheduleOptions(proposedTerms: outcome.candidateTerms, needsFastPass: !ranFast)
+                    options: HotwordScheduleOptions(
+                        proposedTerms: outcome.candidateTerms,
+                        needsFastPass: !ranFast,
+                        rtText: outcome.realtimeText,
+                        batchText: outcome.batchText
+                    )
                 )
             }
             return .deniedNoWrite(.cancelled)
@@ -448,12 +457,8 @@ extension DictationSessionCoordinator {
             audioData: audioData
         )
         presentInsertionFeedback(outcome: outcome, text: text, partialWarning: payload.partialWarning)
-        let observation: PostInsertObservationRequest? = switch outcome {
-        case .insertedAX, .pastedHID:
-            PostInsertObservationRequest(insertedText: text, snapshot: captured)
-        default:
-            nil
-        }
+        let inserted = outcome == .insertedAX || outcome == .pastedHID
+        let observation = inserted ? PostInsertObservationRequest(insertedText: text, snapshot: captured) : nil
         scheduleHotwordExtraction(
             from: text,
             token: payload.resolvedToken,
@@ -461,7 +466,10 @@ extension DictationSessionCoordinator {
                 proposedTerms: payload.proposedTerms,
                 needsFastPass: payload.needsFastPass,
                 historyEntryID: entryID,
-                observation: observation
+                observation: observation,
+                rtText: effectiveTrace.realtimeText,
+                batchText: effectiveTrace.batchText,
+                audioData: audioData
             )
         )
         return outcome

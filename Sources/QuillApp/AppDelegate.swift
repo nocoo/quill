@@ -246,7 +246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             batchClientFactory: { config in
                 MaiBatchTranscribeClient(config: config, transport: capturedNetwork)
             },
-            postProcessor: MagpieCleanupClient(transport: capturedNetwork),
+            postProcessor: MagpieCleanupClient(
+                transport: capturedNetwork,
+                googleDecisionCredentials: credentialStore
+            ),
             vocabularyProvider: {
                 TriggerWordMatcher.effectiveVocabulary(
                     base: capturedCache.vocabulary().terms,
@@ -273,7 +276,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         finishGeneration &+= 1
         let myGen = finishGeneration
         let mode = coordinator.activeEngineMode
-        let needsWAV = mode == .batchOnly || mode == .hybrid || snapshotCache.config().historyLimit > 0
+        let cfg = snapshotCache.config()
+        let needsWAV = mode == .batchOnly || mode == .hybrid
+            || cfg.historyLimit > 0 || cfg.decisionRoute == .googleNative
         let summary = audioAdapter.finish(includeWAV: needsWAV)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil

@@ -4,6 +4,7 @@ public enum CredentialSource: String, Sendable, Equatable {
     case keychain
     case environment
     case envFile = "file"
+    case magpieConfig = "magpie"
     case injected
     case unset
 }
@@ -28,6 +29,35 @@ public protocol LarkyCredentialProviding: Sendable {
     func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials
     func saveKey(_ apiKey: String, forOrigin origin: String) throws
     func deleteKey(forOrigin origin: String) throws
+}
+
+public protocol GoogleDecisionCredentialProviding: Sendable {
+    func resolveGoogleDecision() -> ResolvedLarkyCredentials
+}
+
+public enum MagpieProvidersParser {
+    public static func extractGoogleDecision(from data: Data) -> (baseURL: String, apiKey: String)? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let providers = root["providers"] as? [[String: Any]] else {
+            return nil
+        }
+        guard let google = providers.first(where: {
+            ($0["id"] as? String)?.lowercased() == "google"
+                || ($0["preset"] as? String)?.lowercased() == "google"
+        }) else {
+            return nil
+        }
+        guard let rawKey = google["key"] as? String else { return nil }
+        let apiKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else { return nil }
+        let candidates = [google["decide"] as? String, google["gemini"] as? String]
+        let configuredURL = candidates.compactMap { raw -> String? in
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }.first ?? QuillConfig.defaultGoogleDecisionBaseURL
+        guard (try? LarkyEndpointResolver.resolve(configuredURL)) != nil else { return nil }
+        return (configuredURL, apiKey)
+    }
 }
 
 public enum EnvFileParser {

@@ -120,12 +120,38 @@ struct SettingsCloudPage: View {
                 )
                 .help(vm.config.llmModel)
             }
+            Divider()
+            PreferenceRow("Decision 接口", detail: decisionRouteDetail, symbol: "waveform.badge.magnifyingglass") {
+                QuillSegmentedPicker(
+                    options: DecisionRoute.allCases.map { ($0, $0.title) },
+                    selection: Binding(
+                        get: { vm.config.decisionRoute },
+                        set: { route in
+                            vm.applyConfig(key: "decisionRoute", value: route.rawValue)
+                            onConfigChanged()
+                        }
+                    )
+                )
+                .frame(width: 222)
+            }
         }
     }
 
     private var modelDetail: String {
         let seconds = Double(vm.config.llmTimeoutMs) / 1_000
         return vm.config.llmEnabled ? "热词筛选由 gemini-decision-2 完成 · 超时 \(seconds.formatted()) s" : "已停用精校"
+    }
+
+    private var decisionRouteDetail: String {
+        switch vm.config.decisionRoute {
+        case .googleNative:
+            if vm.isGoogleDecisionKeyConfigured {
+                return "直连 Google 附带 16 kHz 录音（读取 Magpie 密钥：\(vm.googleDecisionKeyStatus)）"
+            }
+            return "未在 Magpie 中读取到 Google Key，将自动回退 Magpie 文本裁决"
+        case .magpieProxy:
+            return "经本机 Magpie /v1/decisions 纯文本裁决（不发送录音）"
+        }
     }
 
     private var connection: some View {
