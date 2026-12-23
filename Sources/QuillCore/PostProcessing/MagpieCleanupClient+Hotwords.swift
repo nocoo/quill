@@ -97,8 +97,8 @@ extension MagpieCleanupClient {
             || val == 46 || val == 45 || val == 47 || val == 95
     }
 
-    static func buildHotwordDecisionPayload(transcript: String, candidates: [String]) -> [String: Any] {
-        let questions: [[String: Any]] = candidates.map { token in
+    static func buildPostEditDecisionPayload(request: PostEditDecisionRequest) -> [String: Any] {
+        var questions: [[String: Any]] = request.candidates.map { token in
             [
                 "type": "choice",
                 "instructions": "Is '\(token)' a proper noun, product name, identifier, or domain hotword?",
@@ -108,27 +108,59 @@ extension MagpieCleanupClient {
                 ]
             ]
         }
+        var inputLines = ["Transcript: \(request.editedText)"]
+        if !request.candidates.isEmpty {
+            inputLines.append("Candidates: \(request.candidates.joined(separator: ", "))")
+        }
+        if let correction = request.correction {
+            inputLines.append("Original ASR: \(request.originalText)")
+            inputLines.append("User Edit: \(correction.wrong) -> \(correction.right)")
+            questions.append([
+                "type": "choice",
+                "instructions": "Did the user fix an ASR misrecognition by changing "
+                    + "'\(correction.wrong)' to '\(correction.right)'?",
+                "choices": [
+                    ["value": "keep", "description": "ASR misrecognition fix worth saving to dictionary"],
+                    ["value": "drop", "description": "Intentional rephrasing or unrelated edit"]
+                ]
+            ])
+        }
         return [
             "model": decisionModelID,
-            "input": "Transcript: \(transcript)\nCandidates: \(candidates.joined(separator: ", "))",
+            "input": inputLines.joined(separator: "\n"),
             "questions": questions
         ]
     }
 
-    static func parseHotwordAnswers(from data: Data, candidates: [String], minConfidence: Double) -> [String] {
+    static func parsePostEditDecisionAnswers(
+        from data: Data,
+        candidates: [String],
+        correction: VocabularyMapping?,
+        minHotwordConfidence: Double = 0.72,
+        minCorrectionConfidence: Double = 0.75
+    ) -> PostEditDecisionOutcome {
+        let expectedCount = candidates.count + (correction == nil ? 0 : 1)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let answers = obj["answers"] as? [[String: Any]],
-              answers.count == candidates.count else {
-            return []
+              answers.count == expectedCount else {
+            return PostEditDecisionOutcome()
         }
         var kept: [String] = []
-        for (candidate, answer) in zip(candidates, answers) {
-            let choice = answer["choice"] as? String
-            let confidence = (answer["confidence"] as? Double) ?? 0
-            if choice == "keep" && confidence >= minConfidence {
-                kept.append(candidate)
+        for idx in 0..<candidates.count {
+            let choice = answers[idx]["choice"] as? String
+            let confidence = (answers[idx]["confidence"] as? Double) ?? 0
+            if choice == "keep" && confidence >= minHotwordConfidence {
+                kept.append(candidates[idx])
             }
         }
-        return kept
+        var approved: VocabularyMapping?
+        if let correction, let last = answers.last {
+            let choice = last["choice"] as? String
+            let confidence = (last["confidence"] as? Double) ?? 0
+            if choice == "keep" && confidence >= minCorrectionConfidence {
+                approved = correction
+            }
+        }
+        return PostEditDecisionOutcome(keptTerms: kept, approvedCorrection: approved)
     }
 }

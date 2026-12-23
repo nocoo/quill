@@ -133,9 +133,8 @@ extension DictationSessionCoordinator {
             if endedReasons[token] == .committedPreview, !Task.isCancelled, config.llmEnabled {
                 scheduleHotwordExtraction(
                     from: finalText,
-                    proposedTerms: cleaned.candidateTerms,
-                    needsFastPass: false,
-                    token: token
+                    token: token,
+                    options: HotwordScheduleOptions(proposedTerms: cleaned.candidateTerms, needsFastPass: false)
                 )
             }
             return .deniedNoWrite(.cancelled)
@@ -332,9 +331,8 @@ extension DictationSessionCoordinator {
                case .usable(let finalText, _) = outcome.result {
                 scheduleHotwordExtraction(
                     from: finalText,
-                    proposedTerms: outcome.candidateTerms,
-                    needsFastPass: !ranFast,
-                    token: token
+                    token: token,
+                    options: HotwordScheduleOptions(proposedTerms: outcome.candidateTerms, needsFastPass: !ranFast)
                 )
             }
             return .deniedNoWrite(.cancelled)
@@ -450,12 +448,21 @@ extension DictationSessionCoordinator {
             audioData: audioData
         )
         presentInsertionFeedback(outcome: outcome, text: text, partialWarning: payload.partialWarning)
+        let observation: PostInsertObservationRequest? = switch outcome {
+        case .insertedAX, .pastedHID:
+            PostInsertObservationRequest(insertedText: text, snapshot: captured)
+        default:
+            nil
+        }
         scheduleHotwordExtraction(
             from: text,
-            proposedTerms: payload.proposedTerms,
-            needsFastPass: payload.needsFastPass,
             token: payload.resolvedToken,
-            historyEntryID: entryID
+            options: HotwordScheduleOptions(
+                proposedTerms: payload.proposedTerms,
+                needsFastPass: payload.needsFastPass,
+                historyEntryID: entryID,
+                observation: observation
+            )
         )
         return outcome
     }

@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
     lazy var audioCueAdapter = AudioCueAdapter(isTestMode: paths.isTestMode)
     lazy var historyAudioPlayer = HistoryAudioPlayer(isTestMode: paths.isTestMode)
+    lazy var postInsertEditObserver = PostInsertEditObserver(isTestMode: paths.isTestMode)
     lazy var remoteControlManager = RemoteControlManager(isTestMode: paths.isTestMode)
     var deferredMuteTask: Task<Void, Never>?
     let hotkeyAdapter = CGEventTapAdapter()
@@ -200,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deferredMuteTask = nil
         audioCueAdapter.stopAll()
         historyAudioPlayer.stop()
+        postInsertEditObserver.cancelAll()
         islandController.shutdown()
         menuBarController?.dismiss()
         audioAdapter.abort()
@@ -262,16 +264,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         bindCoordinatorCallbacks(coordinator)
         return coordinator
-    }
-
-    func syncSessionControls() {
-        if case .feedback = coordinator.islandVM.phase {
-            presentStartFailure()
-        } else {
-            islandController.updateMousePassthrough()
-            refreshMenuBarIcon()
-            syncConfirmKeyInterception()
-        }
     }
 
     func finishSession() {

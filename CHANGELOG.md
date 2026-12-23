@@ -10,6 +10,8 @@ Minor feature release adding local lossless audio recording cache synchronized w
 ### Added
 
 - **History Audio Cache, Playback & Batch Retry**: Persists original 16 kHz mono 16-bit PCM `.wav` recordings (`0600`) in `~/Documents/Quill/Recordings/` (or `<configDir>/recordings/` under `QUILL_TEST_MODE=1` / custom `--config-dir`) synchronized with `historyLimit` — including failed cloud ASR sessions so speech is never lost. Evicted, deleted, cleared, orphan, or incognito (`historyLimit == 0`) recordings are cleaned up automatically. Added `HistoryAudioPlayer`, a Finder folder button (`打开录音目录`), in-card play/stop controls with duration, and one-click「重跑」to re-run `MAI-Transcribe-2.5` batch transcription + Magpie LLM cleanup + Decision hotwords in place.
+- **Delayed Post-Edit Decision & Auto-Correction Learning**: Defers `gemini-decision-2` hotword extraction across a lightweight post-insertion AX observation window (up to 10s; settles early on submit/clear, focus change, next dictation, or 2s idle after edits; skips silently when AX is unreadable). When the user manually fixes an ASR misrecognition right after insertion, Decision extracts hotwords from the corrected text and verifies the `wrong → right` mapping in a single `/v1/decisions` request, automatically removing the misrecognized term from `vocabulary.json` and saving the correction.
+- **Menu Bar Vocabulary Shortcut**: Added a quick-access「热词词典」toolbar button directly left of「历史记录」in `MenuBarPopoverView`.
 
 ### Fixed
 

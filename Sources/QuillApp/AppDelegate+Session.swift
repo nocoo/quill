@@ -5,17 +5,7 @@ import QuillPlatform
 
 extension AppDelegate {
     func bindCoordinatorCallbacks(_ coordinator: DictationSessionCoordinator) {
-        coordinator.onHotwordsExtracted = { [weak self] terms in
-            guard let self else { return }
-            if let updated = try? self.store.updateVocabulary({ $0.merge(terms) }) {
-                self.snapshotCache.setVocabulary(updated)
-            }
-            self.activeSettingsVM?.refreshHotwords()
-        }
-        coordinator.onHotwordStatus = { [weak self] status in
-            self?.lastHotwordStatusText = status
-            self?.activeSettingsVM?.updateHotwordStatus(status)
-        }
+        bindVocabularyAndHistoryCallbacks(coordinator)
         coordinator.onPhaseChanged = { [weak self] in self?.syncSessionControls() }
         coordinator.onReadyToSpeak = { [weak self] in self?.tryPlayStartCueAndMuteIfReady() }
         coordinator.onTriggerCompleted = { [weak self] in
@@ -31,22 +21,15 @@ extension AppDelegate {
             guard let self, self.isAudioRunning else { return }
             self.handleShortcut(.uiStopTap)
         }
-        coordinator.onHistoryRecordedWithAudio = { [weak self] entry, audioData in
-            guard let self else { return }
-            if let updated = try? self.store.appendHistory(entry, audioData: audioData) {
-                self.activeSettingsVM?.applyHistoryEntries(updated)
-            }
-        }
-        coordinator.onHistoryDecisionUpdated = { [weak self] entryID, candidates, kept, summary in
-            guard let self else { return }
-            if let updated = try? self.store.updateHistoryDecision(
-                entryID: entryID,
-                candidates: candidates,
-                kept: kept,
-                statusSummary: summary
-            ) {
-                self.activeSettingsVM?.applyHistoryEntries(updated)
-            }
+    }
+
+    func syncSessionControls() {
+        if case .feedback = coordinator.islandVM.phase {
+            presentStartFailure()
+        } else {
+            islandController.updateMousePassthrough()
+            refreshMenuBarIcon()
+            syncConfirmKeyInterception()
         }
     }
 

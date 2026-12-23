@@ -72,6 +72,56 @@ final class HistoryAudioPlayer: NSObject, AVAudioPlayerDelegate {
 }
 
 extension AppDelegate {
+    func bindVocabularyAndHistoryCallbacks(_ coordinator: DictationSessionCoordinator) {
+        coordinator.onHotwordsExtracted = { [weak self] terms in
+            guard let self else { return }
+            if let updated = try? self.store.updateVocabulary({ $0.merge(terms) }) {
+                self.snapshotCache.setVocabulary(updated)
+            }
+            self.activeSettingsVM?.refreshHotwords()
+        }
+        coordinator.onVocabularyCorrectionLearned = { [weak self] mapping in
+            guard let self else { return }
+            if let updated = try? self.store.updateVocabulary({ _ = $0.applyLearnedCorrection(mapping) }) {
+                self.snapshotCache.setVocabulary(updated)
+            }
+            self.activeSettingsVM?.refreshHotwords()
+        }
+        coordinator.postInsertHooks = PostInsertObservationHooks(
+            observe: { [weak self] req, completion in
+                guard let self else {
+                    completion(.unchanged)
+                    return
+                }
+                self.postInsertEditObserver.observe(request: req, completion: completion)
+            },
+            flush: { [weak self] in
+                self?.postInsertEditObserver.flushNow()
+            }
+        )
+        coordinator.onHotwordStatus = { [weak self] status in
+            self?.lastHotwordStatusText = status
+            self?.activeSettingsVM?.updateHotwordStatus(status)
+        }
+        coordinator.onHistoryRecordedWithAudio = { [weak self] entry, audioData in
+            guard let self else { return }
+            if let updated = try? self.store.appendHistory(entry, audioData: audioData) {
+                self.activeSettingsVM?.applyHistoryEntries(updated)
+            }
+        }
+        coordinator.onHistoryDecisionUpdated = { [weak self] entryID, candidates, kept, summary in
+            guard let self else { return }
+            if let updated = try? self.store.updateHistoryDecision(
+                entryID: entryID,
+                candidates: candidates,
+                kept: kept,
+                statusSummary: summary
+            ) {
+                self.activeSettingsVM?.applyHistoryEntries(updated)
+            }
+        }
+    }
+
     func attachHistoryHooks(to vm: SettingsViewModel) {
         historyAudioPlayer.onStateChanged = { [weak self] entryID in
             self?.activeSettingsVM?.applyPlayingHistoryEntry(entryID)

@@ -68,9 +68,20 @@ extension DictationSessionCoordinator {
         return "实时识别失败 · \(ErrorSanitizer.redact(raw, apiKey: apiKey).prefix(40))"
     }
 
+    static func isSkipWaitEvent(_ event: ShortcutEvent) -> Bool {
+        switch event {
+        case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStopTap:
+            return true
+        default:
+            return false
+        }
+    }
+
     private struct HotwordExtractionRequest: Sendable {
+        let originalText: String
         let text: String
         let proposedTerms: [String]
+        let correction: VocabularyMapping?
         let needsFastPass: Bool
         let postProcessor: any TranscriptPostProcessor
         let config: QuillConfig
@@ -78,36 +89,103 @@ extension DictationSessionCoordinator {
         let mappings: [VocabularyMapping]
         let historyEntryID: UUID?
         let hotwordCB: (@MainActor ([String]) -> Void)?
+        let correctionCB: (@MainActor (VocabularyMapping) -> Void)?
         let statusCB: (@MainActor (String) -> Void)?
         let historyDecisionCB: (@MainActor (UUID, [String], [String], String) -> Void)?
     }
 
+    struct HotwordScheduleOptions {
+        let proposedTerms: [String]
+        let needsFastPass: Bool
+        let historyEntryID: UUID?
+        let observation: PostInsertObservationRequest?
+
+        init(
+            proposedTerms: [String] = [],
+            needsFastPass: Bool = false,
+            historyEntryID: UUID? = nil,
+            observation: PostInsertObservationRequest? = nil
+        ) {
+            self.proposedTerms = proposedTerms
+            self.needsFastPass = needsFastPass
+            self.historyEntryID = historyEntryID
+            self.observation = observation
+        }
+    }
+
     func scheduleHotwordExtraction(
         from text: String,
-        proposedTerms: [String],
-        needsFastPass: Bool,
         token: UInt64,
-        historyEntryID: UUID? = nil
+        options: HotwordScheduleOptions = HotwordScheduleOptions()
     ) {
         let config = configProvider()
-        let hotwordCB = onHotwordsExtracted
-        let historyDecisionCB = onHistoryDecisionUpdated
-        let hasSink = hotwordCB != nil || historyDecisionCB != nil
+        let hasSink = onHotwordsExtracted != nil || onVocabularyCorrectionLearned != nil
+            || onHistoryDecisionUpdated != nil
         guard config.llmEnabled, let postProcessor, hasSink else { return }
         guard claimToken(&shadowOwnerTokens, token) else { return }
-        let request = HotwordExtractionRequest(
+        let baseRequest = HotwordExtractionRequest(
+            originalText: text,
             text: text,
-            proposedTerms: proposedTerms,
-            needsFastPass: needsFastPass,
+            proposedTerms: options.proposedTerms,
+            correction: nil,
+            needsFastPass: options.needsFastPass,
             postProcessor: postProcessor,
             config: config,
             existing: vocabularyProvider?() ?? [],
             mappings: vocabularyMappingsProvider?() ?? [],
-            historyEntryID: historyEntryID,
-            hotwordCB: hotwordCB,
+            historyEntryID: options.historyEntryID,
+            hotwordCB: onHotwordsExtracted,
+            correctionCB: onVocabularyCorrectionLearned,
             statusCB: onHotwordStatus,
-            historyDecisionCB: historyDecisionCB
+            historyDecisionCB: onHistoryDecisionUpdated
         )
+        guard let observation = options.observation, let hooks = postInsertHooks else {
+            Self.launchHotwordTask(baseRequest)
+            return
+        }
+        if let entryID = options.historyEntryID {
+            onHistoryDecisionUpdated?(entryID, [], [], "观察编辑中…")
+        }
+        hooks.observe(observation) { [baseRequest] result in
+            Self.handleObservationResult(result, base: baseRequest)
+        }
+    }
+
+    private static func handleObservationResult(
+        _ result: PostInsertObservationResult,
+        base: HotwordExtractionRequest
+    ) {
+        switch result {
+        case .unchanged:
+            launchHotwordTask(base)
+        case .abandoned:
+            base.statusCB?("上次提取：已跳过（文本已删除）")
+            if let entryID = base.historyEntryID {
+                base.historyDecisionCB?(entryID, [], [], "未提取（文本已删除）")
+            }
+        case .edited(let finalText, let correction):
+            let validProposed = base.proposedTerms.filter { finalText.localizedCaseInsensitiveContains($0) }
+            let adjusted = HotwordExtractionRequest(
+                originalText: base.originalText,
+                text: finalText,
+                proposedTerms: validProposed,
+                correction: correction,
+                needsFastPass: false,
+                postProcessor: base.postProcessor,
+                config: base.config,
+                existing: base.existing,
+                mappings: base.mappings,
+                historyEntryID: base.historyEntryID,
+                hotwordCB: base.hotwordCB,
+                correctionCB: base.correctionCB,
+                statusCB: base.statusCB,
+                historyDecisionCB: base.historyDecisionCB
+            )
+            launchHotwordTask(adjusted)
+        }
+    }
+
+    private static func launchHotwordTask(_ request: HotwordExtractionRequest) {
         Task.detached(priority: .utility) {
             await Self.runHotwordExtraction(request)
         }
@@ -134,7 +212,7 @@ extension DictationSessionCoordinator {
             transcript: workingText,
             existing: req.existing
         )
-        guard !candidates.isEmpty else {
+        guard !candidates.isEmpty || req.correction != nil else {
             await MainActor.run {
                 req.statusCB?("上次提取：未发现新候选热词")
                 if let entryID = req.historyEntryID {
@@ -143,21 +221,38 @@ extension DictationSessionCoordinator {
             }
             return
         }
-        let extracted = await req.postProcessor.extractHotwords(
-            from: workingText,
+        let decisionReq = PostEditDecisionRequest(
+            originalText: req.originalText,
+            editedText: workingText,
             candidates: candidates,
-            config: req.config
+            correction: req.correction
         )
+        let outcome = await req.postProcessor.evaluatePostEdit(decisionReq, config: req.config)
         guard !Task.isCancelled else { return }
         await MainActor.run {
-            if !extracted.isEmpty { req.hotwordCB?(extracted) }
-            let detail = extracted.isEmpty ? "Decision 未保留" : extracted.joined(separator: ", ")
-            let summary = "候选 \(candidates.count) → 保留 \(extracted.count)（\(detail)）"
+            if let approved = outcome.approvedCorrection { req.correctionCB?(approved) }
+            if !outcome.keptTerms.isEmpty { req.hotwordCB?(outcome.keptTerms) }
+            let summary = Self.formatDecisionSummary(candidates: candidates, outcome: outcome)
             req.statusCB?("上次提取：\(summary)")
             if let entryID = req.historyEntryID {
-                req.historyDecisionCB?(entryID, candidates, extracted, summary)
+                req.historyDecisionCB?(entryID, candidates, outcome.keptTerms, summary)
             }
         }
+    }
+
+    private static func formatDecisionSummary(
+        candidates: [String],
+        outcome: PostEditDecisionOutcome
+    ) -> String {
+        var parts: [String] = []
+        if let approved = outcome.approvedCorrection {
+            parts.append("已学习纠错：\(approved.displayText)")
+        }
+        if !candidates.isEmpty {
+            let detail = outcome.keptTerms.isEmpty ? "Decision 未保留" : outcome.keptTerms.joined(separator: ", ")
+            parts.append("候选 \(candidates.count) → 保留 \(outcome.keptTerms.count)（\(detail)）")
+        }
+        return parts.isEmpty ? "未保留新词或纠错" : parts.joined(separator: " · ")
     }
 
     func tryDispatchTriggerWord(

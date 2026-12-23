@@ -83,6 +83,13 @@ public struct HotwordVocabulary: Codable, Sendable, Equatable {
     }
 
     @discardableResult
+    public mutating func applyLearnedCorrection(_ mapping: VocabularyMapping) -> Bool {
+        guard mergeMapping(wrong: mapping.wrong, right: mapping.right) else { return false }
+        remove(mapping.wrong)
+        return true
+    }
+
+    @discardableResult
     public mutating func merge(_ candidates: [String]) -> [String] {
         var indexByKey: [String: Int] = [:]
         indexByKey.reserveCapacity(terms.count + candidates.count)

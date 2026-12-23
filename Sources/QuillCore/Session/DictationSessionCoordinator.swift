@@ -47,12 +47,14 @@ public final class DictationSessionCoordinator {
     let vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])?
     let triggerCommandExecutor: (any TriggerCommandExecuting)?
     public var onHotwordsExtracted: (@MainActor ([String]) -> Void)?
+    public var onVocabularyCorrectionLearned: (@MainActor (VocabularyMapping) -> Void)?
     public var onHotwordStatus: (@MainActor (String) -> Void)?
     public var onHistoryRecorded: (@MainActor (DictationHistoryEntry) -> Void)?
     public var onHistoryRecordedWithAudio: (@MainActor (DictationHistoryEntry, Data?) -> Void)?
     public var onHistoryDecisionUpdated: (@MainActor (UUID, [String], [String], String) -> Void)?
     public var onTriggerCompleted: (@MainActor () -> Void)?
     public var onAutoStopTriggered: (@MainActor () -> Void)?
+    public var postInsertHooks: PostInsertObservationHooks?
     var endpointDetector = SpeechEndpointDetector()
     private let realtimeClientFactory: (
         @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
@@ -270,6 +272,7 @@ extension DictationSessionCoordinator {
         )
         if wasIdle && shortcutController.state != .idle {
             activeInsertID &+= 1
+            postInsertHooks?.flush()
         }
         applyShortcutAction(action, config: cfg)
         return action
@@ -426,15 +429,6 @@ extension DictationSessionCoordinator {
             set.remove(oldest)
         }
         return true
-    }
-
-    private static func isSkipWaitEvent(_ event: ShortcutEvent) -> Bool {
-        switch event {
-        case .modifierPrimaryDown, .nonModifierPrimaryDown, .uiStopTap:
-            return true
-        default:
-            return false
-        }
     }
 
     enum ShortcutDisposition {

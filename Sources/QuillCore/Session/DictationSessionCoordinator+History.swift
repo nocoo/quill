@@ -316,12 +316,18 @@ extension DictationSessionCoordinator {
             presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
         }
         if pending.ownsFast && configProvider().llmEnabled {
+            let inserted = outcome == .insertedAX || outcome == .pastedHID
+            let observation = inserted
+                ? PostInsertObservationRequest(insertedText: pending.text, snapshot: pending.captured)
+                : nil
             scheduleHotwordExtraction(
                 from: pending.text,
-                proposedTerms: [],
-                needsFastPass: true,
                 token: pending.token,
-                historyEntryID: historyEntryID
+                options: HotwordScheduleOptions(
+                    needsFastPass: true,
+                    historyEntryID: historyEntryID,
+                    observation: observation
+                )
             )
         }
         return outcome

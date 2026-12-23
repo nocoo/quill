@@ -32,6 +32,35 @@ public struct CleanupResult: Sendable, Equatable {
     }
 }
 
+public struct PostEditDecisionRequest: Sendable, Equatable {
+    public let originalText: String
+    public let editedText: String
+    public let candidates: [String]
+    public let correction: VocabularyMapping?
+
+    public init(
+        originalText: String,
+        editedText: String,
+        candidates: [String],
+        correction: VocabularyMapping? = nil
+    ) {
+        self.originalText = originalText
+        self.editedText = editedText
+        self.candidates = candidates
+        self.correction = correction
+    }
+}
+
+public struct PostEditDecisionOutcome: Sendable, Equatable {
+    public let keptTerms: [String]
+    public let approvedCorrection: VocabularyMapping?
+
+    public init(keptTerms: [String] = [], approvedCorrection: VocabularyMapping? = nil) {
+        self.keptTerms = keptTerms
+        self.approvedCorrection = approvedCorrection
+    }
+}
+
 public protocol TranscriptPostProcessor: Sendable {
     func cleanup(
         rtText: String?,
@@ -61,6 +90,11 @@ public protocol TranscriptPostProcessor: Sendable {
         config: QuillConfig
     ) async -> [String]
 
+    func evaluatePostEdit(
+        _ request: PostEditDecisionRequest,
+        config: QuillConfig
+    ) async -> PostEditDecisionOutcome
+
     func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult
 }
 
@@ -80,6 +114,14 @@ public extension TranscriptPostProcessor {
         config: QuillConfig
     ) async -> [String] {
         await extractHotwords(from: text, proposedTerms: candidates, existing: [], config: config)
+    }
+
+    func evaluatePostEdit(
+        _ request: PostEditDecisionRequest,
+        config: QuillConfig
+    ) async -> PostEditDecisionOutcome {
+        let kept = await extractHotwords(from: request.editedText, candidates: request.candidates, config: config)
+        return PostEditDecisionOutcome(keptTerms: kept, approvedCorrection: request.correction)
     }
 
     func executeCommand(_ input: CommandCleanupInput, config: QuillConfig) async -> CleanupResult {
@@ -238,11 +280,25 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
         candidates: [String],
         config: QuillConfig
     ) async -> [String] {
-        guard config.llmEnabled, !candidates.isEmpty, !Task.isCancelled,
+        let req = PostEditDecisionRequest(
+            originalText: text,
+            editedText: text,
+            candidates: candidates,
+            correction: nil
+        )
+        return await evaluatePostEdit(req, config: config).keptTerms
+    }
+
+    public func evaluatePostEdit(
+        _ request: PostEditDecisionRequest,
+        config: QuillConfig
+    ) async -> PostEditDecisionOutcome {
+        let hasWork = !request.candidates.isEmpty || request.correction != nil
+        guard config.llmEnabled, hasWork, !Task.isCancelled,
               let url = resolveEndpoint(baseURL: config.llmBaseURL, path: "/decisions") else {
-            return []
+            return PostEditDecisionOutcome()
         }
-        let payload = Self.buildHotwordDecisionPayload(transcript: text, candidates: candidates)
+        let payload = Self.buildPostEditDecisionPayload(request: request)
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
               let response = try? await transport.post(
                 url: url,
@@ -252,9 +308,13 @@ public struct MagpieCleanupClient: TranscriptPostProcessor, Sendable {
               ),
               !Task.isCancelled,
               response.statusCode == 200 else {
-            return []
+            return PostEditDecisionOutcome()
         }
-        return Self.parseHotwordAnswers(from: response.body, candidates: candidates, minConfidence: 0.72)
+        return Self.parsePostEditDecisionAnswers(
+            from: response.body,
+            candidates: request.candidates,
+            correction: request.correction
+        )
     }
 }
 
