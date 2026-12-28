@@ -18,6 +18,7 @@
 | [04](./04-dynamic-island-and-ui-design.md) | 灵动岛动效架构、视觉质感与原生界面设计 | `v0.3-reviewed` | 无 Xcode 零依赖渲染决议、固定画布零 `setFrame` 抖动宿主、自相交钳位凹耳与渐显接触阴影、非对称开合动力学、纯 SwiftUI 极光与边框警示、以及 `mountGeneration` 零空转销毁 |
 | [05](./05-storage-security-and-cli.md) | 本地存储、密钥安全与 `quill` 诊断 CLI 协议 | `v0.2-reviewed` | `QUILL_TEST_MODE=1` 全链路硬隔离、`quill.lock` 完整 RMW 锁与无痕备份清理、`Ephemeral` 网络零缓存落盘、按 `origin` 绑定密钥及 `quill` CLI 完整命令与退出码 `0–5` |
 | [06](./06-quality-gates-and-tdd-roadmap.md) | 无 Xcode 工程结构、`base-ci` 质量槽位与 TDD 路线图 | `v0.2-reviewed` | 五生产 Target（含共享 `QuillPlatform`）、Protocol DI 边界、`base-ci v2026.26`（9 required + 2 skipped + Z1、独立黑盒 `L4` 零重编、`P1` `Info.plist` 强校验）及 **M1–M4 产品里程碑 TDD 计划** |
+| [07](./07-multi-provider-speech-architecture.md) | 多语音后端抽象架构（MAI + Google）与可观测性 | `v0.4-approved` | 独立 `QuillSpeechMAI`/`QuillSpeechGoogle` SwiftPM 目标、`SpeechProviderEngine` 与开放 `SpeechProviderID`、不可变会话快照、租约热池、Google Live Manual VAD 状态机与 Batch 严校验、闭合可观测性及人话报错引导 |
 
 ---
 
