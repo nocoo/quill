@@ -129,7 +129,7 @@ public actor ReusableRealtimeSession {
     }
 
     public func sendText(_ text: String) async throws {
-        guard isAlive else { throw TransportError.connectionClosed("closed") }
+        guard isAlive else { throw TransportError.connectionClosed(code: nil, reason: "closed") }
         lastActivityAt = Date()
         try await session.sendText(text)
     }
@@ -164,7 +164,7 @@ public actor ReusableRealtimeSession {
         resumeReadyWaiters(false)
         session.close(normal: normal)
         if let cont {
-            cont.yield(.failed(TransportError.connectionClosed("closed")))
+            cont.yield(.failed(TransportError.connectionClosed(code: nil, reason: "closed")))
             cont.finish()
         }
     }

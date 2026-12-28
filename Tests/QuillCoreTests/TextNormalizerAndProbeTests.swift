@@ -34,7 +34,7 @@ struct TextNormalizerAndProbeTests {
             apiKey: "lky_12345678",
             source: .envFile
         )
-        transport.connectError = TransportError.connectionClosed("rejected")
+        transport.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
         transport.diagResponse = (403, Data("{\"error\":{\"code\":\"ip_not_allowed\",\"message\":\"no\"}}".utf8))
         let blocked = await LarkyProbeService.probeRealtime(credentials: creds, transport: transport)
         #expect(blocked.exitCodeValue == CLIExitCode.configOrAuthError.rawValue)
@@ -50,7 +50,7 @@ struct TextNormalizerAndProbeTests {
             apiKey: "lky_12345678",
             source: .envFile
         )
-        transport.connectError = TransportError.connectionClosed("rejected")
+        transport.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
         transport.diagResponse = (500, Data("{\"error\":{\"message\":\"boom\"}}".utf8))
         let serverErr = await LarkyProbeService.probeRealtime(credentials: creds, transport: transport)
         #expect(serverErr.exitCodeValue == CLIExitCode.upstreamOrNetworkError.rawValue)

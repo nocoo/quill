@@ -210,7 +210,7 @@ public actor MaiRealtimeStreamClient {
     public func abort() async {
         phase = .closed
         outboundQueue.removeAll()
-        let err = TransportError.connectionClosed("cancelled")
+        let err = TransportError.connectionClosed(code: nil, reason: "cancelled")
         handshakeFailedError = handshakeFailedError ?? err
         resumeReadyWaiters(error: err)
         resumeDrainWaiters()

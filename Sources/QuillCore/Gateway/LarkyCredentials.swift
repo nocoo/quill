@@ -35,18 +35,31 @@ public protocol GoogleDecisionCredentialProviding: Sendable {
 }
 
 public enum MagpieProvidersParser {
-    public static func extractGoogleDecision(from data: Data) -> (baseURL: String, apiKey: String)? {
+    public static func findGoogleProvider(in data: Data) -> [String: Any]? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let providers = root["providers"] as? [[String: Any]] else {
             return nil
         }
-        guard let google = providers.first(where: {
+        return providers.first {
             ($0["id"] as? String)?.lowercased() == "google"
                 || ($0["preset"] as? String)?.lowercased() == "google"
-        }) else {
+        }
+    }
+
+    public static func extractGoogleSpeechKey(from data: Data) -> String? {
+        guard let google = findGoogleProvider(in: data),
+              let rawKey = google["key"] as? String else {
             return nil
         }
-        guard let rawKey = google["key"] as? String else { return nil }
+        let apiKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return apiKey.isEmpty ? nil : apiKey
+    }
+
+    public static func extractGoogleDecision(from data: Data) -> (baseURL: String, apiKey: String)? {
+        guard let google = findGoogleProvider(in: data),
+              let rawKey = google["key"] as? String else {
+            return nil
+        }
         let apiKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { return nil }
         let candidates = [google["decide"] as? String, google["gemini"] as? String]
@@ -54,7 +67,7 @@ public enum MagpieProvidersParser {
             let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? nil : trimmed
         }.first ?? QuillConfig.defaultGoogleDecisionBaseURL
-        guard (try? LarkyEndpointResolver.resolve(configuredURL)) != nil else { return nil }
+        guard (try? EndpointSafetyValidator.validateBaseURL(configuredURL)) != nil else { return nil }
         return (configuredURL, apiKey)
     }
 }

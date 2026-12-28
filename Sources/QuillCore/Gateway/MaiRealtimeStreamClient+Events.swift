@@ -76,7 +76,7 @@ extension MaiRealtimeStreamClient {
         if let itemID = json["item_id"] as? String {
             ledger.recordItemFailed(itemID: itemID, code: code)
         } else if phase == .connecting {
-            let err = TransportError.connectionClosed(lastError ?? code)
+            let err = TransportError.connectionClosed(code: nil, reason: lastError ?? code)
             handshakeFailedError = handshakeFailedError ?? err
             phase = .closed
             outboundQueue.removeAll()
@@ -125,7 +125,7 @@ extension MaiRealtimeStreamClient {
         if let err = handshakeFailedError { throw err }
         if phase != .connecting {
             if phase == .closed {
-                throw TransportError.connectionClosed(lastError ?? "cancelled")
+                throw TransportError.connectionClosed(code: nil, reason: lastError ?? "cancelled")
             }
             return
         }

@@ -190,7 +190,7 @@ struct AuditRegressionsTests {
 
         let client = MaiRealtimeStreamClient(config: cfg, transport: transport, warmPool: pool)
         try await client.start()
-        failingWS.sendError = TransportError.connectionClosed("broken")
+        failingWS.sendError = TransportError.connectionClosed(code: nil, reason: "broken")
         await client.appendPCM(Data(repeating: 7, count: 640))
         let res = await client.finish()
         if case .failed = res { #expect(Bool(true)) } else {
@@ -302,7 +302,7 @@ struct AuditRegressionsTests {
         #expect(engSplit == ["Hello world.", "Next one!", "End?"])
 
         let probeTransport = ScriptedRealtimeTransport()
-        probeTransport.connectError = TransportError.connectionClosed("rejected")
+        probeTransport.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
         probeTransport.diagResponse = (403, Data(#"{"error":{"code":"bad code with spaces!"}}"#.utf8))
         let creds = ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai", apiKey: "lky_1234", source: .envFile)
         let report = await LarkyProbeService.probeRealtime(credentials: creds, transport: probeTransport)

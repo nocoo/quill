@@ -7,6 +7,10 @@ public struct QuillPaths: Sendable, Equatable {
     public let historyFile: URL
     public let vocabularyFile: URL
     public let recordingsDirectory: URL
+    public let logsDirectory: URL
+    public let speechLogFile: URL
+    public let speechLogArchiveFile: URL
+    public let speechLogLockFile: URL
     public let isTestMode: Bool
 
     public init(configDirectory: URL, isTestMode: Bool, recordingsDirectory: URL? = nil) {
@@ -17,6 +21,11 @@ public struct QuillPaths: Sendable, Equatable {
         self.vocabularyFile = configDirectory.appendingPathComponent("vocabulary.json")
         self.recordingsDirectory = recordingsDirectory
             ?? configDirectory.appendingPathComponent("recordings", isDirectory: true)
+        let logsDir = configDirectory.appendingPathComponent("logs", isDirectory: true)
+        self.logsDirectory = logsDir
+        self.speechLogFile = logsDir.appendingPathComponent("speech.jsonl")
+        self.speechLogArchiveFile = logsDir.appendingPathComponent("speech.1.jsonl")
+        self.speechLogLockFile = logsDir.appendingPathComponent("speech.log.lock")
         self.isTestMode = isTestMode
     }
 
@@ -60,6 +69,10 @@ public struct QuillPaths: Sendable, Equatable {
 
     public func ensureRecordingsDirectoryExists() throws {
         try ensurePrivateDirectory(at: recordingsDirectory)
+    }
+
+    public func ensureLogsDirectoryExists() throws {
+        try ensurePrivateDirectory(at: logsDirectory)
     }
 
     private func ensurePrivateDirectory(at url: URL) throws {

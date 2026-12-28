@@ -326,7 +326,7 @@ struct RoundThreeRegressionsTests {
     @MainActor
     func probeHandshakeAndSkipWait() async throws {
         let keyProbe = ScriptedRealtimeTransport()
-        keyProbe.connectError = TransportError.connectionClosed("rejected")
+        keyProbe.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
         keyProbe.diagResponse = (403, Data(#"{"error":{"code":"lky_secret_123"}}"#.utf8))
         let creds = ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai", apiKey: "lky_secret_123", source: .envFile)
         let probeReport = await LarkyProbeService.probeRealtime(credentials: creds, transport: keyProbe)

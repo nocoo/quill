@@ -55,7 +55,7 @@ final class ScriptedRealtimeSession: RealtimeWebSocketSession, @unchecked Sendab
 
     func close(normal: Bool) {
         lock.withLock { closedNormal = normal }
-        failAll(TransportError.connectionClosed("closed"))
+        failAll(TransportError.connectionClosed(code: nil, reason: "closed"))
     }
 }
 
@@ -70,7 +70,7 @@ final class ScriptedRealtimeTransport: RealtimeWebSocketTransport, @unchecked Se
         timeoutSeconds: TimeInterval
     ) async throws -> any RealtimeWebSocketSession {
         if let connectError { throw connectError }
-        guard let session else { throw TransportError.connectionClosed("no session") }
+        guard let session else { throw TransportError.connectionClosed(code: nil, reason: "no session") }
         return session
     }
 
@@ -215,7 +215,7 @@ struct MaiRealtimeClientTests {
     @Test("client surfaces structured HTTP 403 ip_not_allowed and abort sends zero commits")
     func handshake403AndAbort() async throws {
         let transport = ScriptedRealtimeTransport()
-        transport.connectError = TransportError.connectionClosed("bad status")
+        transport.connectError = TransportError.connectionClosed(code: nil, reason: "bad status")
         transport.diagResponse = (
             statusCode: 403,
             body: Data("{\"error\":{\"code\":\"ip_not_allowed\",\"message\":\"blocked\"}}".utf8)

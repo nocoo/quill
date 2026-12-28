@@ -21,12 +21,21 @@ private final class URLSessionWebSocketWrapper: RealtimeWebSocketSession, @unche
     }
 
     func sendText(_ text: String) async throws {
-        try await task.send(.string(text))
+        do {
+            try await task.send(.string(text))
+        } catch {
+            throw mapSocketError(error)
+        }
     }
 
     func receiveText() async throws -> String {
         while true {
-            let message = try await task.receive()
+            let message: URLSessionWebSocketTask.Message
+            do {
+                message = try await task.receive()
+            } catch {
+                throw mapSocketError(error)
+            }
             switch message {
             case .string(let text):
                 return text
@@ -35,7 +44,7 @@ private final class URLSessionWebSocketWrapper: RealtimeWebSocketSession, @unche
                     return text
                 }
             @unknown default:
-                throw TransportError.connectionClosed("Unknown WebSocket message type")
+                throw TransportError.connectionClosed(code: nil, reason: "Unknown WebSocket message type")
             }
         }
     }
@@ -46,6 +55,15 @@ private final class URLSessionWebSocketWrapper: RealtimeWebSocketSession, @unche
         } else {
             task.cancel(with: .goingAway, reason: nil)
         }
+    }
+
+    private func mapSocketError(_ error: Error) -> TransportError {
+        let closeCode = task.closeCode
+        if closeCode != .invalid {
+            let reason = task.closeReason.flatMap { String(bytes: $0, encoding: .utf8) }
+            return .connectionClosed(code: closeCode.rawValue, reason: reason)
+        }
+        return EphemeralNetworkAdapter.mapTransportError(error)
     }
 }
 
@@ -72,9 +90,27 @@ public final class EphemeralNetworkAdapter: RealtimeWebSocketTransport, BatchHTT
         return request
     }
 
-    public init(isTestMode: Bool = false) {
+    public static func mapTransportError(_ error: Error) -> TransportError {
+        if let transportErr = error as? TransportError {
+            return transportErr
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut:
+                return .networkTimeout
+            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+                 .cannotConnectToHost, .dnsLookupFailed, .secureConnectionFailed,
+                 .serverCertificateUntrusted, .serverCertificateHasUnknownRoot:
+                return .networkUnreachable
+            default:
+                return .connectionClosed(code: nil, reason: urlError.localizedDescription)
+            }
+        }
+        return .connectionClosed(code: nil, reason: error.localizedDescription)
+    }
+
+    public init(isTestMode: Bool) {
         self.isTestMode = isTestMode
-        // Ephemeral configuration forbids URLCache, cookies, and credential disk persistence.
         self.session = URLSession(
             configuration: Self.makeEphemeralConfiguration(),
             delegate: delegate,
@@ -125,17 +161,21 @@ public final class EphemeralNetworkAdapter: RealtimeWebSocketTransport, BatchHTT
         var request = Self.makeRequest(url: url, headers: headers, timeoutSeconds: timeoutSeconds)
         request.httpMethod = "POST"
         request.httpBody = body
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw TransportError.invalidResponse
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw TransportError.invalidResponse
+            }
+            return (http.statusCode, data)
+        } catch {
+            throw Self.mapTransportError(error)
         }
-        return (http.statusCode, data)
     }
 
     private func ensureAllowedInCurrentMode(url: URL) throws {
         guard isTestMode else { return }
         let host = url.host?.lowercased() ?? ""
-        guard LarkyEndpointResolver.isLoopbackHost(host) else {
+        guard EndpointSafetyValidator.isLoopbackHost(host) else {
             throw TransportError.testModeBlocksExternalHost(host)
         }
     }
