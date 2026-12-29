@@ -360,7 +360,7 @@ struct SpeechFoundationTests {
             provider: .mai, stage: .handshake, kind: .quotaOrRateLimited, reason: .rateLimited, httpStatus: 429
         )
         testLogger.recordFailure(quotaErr, kind: .handshakeFailed, sessionToken: 1, latencyMs: 120)
-        testLogger.flushForTesting()
+        testLogger.flush()
         #expect(testLogger.recentEvents(limit: 10).count == 1)
         #expect(!FileManager.default.fileExists(atPath: testPaths.speechLogFile.path))
         #expect(testLogger.readPersistedTail(limit: 10).events.isEmpty)
@@ -380,7 +380,7 @@ struct SpeechFoundationTests {
                 latencyMs: 100 + idx
             ))
         }
-        diskLogger.flushForTesting()
+        diskLogger.flush()
         #expect(diskLogger.recentEvents(limit: 10).count == 5)
         #expect(FileManager.default.fileExists(atPath: diskPaths.speechLogFile.path))
         #expect(FileManager.default.fileExists(atPath: diskPaths.speechLogArchiveFile.path))

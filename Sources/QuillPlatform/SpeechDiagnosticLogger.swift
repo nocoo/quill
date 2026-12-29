@@ -86,7 +86,7 @@ public final class SpeechDiagnosticLogger: SpeechDiagnosticsSink, @unchecked Sen
         state.withLock { $0.droppedWriteCount }
     }
 
-    public func flushForTesting() {
+    public func flush() {
         writeQueue.sync {}
     }
 
