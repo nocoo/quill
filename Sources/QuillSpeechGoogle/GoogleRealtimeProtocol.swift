@@ -1,6 +1,40 @@
 import Foundation
 import QuillCore
 
+public struct GoogleRealtimeTiming: Sendable, Equatable {
+    public static let defaultCoalesceChunkBytes = 3_200 // 100ms @ 16kHz mono Int16LE
+
+    public let postActivityEndGraceMs: Int
+    public let interimFinalizationGraceMs: Int
+    public let silenceConfirmGraceMs: Int
+    public let coalesceChunkBytes: Int
+
+    public init(
+        postActivityEndGraceMs: Int = 250,
+        interimFinalizationGraceMs: Int = 1_500,
+        silenceConfirmGraceMs: Int = 150,
+        coalesceChunkBytes: Int = GoogleRealtimeTiming.defaultCoalesceChunkBytes
+    ) {
+        self.postActivityEndGraceMs = max(1, postActivityEndGraceMs)
+        self.interimFinalizationGraceMs = max(1, interimFinalizationGraceMs)
+        self.silenceConfirmGraceMs = max(1, silenceConfirmGraceMs)
+        self.coalesceChunkBytes = max(1, coalesceChunkBytes)
+    }
+
+    public static let `default` = GoogleRealtimeTiming()
+}
+
+public enum GoogleLivePhase: String, Sendable, Equatable {
+    case connecting
+    case ready
+    case starting
+    case streaming
+    case draining
+    case settled
+    case parked
+    case closed
+}
+
 public struct GoogleParsedServerFrame: Sendable, Equatable {
     public let isSetupComplete: Bool
     public let isGoAway: Bool
@@ -38,7 +72,23 @@ public enum GoogleRealtimeProtocol {
     public static let apiRevision = "2026-05-20"
     public static let maxVocabularyTerms = 1_000
 
-    public static func setupJSON(vocabulary: [String] = [], language: String? = nil) -> String {
+    public static func resolveLanguageCodes(language: String? = nil, languageHints: [String] = []) -> [String] {
+        var seen = Set<String>()
+        var codes: [String] = []
+        let candidates = languageHints.isEmpty ? (language.map { [$0] } ?? []) : languageHints
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+            codes.append(trimmed)
+        }
+        return codes
+    }
+
+    public static func setupJSON(
+        vocabulary: [String] = [],
+        language: String? = nil,
+        languageHints: [String] = []
+    ) -> String {
         // Lock VERBATIM mode so spoken phrases like "delete that" are never interpreted as voice edits.
         var transcription: [String: Any] = ["mode": "VERBATIM"]
         let normalized = SpeechVocabularyNormalizer.normalize(
@@ -48,8 +98,9 @@ public enum GoogleRealtimeProtocol {
         if !normalized.isEmpty {
             transcription["customVocabulary"] = normalized
         }
-        if let language, !language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            transcription["languageCodes"] = [language.trimmingCharacters(in: .whitespacesAndNewlines)]
+        let codes = resolveLanguageCodes(language: language, languageHints: languageHints)
+        if !codes.isEmpty {
+            transcription["languageCodes"] = codes
         }
         let payload: [String: Any] = [
             "setup": [

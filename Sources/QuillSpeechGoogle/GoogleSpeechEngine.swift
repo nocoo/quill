@@ -91,12 +91,16 @@ public struct GoogleSpeechEngine: SpeechProviderEngine, Sendable {
             terms: request.vocabulary,
             providerLimit: descriptor.maxVocabularyTerms
         )
+        let languageCodes = GoogleRealtimeProtocol.resolveLanguageCodes(
+            language: request.language,
+            languageHints: request.languageHints
+        )
         return SpeechWarmSessionKey(
             provider: id,
             normalizedOrigin: normalizedOrigin,
             routeKey: GoogleEndpointResolver.liveWSPath,
             apiKeyFingerprint: EndpointSafetyValidator.sha256Hex(request.apiKey),
-            language: request.language,
+            language: languageCodes.isEmpty ? nil : languageCodes.joined(separator: ","),
             vocabularyFingerprint: SpeechVocabularyNormalizer.fingerprint(of: normalizedVocab)
         )
     }
@@ -134,19 +138,14 @@ public struct GoogleSpeechEngine: SpeechProviderEngine, Sendable {
         do {
             try await reusable.sendText(GoogleRealtimeProtocol.setupJSON(
                 vocabulary: request.vocabulary,
-                language: request.language
+                language: request.language,
+                languageHints: request.languageHints
             ))
             let signal = await reusable.waitUntilReady(timeoutSeconds: request.handshakeTimeoutSeconds)
             guard signal == .ready else {
                 await reusable.close(normal: false)
                 throw mapWarmHandshakeSignal(signal)
             }
-            diagnostics?.record(SpeechDiagnosticEvent(
-                provider: id,
-                stage: .handshake,
-                severity: .info,
-                kind: .warmPoolPrewarmed
-            ))
             return reusable
         } catch {
             await reusable.close(normal: false)

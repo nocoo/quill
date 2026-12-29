@@ -187,4 +187,58 @@ struct GoogleFailureAndEdgeTests {
             Issue.record("expected connectionInterrupted on send drop")
         }
     }
+
+    @Test("coalesces 20ms PCM into 100ms wire frames, cleans CJK interim spacing, and deduplicates previews")
+    func pcmCoalescingInterimCleaningAndDedupe() async throws {
+        let setupBilingual = GoogleRealtimeProtocol.setupJSON(
+            vocabulary: ["Gemini"],
+            languageHints: ["cmn-Hans-CN", "en-US", "EN-US", " "]
+        )
+        let setupObj = try #require(JSONSerialization.jsonObject(with: Data(setupBilingual.utf8)) as? [String: Any])
+        let tx = try #require((setupObj["setup"] as? [String: Any])?["inputAudioTranscription"] as? [String: Any])
+        #expect((tx["languageCodes"] as? [String]) == ["cmn-Hans-CN", "en-US"])
+
+        let engine = GoogleSpeechEngine(timing: GoogleRealtimeTiming(
+            postActivityEndGraceMs: 25, interimFinalizationGraceMs: 50, silenceConfirmGraceMs: 20
+        ))
+        let transport = GoogleScriptedTransport()
+        let ws = GoogleScriptedSession(incoming: [#"{"setupComplete":{}}"#])
+        transport.session = ws
+        let box = GoogleMetricsBox()
+        let req = SpeechRealtimeRequest(
+            baseURL: GoogleEndpointResolver.productionBaseURL,
+            apiKey: "AIzaLiveTestKey1234",
+            languageHints: ["cmn-Hans-CN", "en-US"],
+            drainMaxMs: 120
+        )
+        let client = engine.makeRealtimeClient(context: SpeechRealtimeClientContext(
+            request: req, transport: transport, onPreview: { box.appendPreview($0) }, onMetrics: nil
+        ))
+        try await client.start()
+        try await client.waitUntilReady()
+
+        for _ in 0..<4 { await client.appendPCM(Data(repeating: 1, count: 640)) }
+        #expect(ws.sent.count == 1)
+
+        await client.appendPCM(Data(repeating: 1, count: 640))
+        #expect(ws.sent.count == 3)
+        #expect(ws.sent[1] == GoogleRealtimeProtocol.activityStartJSON())
+        #expect(ws.sent[2].contains("audio/pcm;rate=16000"))
+
+        await client.appendPCM(Data(repeating: 2, count: 3_200))
+        #expect(ws.sent.count == 4)
+
+        await client.appendPCM(Data(repeating: 3, count: 640))
+        #expect(ws.sent.count == 4)
+
+        ws.push(#"{"serverContent":{"interimInputTranscription":{"text":"它 的 延 迟"}}}"#)
+        ws.push(#"{"serverContent":{"interimInputTranscription":{"text":"它的延迟"}}}"#)
+        try? await Task.sleep(for: .milliseconds(15))
+        #expect(box.allPreviews() == [RealtimeTranscriptPreview(confirmed: "", hypothesis: "它的延迟")])
+
+        let res = await client.finish()
+        #expect(res == .usable(text: "它的延迟", completeness: .partial))
+        #expect(ws.sent.count == 6)
+        #expect(ws.sent[5] == GoogleRealtimeProtocol.activityEndJSON())
+    }
 }

@@ -5,7 +5,11 @@ import Testing
 
 @Suite("GoogleRealtimeClient")
 struct GoogleRealtimeClientTests {
-    private static let fastTiming = GoogleRealtimeTiming(postActivityEndGraceMs: 35, silenceConfirmGraceMs: 25)
+    private static let fastTiming = GoogleRealtimeTiming(
+        postActivityEndGraceMs: 35,
+        interimFinalizationGraceMs: 60,
+        silenceConfirmGraceMs: 25
+    )
 
     private static func makeEngine() -> GoogleSpeechEngine {
         GoogleSpeechEngine(timing: fastTiming)
@@ -132,26 +136,42 @@ struct GoogleRealtimeClientTests {
         #expect(sink.recentEvents(limit: 10).contains { $0.reason == .protocolAmbiguity })
     }
 
-    @Test("truth table: interim without final fails requestTimeout; silence without genComplete closes")
+    @Test("truth table: interim without final salvages cleaned partial; whitespace interim fails; silence closes")
     func truthTableInterimOnlyAndSilenceIsolation() async throws {
         let engine = Self.makeEngine()
         let transport = GoogleScriptedTransport()
+        let sink = InMemorySpeechDiagnosticsSink()
         let ws1 = GoogleScriptedSession(incoming: [#"{"setupComplete":{}}"#])
         transport.session = ws1
         let c1 = engine.makeRealtimeClient(context: SpeechRealtimeClientContext(
-            request: Self.makeRequest(), transport: transport
+            request: Self.makeRequest(), transport: transport, diagnostics: sink
         ))
         try await c1.start()
         try await c1.waitUntilReady()
         await c1.appendPCM(Data(repeating: 1, count: 640))
         let f1 = Task { await c1.finish() }
         try? await Task.sleep(for: .milliseconds(10))
-        ws1.push(#"{"serverContent":{"interimInputTranscription":{"text":"半句草稿"}}}"#)
+        ws1.push(#"{"serverContent":{"interimInputTranscription":{"text":"半句 草稿"}}}"#)
         ws1.push(#"{"voiceActivity":{"type":"ACTIVITY_END"}}"#)
-        if case .failed(let failure) = await f1.value {
+        #expect(await f1.value == .usable(text: "半句草稿", completeness: .partial))
+        #expect(sink.recentEvents(limit: 10).contains { $0.kind == .finishPartial && $0.reason == .drainTimeout })
+
+        let wsEmpty = GoogleScriptedSession(incoming: [#"{"setupComplete":{}}"#])
+        transport.session = wsEmpty
+        let cEmpty = engine.makeRealtimeClient(context: SpeechRealtimeClientContext(
+            request: Self.makeRequest(), transport: transport
+        ))
+        try await cEmpty.start()
+        try await cEmpty.waitUntilReady()
+        await cEmpty.appendPCM(Data(repeating: 1, count: 640))
+        let fEmpty = Task { await cEmpty.finish() }
+        try? await Task.sleep(for: .milliseconds(10))
+        wsEmpty.push(#"{"serverContent":{"interimInputTranscription":{"text":"   "}}}"#)
+        wsEmpty.push(#"{"voiceActivity":{"type":"ACTIVITY_END"}}"#)
+        if case .failed(let failure) = await fEmpty.value {
             #expect(failure.kind == .requestTimeout && failure.reason == .drainTimeout)
         } else {
-            Issue.record("expected requestTimeout when only interim arrived")
+            Issue.record("expected requestTimeout when only whitespace interim arrived")
         }
 
         let pool = SpeechWarmConnectionPool(transport: transport, isTestMode: false)

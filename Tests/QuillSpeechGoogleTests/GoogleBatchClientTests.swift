@@ -30,6 +30,7 @@ struct GoogleBatchClientTests {
         let req = SpeechBatchRequest(
             baseURL: GoogleEndpointResolver.productionBaseURL,
             apiKey: "AIzaBatchKey1234",
+            languageHints: ["cmn-Hans-CN", "en-US"],
             vocabulary: ["Quill", "quill", "Kubernetes"]
         )
         let client = GoogleSpeechEngine().makeBatchClient(
@@ -52,10 +53,13 @@ struct GoogleBatchClientTests {
         let txCfg = try #require(genCfg["transcription_config"] as? [String: Any])
         #expect(((txCfg["mode"] as? [String: Any])?["type"] as? String) == "verbatim")
         #expect((txCfg["custom_vocabulary"] as? [String]) == ["Quill", "Kubernetes"])
+        #expect((txCfg["language_codes"] as? [String]) == ["cmn-Hans-CN", "en-US"])
         #expect(sink.recentEvents(limit: 10).contains { $0.kind == .batchSucceeded })
 
         let noVocabData = GoogleBatchTranscribeClient.buildRequestBody(wavData: wav, vocabulary: [])
-        #expect(String(bytes: noVocabData, encoding: .utf8)?.contains("custom_vocabulary") == false)
+        let noVocabText = String(bytes: noVocabData, encoding: .utf8) ?? ""
+        #expect(!noVocabText.contains("custom_vocabulary"))
+        #expect(!noVocabText.contains("language_codes"))
     }
 
     @Test("accepts verified live silence fixture and rejects malformed or non-terminal envelopes")

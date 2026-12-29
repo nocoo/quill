@@ -75,8 +75,12 @@ public struct GoogleBatchTranscribeClient: BatchTranscriptionClient, Sendable {
             terms: request.vocabulary,
             providerLimit: Self.maxVocabularyTerms
         )
+        let languageCodes = GoogleRealtimeProtocol.resolveLanguageCodes(
+            language: request.language,
+            languageHints: request.languageHints
+        )
         let body = await Task.detached(priority: .userInitiated) {
-            Self.buildRequestBody(wavData: wavData, vocabulary: vocab)
+            Self.buildRequestBody(wavData: wavData, vocabulary: vocab, languageCodes: languageCodes)
         }.value
         let headers = [
             "Content-Type": "application/json",
@@ -101,7 +105,11 @@ public struct GoogleBatchTranscribeClient: BatchTranscriptionClient, Sendable {
         }
     }
 
-    public static func buildRequestBody(wavData: Data, vocabulary: [String]) -> Data {
+    public static func buildRequestBody(
+        wavData: Data,
+        vocabulary: [String],
+        languageCodes: [String] = []
+    ) -> Data {
         var transcriptionConfig: [String: Any] = [
             "mode": ["type": "verbatim"]
         ]
@@ -111,6 +119,10 @@ public struct GoogleBatchTranscribeClient: BatchTranscriptionClient, Sendable {
         )
         if !normalized.isEmpty {
             transcriptionConfig["custom_vocabulary"] = normalized
+        }
+        let resolvedCodes = GoogleRealtimeProtocol.resolveLanguageCodes(languageHints: languageCodes)
+        if !resolvedCodes.isEmpty {
+            transcriptionConfig["language_codes"] = resolvedCodes
         }
         let payload: [String: Any] = [
             "model": GoogleRealtimeProtocol.batchModelName,

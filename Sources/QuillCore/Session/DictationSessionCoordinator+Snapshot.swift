@@ -57,6 +57,7 @@ extension DictationSessionCoordinator {
         let request = SpeechRealtimeRequest(
             baseURL: snapshot.credentials.baseURL,
             apiKey: apiKey,
+            languageHints: snapshot.config.outputLanguage.speechLanguageHints,
             vocabulary: snapshot.effectiveVocabulary
         )
         let context = SpeechRealtimeClientContext(
@@ -135,6 +136,7 @@ extension DictationSessionCoordinator {
         let request = SpeechBatchRequest(
             baseURL: snapshot.credentials.baseURL,
             apiKey: apiKey,
+            languageHints: snapshot.config.outputLanguage.speechLanguageHints,
             vocabulary: snapshot.effectiveVocabulary
         )
         return engine.makeBatchClient(

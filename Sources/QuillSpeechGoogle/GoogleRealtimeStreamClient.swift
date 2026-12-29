@@ -1,29 +1,6 @@
 import Foundation
 import QuillCore
 
-public struct GoogleRealtimeTiming: Sendable, Equatable {
-    public let postActivityEndGraceMs: Int
-    public let silenceConfirmGraceMs: Int
-
-    public init(postActivityEndGraceMs: Int = 250, silenceConfirmGraceMs: Int = 150) {
-        self.postActivityEndGraceMs = max(1, postActivityEndGraceMs)
-        self.silenceConfirmGraceMs = max(1, silenceConfirmGraceMs)
-    }
-
-    public static let `default` = GoogleRealtimeTiming()
-}
-
-public enum GoogleLivePhase: String, Sendable, Equatable {
-    case connecting
-    case ready
-    case starting
-    case streaming
-    case draining
-    case settled
-    case parked
-    case closed
-}
-
 public actor GoogleRealtimeStreamClient: RealtimeDictationClient {
     public static let maxOutboundBytes = 640_000
 
@@ -34,6 +11,7 @@ public actor GoogleRealtimeStreamClient: RealtimeDictationClient {
 
     enum GraceTimerKind: Equatable {
         case postActivityEnd
+        case interimFinalization
         case silenceConfirm
     }
 
@@ -41,6 +19,7 @@ public actor GoogleRealtimeStreamClient: RealtimeDictationClient {
         case immediate
         case frameReceived
         case postActivityEndGraceExpired
+        case interimFinalizationGraceExpired
         case silenceConfirmExpired
         case drainDeadline
         case transportFailed
@@ -70,6 +49,7 @@ public actor GoogleRealtimeStreamClient: RealtimeDictationClient {
 
     var outboundQueue: [OutboundCommand] = []
     var outboundQueuedBytes = 0
+    var pcmCoalesceBuffer = Data()
     var isDrainingOutbound = false
     var outboundIdleWaiters: [CheckedContinuation<Void, Never>] = []
     var readyWaiters: [CheckedContinuation<Void, Error>] = []
@@ -155,13 +135,12 @@ public actor GoogleRealtimeStreamClient: RealtimeDictationClient {
         guard phase == .connecting || phase == .ready || phase == .starting || phase == .streaming else {
             return
         }
-        if outboundQueuedBytes + data.count > Self.maxOutboundBytes {
+        if outboundQueuedBytes + pcmCoalesceBuffer.count + data.count > Self.maxOutboundBytes {
             markBufferOverflow()
             return
         }
-        outboundQueuedBytes += data.count
-        outboundQueue.append(.append(data))
-        if phase == .ready || phase == .starting || phase == .streaming {
+        enqueueCoalescedPCM(data)
+        if !outboundQueue.isEmpty, phase == .ready || phase == .starting || phase == .streaming {
             await drainOutboundQueue()
         }
     }
@@ -180,6 +159,7 @@ public actor GoogleRealtimeStreamClient: RealtimeDictationClient {
         if let early = await prepareForFinish() {
             return early
         }
+        flushCoalescedPCM()
         await drainOutboundQueue()
         await waitUntilOutboundIdle()
 
@@ -256,7 +236,8 @@ extension GoogleRealtimeStreamClient {
         do {
             let setup = GoogleRealtimeProtocol.setupJSON(
                 vocabulary: request.vocabulary,
-                language: request.language
+                language: request.language,
+                languageHints: request.languageHints
             )
             try await ws.sendText(setup)
         } catch {
@@ -341,6 +322,30 @@ extension GoogleRealtimeStreamClient {
         ))
         recordFinishDiagnostic(decision.result, latencyMs: finishMs)
         await cleanup(normal: true, canPark: decision.canPark)
+    }
+
+    func enqueueCoalescedPCM(_ data: Data) {
+        let target = timing.coalesceChunkBytes
+        if pcmCoalesceBuffer.isEmpty && data.count == target {
+            outboundQueuedBytes += data.count
+            outboundQueue.append(.append(data))
+            return
+        }
+        pcmCoalesceBuffer.append(data)
+        while pcmCoalesceBuffer.count >= target {
+            let chunk = Data(pcmCoalesceBuffer.prefix(target))
+            pcmCoalesceBuffer.removeFirst(target)
+            outboundQueuedBytes += chunk.count
+            outboundQueue.append(.append(chunk))
+        }
+    }
+
+    func flushCoalescedPCM() {
+        guard !pcmCoalesceBuffer.isEmpty else { return }
+        let tail = pcmCoalesceBuffer
+        pcmCoalesceBuffer.removeAll(keepingCapacity: false)
+        outboundQueuedBytes += tail.count
+        outboundQueue.append(.append(tail))
     }
 
     func markSessionReady() async {

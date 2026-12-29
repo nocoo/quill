@@ -87,6 +87,10 @@ public actor SpeechWarmConnectionPool {
         if inFlightKey == key, inFlightTask != nil {
             return
         }
+        if activePoolKey == key,
+           activeLeases.values.contains(where: { $0.lease.key == key && !$0.invalidatedForParking }) {
+            return
+        }
         invalidate()
         startSingleFlight(engine: engine, request: request, key: key)
     }
@@ -202,18 +206,24 @@ public actor SpeechWarmConnectionPool {
         inFlightKey = nil
         let waiters = inFlightWaiters
         inFlightWaiters.removeAll()
-        if let first = waiters.first, let session {
+        guard let session else {
+            for waiter in waiters {
+                waiter.continuation.resume(returning: nil)
+            }
+            emitStatus(.cold)
+            return
+        }
+        diagnostics?.record(SpeechDiagnosticEvent(
+            provider: key.provider,
+            stage: .handshake,
+            severity: .info,
+            kind: .warmPoolPrewarmed
+        ))
+        if let first = waiters.first {
             first.continuation.resume(returning: session)
             for extra in waiters.dropFirst() {
                 extra.continuation.resume(returning: nil)
             }
-            return
-        }
-        for waiter in waiters {
-            waiter.continuation.resume(returning: nil)
-        }
-        guard let session else {
-            emitStatus(.cold)
             return
         }
         guard await session.canPark(at: clock.nowSeconds()), generation == slotGeneration else {
@@ -222,12 +232,6 @@ public actor SpeechWarmConnectionPool {
             return
         }
         await parkSession(session, generation: generation)
-        diagnostics?.record(SpeechDiagnosticEvent(
-            provider: key.provider,
-            stage: .handshake,
-            severity: .info,
-            kind: .warmPoolPrewarmed
-        ))
     }
 
     private func takeReadyCandidate(for key: SpeechWarmSessionKey) async -> SpeechReusableSession? {

@@ -118,6 +118,7 @@ public struct SpeechRealtimeRequest: Sendable, Equatable {
     public let baseURL: String
     public let apiKey: String
     public let language: String?
+    public let languageHints: [String]
     public let vocabulary: [String]
     public let handshakeTimeoutSeconds: TimeInterval
     public let drainMaxMs: Int
@@ -126,6 +127,7 @@ public struct SpeechRealtimeRequest: Sendable, Equatable {
         baseURL: String,
         apiKey: String,
         language: String? = nil,
+        languageHints: [String] = [],
         vocabulary: [String] = [],
         handshakeTimeoutSeconds: TimeInterval = 6.0,
         drainMaxMs: Int = 3_500
@@ -133,6 +135,7 @@ public struct SpeechRealtimeRequest: Sendable, Equatable {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.language = language
+        self.languageHints = languageHints
         self.vocabulary = vocabulary
         self.handshakeTimeoutSeconds = handshakeTimeoutSeconds
         self.drainMaxMs = drainMaxMs
@@ -143,6 +146,7 @@ public struct SpeechBatchRequest: Sendable, Equatable {
     public let baseURL: String
     public let apiKey: String
     public let language: String?
+    public let languageHints: [String]
     public let vocabulary: [String]
     public let timeoutSeconds: TimeInterval
 
@@ -150,12 +154,14 @@ public struct SpeechBatchRequest: Sendable, Equatable {
         baseURL: String,
         apiKey: String,
         language: String? = nil,
+        languageHints: [String] = [],
         vocabulary: [String] = [],
         timeoutSeconds: TimeInterval = 10.0
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.language = language
+        self.languageHints = languageHints
         self.vocabulary = vocabulary
         self.timeoutSeconds = timeoutSeconds
     }

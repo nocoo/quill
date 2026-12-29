@@ -120,6 +120,7 @@ extension AppDelegate {
         let request = SpeechRealtimeRequest(
             baseURL: creds.baseURL,
             apiKey: apiKey,
+            languageHints: cfg.outputLanguage.speechLanguageHints,
             vocabulary: normalized
         )
         Task { await pool.prewarm(engine: engine, request: request) }
@@ -201,6 +202,7 @@ extension AppDelegate {
             request: SpeechBatchRequest(
                 baseURL: creds.baseURL,
                 apiKey: apiKey,
+                languageHints: payload.config.outputLanguage.speechLanguageHints,
                 vocabulary: normalizedVocab
             ),
             transport: runtime.transport,

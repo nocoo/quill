@@ -172,6 +172,13 @@ public enum OutputLanguage: String, Codable, Sendable, Equatable, CaseIterable {
         case .chinese: "ZH"
         }
     }
+
+    public var speechLanguageHints: [String] {
+        switch self {
+        case .auto, .chinese: ["cmn-Hans-CN", "en-US"]
+        case .english: ["en-US"]
+        }
+    }
 }
 
 public struct QuillConfig: Codable, Sendable, Equatable {

@@ -155,12 +155,6 @@ public struct MAISpeechEngine: SpeechCredentialEditableEngine, Sendable {
                     reason: reason
                 )
             }
-            diagnostics?.record(SpeechDiagnosticEvent(
-                provider: id,
-                stage: .handshake,
-                severity: .info,
-                kind: .warmPoolPrewarmed
-            ))
             return reusable
         } catch {
             await reusable.close(normal: false)

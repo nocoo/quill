@@ -101,21 +101,27 @@ struct GoogleEndpointAndEngineTests {
         let req1 = SpeechRealtimeRequest(
             baseURL: GoogleEndpointResolver.productionBaseURL,
             apiKey: "AIzaSecret1",
+            languageHints: OutputLanguage.auto.speechLanguageHints,
             vocabulary: ["Quill", "quill", " Kubernetes "]
         )
         let req2 = SpeechRealtimeRequest(
             baseURL: GoogleEndpointResolver.productionBaseURL,
             apiKey: "AIzaSecret1",
+            languageHints: OutputLanguage.chinese.speechLanguageHints,
             vocabulary: ["Quill", "Kubernetes"]
         )
         let req3 = SpeechRealtimeRequest(
             baseURL: GoogleEndpointResolver.productionBaseURL,
             apiKey: "AIzaSecret1",
-            vocabulary: ["Different"]
+            languageHints: OutputLanguage.english.speechLanguageHints,
+            vocabulary: ["Quill", "Kubernetes"]
         )
         let key1 = engine.warmSessionKey(for: req1)
         let key2 = engine.warmSessionKey(for: req2)
         let key3 = engine.warmSessionKey(for: req3)
+        #expect(OutputLanguage.auto.speechLanguageHints == ["cmn-Hans-CN", "en-US"])
+        #expect(OutputLanguage.chinese.speechLanguageHints == ["cmn-Hans-CN", "en-US"])
+        #expect(OutputLanguage.english.speechLanguageHints == ["en-US"])
         #expect(key1 == key2)
         #expect(key1 != key3)
         #expect(!key1.apiKeyFingerprint.contains("AIzaSecret1"))

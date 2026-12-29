@@ -356,4 +356,37 @@ struct SpeechWarmPoolConcurrencyTests {
         await disabled.prewarm(engine: engine, request: req)
         #expect(await disabled.acquireTurn(engine: engine, request: req) == nil)
     }
+
+    @Test("same-key prewarm during active lease is a no-op and prewarm logs once")
+    func sameKeyPrewarmDuringActiveLeaseDoesNotInvalidate() async {
+        let ws1 = ScriptedRealtimeSession(incoming: ["ready"])
+        let ws2 = ScriptedRealtimeSession(incoming: ["ready"])
+        let transport = QueuedRealtimeTransport([ws1, ws2])
+        let sink = InMemorySpeechDiagnosticsSink()
+        let engine = PoolTestEngine(id: SpeechProviderID(staticValidated: "google"))
+        let req = SpeechRealtimeRequest(baseURL: "https://google.test", apiKey: "k-same")
+        let pool = SpeechWarmConnectionPool(transport: transport, isTestMode: false, diagnostics: sink)
+
+        await pool.prewarm(engine: engine, request: req)
+        try? await Task.sleep(nanoseconds: 35_000_000)
+        #expect(await pool.hasReadySlot)
+        #expect(engine.totalOpens == 1)
+        #expect(sink.recentEvents(limit: 20).filter { $0.kind == .warmPoolPrewarmed }.count == 1)
+
+        let active = await pool.acquireTurn(engine: engine, request: req)
+        #expect(active != nil)
+        #expect(!(await pool.hasReadySlot))
+
+        // Calling prewarm with the same key while a turn is active must NOT invalidate or open ws2.
+        await pool.prewarm(engine: engine, request: req)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        #expect(engine.totalOpens == 1)
+        #expect(!(await pool.hasReadySlot))
+
+        if let lease = active?.lease {
+            await pool.returnLease(lease, reusable: true)
+        }
+        #expect(await pool.hasReadySlot)
+        #expect(ws1.closedNormal == nil)
+    }
 }
