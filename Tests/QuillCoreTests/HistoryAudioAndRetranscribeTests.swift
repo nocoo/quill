@@ -133,11 +133,11 @@ struct HistoryAudioAndRetranscribeTests {
         let failed = await DualEnginePostProcessor.retranscribeHistoryEntry(
             base,
             wavData: wav,
-            batchClient: HistoryBatchStub(result: .failed("HTTP 500")),
+            batchClient: HistoryBatchStub(result: .failed(makeStubFailure(stage: .batch, kind: .upstreamServerError))),
             postProcessor: nil,
             config: QuillConfig(llmEnabled: true)
         )
-        #expect(failed.updatedEntry == nil && failed.errorMessage?.contains("HTTP 500") == true)
+        #expect(failed.updatedEntry == nil && failed.errorMessage?.contains("服务暂时异常") == true)
 
         let empty = await DualEnginePostProcessor.retranscribeHistoryEntry(
             base,

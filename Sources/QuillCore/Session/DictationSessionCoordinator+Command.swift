@@ -39,13 +39,18 @@ extension DictationSessionCoordinator {
         guard let ctx = activeCommandContext else {
             return .deniedNoWrite(.cancelled)
         }
-        let config = configProvider()
+        let snap = snapshot(forToken: token)
+        let config = snap?.config ?? configProvider()
         let rtClean = rtText.map(TextNormalizer.cleanRealtimeOutput) ?? ""
         let batchClean = batchText.map(TextNormalizer.cleanRealtimeOutput) ?? ""
         guard !rtClean.isEmpty || !batchClean.isEmpty else {
-            resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: "未检测到清晰指令", tone: .info, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
+            if let alert = arbitrateSessionWarning(forToken: token, allowMinorFailures: true),
+               let msg = alert.islandMessage {
+                let res = cancelCommandFeedback(msg, tone: alert.tone)
+                onSpeechAlert?(alert)
+                return res
+            }
+            return cancelCommandFeedback("未检测到清晰指令", tone: .info)
         }
         guard config.llmEnabled, let postProcessor else {
             return cancelCommandFeedback("指令模式需要启用本机精校", tone: .warning)
@@ -54,8 +59,8 @@ extension DictationSessionCoordinator {
             instructionRT: rtClean.isEmpty ? nil : rtClean,
             instructionBatch: batchClean.isEmpty ? nil : batchClean,
             selectedText: ctx.selectedText,
-            vocabulary: vocabularyProvider?() ?? [],
-            mappings: vocabularyMappingsProvider?() ?? [],
+            vocabulary: snap?.effectiveVocabulary ?? (vocabularyProvider?() ?? []),
+            mappings: snap?.vocabularyMappings ?? (vocabularyMappingsProvider?() ?? []),
             isExplicitCommand: ctx.isExplicitCommand
         )
         let res = await postProcessor.executeCommand(input, config: config)
@@ -68,8 +73,11 @@ extension DictationSessionCoordinator {
             let msg = res.failureReason.map { "指令执行失败（\($0)）· 已保留原选区" } ?? "指令执行失败 · 已保留原选区"
             return cancelCommandFeedback(msg, tone: .error)
         }
+        let providerID = snap?.providerID ?? config.speechProvider
         let trace = SessionHistoryTrace(
             engineMode: activeEngineMode ?? config.engineMode,
+            realtimeProvider: rtClean.isEmpty ? nil : providerID,
+            batchProvider: batchClean.isEmpty ? nil : providerID,
             kind: .command,
             strategyLabel: label,
             realtimeText: rtClean.isEmpty ? nil : rtClean,
@@ -144,9 +152,10 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         let audioData = takeSessionAudio(forToken: token)
+        let alert = arbitrateSessionWarning(forToken: token, allowMinorFailures: false)
         resetActiveSessionState()
         recordSessionHistory(finalText: resultText, outcome: outcome, trace: trace, audioData: audioData)
-        presentInsertionFeedback(outcome: outcome, text: resultText, partialWarning: false)
+        presentInsertionFeedback(outcome: outcome, text: resultText, partialWarning: false, nonBlockingAlert: alert)
         return outcome
     }
 }

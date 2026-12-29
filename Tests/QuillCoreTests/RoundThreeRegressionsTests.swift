@@ -120,14 +120,6 @@ struct RoundThreeRegressionsTests {
         func abort() async {}
     }
 
-    private struct Creds: LarkyCredentialProviding {
-        func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-            ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: "lky_ok", source: .envFile)
-        }
-        func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-        func deleteKey(forOrigin origin: String) throws {}
-    }
-
     @Test("pasteboard retry preserves backup after clear failure and avoids external overwrite")
     func pasteboardRetryAndTakeover() {
         let pbBackend = RetryRestoreBackend()
@@ -226,11 +218,12 @@ struct RoundThreeRegressionsTests {
             },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in
+            engineRegistry: makeRealtimeRegistry { _ in
                 SlowHybridRT(started: started, gate: gate)
             },
-            postProcessor: counter,
-            credentialProvider: Creds()
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            postProcessor: counter
         )
         coord.onHotwordsExtracted = { _ in }
         coord.handleShortcutEvent(.uiStartTap)
@@ -259,8 +252,9 @@ struct RoundThreeRegressionsTests {
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: false, activationMode: .toggle) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in InstantRT() },
-            credentialProvider: Creds()
+            engineRegistry: makeRealtimeRegistry { _ in InstantRT() },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
         coord.beginPendingInsertion()
         #expect(coord.activeInsertionCount == 1)
@@ -268,6 +262,7 @@ struct RoundThreeRegressionsTests {
         #expect(coord.activeInsertionCount == 0)
         let stalePending = DictationSessionCoordinator.PendingSkipWaitCommit(
             token: 999,
+            providerID: .mai,
             text: "Stale",
             captured: snap,
             rtMetrics: nil,
@@ -322,34 +317,9 @@ struct RoundThreeRegressionsTests {
         #expect(clearOut == .heldHistoryOversizedClipboard && clearLog.count == 1 && clearFailPB.pb.text == "OLD")
     }
 
-    @Test("probe scrubs exact key error code, handshake preserves error, and skip-wait honors pre-claim")
+    @Test("skip-wait honors pre-claimed insert token")
     @MainActor
-    func probeHandshakeAndSkipWait() async throws {
-        let keyProbe = ScriptedRealtimeTransport()
-        keyProbe.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
-        keyProbe.diagResponse = (403, Data(#"{"error":{"code":"lky_secret_123"}}"#.utf8))
-        let creds = ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai", apiKey: "lky_secret_123", source: .envFile)
-        let probeReport = await LarkyProbeService.probeRealtime(credentials: creds, transport: keyProbe)
-        #expect(probeReport.maiRealtime.errorCode == "http_403")
-
-        let rejWS = ScriptedRealtimeSession(incoming: [
-            #"{"type":"error","error":{"code":"bad_auth","message":"denied"}}"#
-        ])
-        let rejTransport = ScriptedRealtimeTransport()
-        rejTransport.session = rejWS
-        let rtClient = MaiRealtimeStreamClient(
-            config: MaiRealtimeConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_x", drainMaxMs: 200),
-            transport: rejTransport
-        )
-        try await rtClient.start()
-        try? await Task.sleep(nanoseconds: 25_000_000)
-        let rejRes = await rtClient.finish()
-        if case .failed(let msg) = rejRes {
-            #expect(msg.contains("bad_auth"))
-        } else {
-            Issue.record("Expected handshake error, got \(rejRes)")
-        }
-
+    func skipWaitHonorsPreClaim() {
         let pbBackend = RetryRestoreBackend()
         let snap = pbBackend.liveSnapshot()
         let coord = DictationSessionCoordinator(
@@ -357,8 +327,9 @@ struct RoundThreeRegressionsTests {
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: false, activationMode: .toggle) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in InstantRT() },
-            credentialProvider: Creds()
+            engineRegistry: makeRealtimeRegistry { _ in InstantRT() },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
         coord.handleShortcutEvent(.uiStartTap)
         coord.islandVM.preview = RealtimeTranscriptPreview(confirmed: "Hi", hypothesis: "")

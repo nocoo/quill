@@ -126,8 +126,8 @@ struct OverviewServices: View {
 
     private var realtime: String {
         guard let report = vm.probeReport else { return vm.warmStatusState.title }
-        guard report.isRealtimeOK else { return report.maiRealtime.errorCode ?? "连接失败" }
-        return report.maiRealtime.latencyMs.map { "\($0) ms" } ?? "可用"
+        guard report.isRealtimeOK else { return report.realtime.errorCode ?? "连接失败" }
+        return report.realtime.latencyMs.map { "\($0) ms" } ?? "可用"
     }
 
     private var realtimeColor: Color {
@@ -137,6 +137,7 @@ struct OverviewServices: View {
 
     private var gatewayDetail: String {
         let timeout = Double(vm.config.llmTimeoutMs) / 1_000
-        return "\(vm.larkyKeyStatus) · \(vm.config.hybridMergeStrategy.title) · 超时 \(timeout.formatted()) s"
+        return "\(vm.activeProviderShortName) · \(vm.activeProviderCredentialStatus)"
+            + " · \(vm.config.hybridMergeStrategy.title) · 超时 \(timeout.formatted()) s"
     }
 }

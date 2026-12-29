@@ -35,6 +35,17 @@ if [ "$FILES" -eq 0 ] || [ "$L_TOT" -eq 0 ] || [ "$F_TOT" -eq 0 ] || [ "$R_TOT" 
     exit 1
 fi
 
+REQUIRED_TARGETS=("ObjCAudioExceptionBridge" "QuillCore" "QuillSpeechMAI" "QuillPlatform")
+for target in "${REQUIRED_TARGETS[@]}"; do
+    count="$(jq -r --arg re "$EXCLUDE_REGEX" --arg t "/Sources/${target}/" '
+        [.data[0].files[] | select(.filename | test($re) | not) | select(.filename | contains($t))] | length
+    ' "$CODECOV_JSON")"
+    if [ "$count" -eq 0 ]; then
+        echo "Coverage report missing required target denominator: ${target}" >&2
+        exit 1
+    fi
+done
+
 L_PCT="$(awk -v c="$L_COV" -v t="$L_TOT" 'BEGIN { printf "%.2f", (c / t) * 100 }')"
 F_PCT="$(awk -v c="$F_COV" -v t="$F_TOT" 'BEGIN { printf "%.2f", (c / t) * 100 }')"
 R_PCT="$(awk -v c="$R_COV" -v t="$R_TOT" 'BEGIN { printf "%.2f", (c / t) * 100 }')"

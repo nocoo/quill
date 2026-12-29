@@ -48,14 +48,6 @@ struct HistoryProcStub: TranscriptPostProcessor {
     }
 }
 
-struct HistoryCredsStub: LarkyCredentialProviding {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
-    }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
 struct HistoryTriggerExecStub: TriggerCommandExecuting {
     let result: TriggerCommandResult
     func execute(rule: TriggerWordRule, payload: String) async -> TriggerCommandResult { result }

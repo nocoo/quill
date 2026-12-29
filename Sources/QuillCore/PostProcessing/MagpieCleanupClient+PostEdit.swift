@@ -266,8 +266,8 @@ extension MagpieCleanupClient {
         let finalLine = request.editedText == request.originalText ? "(unchanged)" : request.editedText
         var lines = [
             "Dictation Pipeline Trace:",
-            "[1] Streaming ASR (MAI-2-RT): \(rtLine)",
-            "[2] Batch ASR (MAI-2.5):      \(batchLine)",
+            "[1] Streaming ASR:            \(rtLine)",
+            "[2] Batch ASR:                \(batchLine)",
             "[3] LLM Cleaned (Inserted):   \(request.originalText)",
             "[4] User Post-Edit Final:     \(finalLine)"
         ]

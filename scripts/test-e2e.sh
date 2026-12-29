@@ -79,7 +79,7 @@ probe_json="$(run_isolated probe --json 2>&1)"
 rc_probe_missing=$?
 set -e
 test "$rc_probe_missing" -eq 2
-printf '%s' "$probe_json" | jq -e '.ok == false and .command == "probe" and .data.maiBatch25.status == "skipped" and .data.fastLlm.status == "skipped"' >/dev/null
+printf '%s' "$probe_json" | jq -e '.ok == false and .command == "probe" and .data.provider == "mai" and .data.batch.status == "skipped" and .data.fastLlm.status == "skipped" and (.data.userGuidance | length > 0)' >/dev/null
 
 set +e
 run_isolated doctor --strict --json >/dev/null 2>&1

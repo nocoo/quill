@@ -184,6 +184,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
     public static let defaultAutoStopSilenceSeconds = 3.0
 
     public var schemaVersion: Int
+    public var speechProvider: SpeechProviderID
     public var larkyBaseURL: String
     public var engineMode: EngineMode
     public var hybridMergeStrategy: HybridMergeStrategy
@@ -213,6 +214,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
 
     public init(
         schemaVersion: Int = QuillConfig.currentSchemaVersion,
+        speechProvider: SpeechProviderID = .defaultID,
         larkyBaseURL: String = QuillConfig.defaultLarkyBaseURL,
         engineMode: EngineMode = .hybrid,
         hybridMergeStrategy: HybridMergeStrategy = .llmMerge,
@@ -241,6 +243,7 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         remoteButtonBindings: [RemoteButtonBinding] = []
     ) {
         self.schemaVersion = schemaVersion
+        self.speechProvider = speechProvider
         self.larkyBaseURL = larkyBaseURL
         self.engineMode = engineMode
         self.hybridMergeStrategy = hybridMergeStrategy
@@ -273,6 +276,8 @@ public struct QuillConfig: Codable, Sendable, Equatable {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         let def = QuillConfig()
         schemaVersion = try box.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? def.schemaVersion
+        speechProvider = try box.decodeIfPresent(SpeechProviderID.self, forKey: .speechProvider)
+            ?? def.speechProvider
         larkyBaseURL = try box.decodeIfPresent(String.self, forKey: .larkyBaseURL) ?? def.larkyBaseURL
         let rawMode = try box.decodeIfPresent(String.self, forKey: .engineMode)
         engineMode = rawMode.map { EngineMode(rawValue: $0) ?? .hybrid } ?? def.engineMode

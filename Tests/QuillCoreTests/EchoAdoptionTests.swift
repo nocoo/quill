@@ -411,24 +411,18 @@ struct EchoAdoptionTests {
             shouldSuspend: true
         )
         let rtClient = SlowRTClient(result: .usable(text: "输出为英文，三点开会", completeness: .complete))
-        final class Creds: LarkyCredentialProviding, @unchecked Sendable {
-            func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-                ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: "lky_ok", source: .envFile)
-            }
-            func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-            func deleteKey(forOrigin origin: String) throws {}
-        }
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: true, outputLanguage: .english) },
             snapshotProvider: { backend.liveSnapshot() },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, onPreview in
-                onPreview(RealtimeTranscriptPreview(confirmed: "输出为英文，三点开会", hypothesis: ""))
+            engineRegistry: makeRealtimeRegistry { context in
+                context.onPreview(RealtimeTranscriptPreview(confirmed: "输出为英文，三点开会", hypothesis: ""))
                 return rtClient
             },
-            postProcessor: proc,
-            credentialProvider: Creds()
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            postProcessor: proc
         )
         _ = coordinator.handleShortcutEvent(.uiStartTap)
         try? await Task.sleep(nanoseconds: 20_000_000)

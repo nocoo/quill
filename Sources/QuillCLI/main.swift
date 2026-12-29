@@ -3,10 +3,15 @@ import AVFoundation
 import Foundation
 import QuillCore
 import QuillPlatform
+import QuillSpeechMAI
 
 let paths = QuillPaths.resolve()
 let store = FileLockAndAtomicStore(paths: paths)
-let credStore = LarkyCredentialStore(isTestMode: paths.isTestMode)
+let speechRegistry = SpeechEngineRegistry.makeValidated([
+    MAISpeechEngine()
+])
+let credentialSources = LocalSpeechCredentialSources(isTestMode: paths.isTestMode)
+let diagnostics = SpeechDiagnosticLogger(paths: paths)
 
 let runner = CLIRunner(
     configStore: store,
@@ -25,37 +30,85 @@ let runner = CLIRunner(
             attribution: .cliHostTerminal
         )
     },
+    allowedProviders: Set(speechRegistry.registeredIDs),
     probeHandler: { config in
         final class Box: @unchecked Sendable {
             private let lock = NSLock()
-            private var stored: LarkyProbeReport?
-            func set(_ report: LarkyProbeReport) { lock.withLock { stored = report } }
-            func get() -> LarkyProbeReport? { lock.withLock { stored } }
+            private var stored: SpeechProbeReport?
+            func set(_ report: SpeechProbeReport) { lock.withLock { stored = report } }
+            func get() -> SpeechProbeReport? { lock.withLock { stored } }
         }
         let box = Box()
         let sem = DispatchSemaphore(value: 0)
-        let creds = credStore.resolve(preferredBaseURL: config.larkyBaseURL)
+        guard let engine = speechRegistry.engine(for: config.speechProvider) else {
+            let failure = SpeechFailure(
+                provider: config.speechProvider,
+                stage: .probe,
+                kind: .unknownProvider,
+                reason: .unregisteredProvider
+            )
+            diagnostics.recordFailure(failure, kind: .probeFailed)
+            let alert = SpeechErrorPresenter.present(
+                failure: failure,
+                context: SpeechErrorPresentationContext(providerName: config.speechProvider.rawValue)
+            )
+            return SpeechProbeReport(
+                provider: config.speechProvider,
+                gatewayOrigin: "unregistered",
+                keySource: CredentialSource.unset.rawValue,
+                maskedKey: "unset",
+                realtime: ProbeCheckResult(
+                    status: "error",
+                    errorCode: "unknown_provider",
+                    message: alert.detailGuidance
+                ),
+                failureKind: .unknownProvider,
+                userGuidance: alert.detailGuidance,
+                exitCodeValue: CLIExitCode.configOrAuthError.rawValue
+            )
+        }
+        let creds = engine.resolveCredentials(from: credentialSources, config: config)
         let network = EphemeralNetworkAdapter(isTestMode: paths.isTestMode)
         let probeTask = Task {
-            let report = await LarkyProbeService.probeRealtime(credentials: creds, transport: network)
+            let report = await engine.probeRealtime(
+                credentials: creds,
+                transport: network,
+                diagnostics: diagnostics,
+                timeoutSeconds: 6.0
+            )
             box.set(report)
             sem.signal()
         }
         if sem.wait(timeout: .now() + 10.0) == .timedOut {
             probeTask.cancel()
-            return LarkyProbeReport(
+            let failure = SpeechFailure(
+                provider: engine.id,
+                stage: .probe,
+                kind: .handshakeTimeout,
+                reason: .handshakeTimeout
+            )
+            let alert = SpeechErrorPresenter.present(
+                failure: failure,
+                context: SpeechErrorPresentationContext(providerName: engine.descriptor.shortName)
+            )
+            return SpeechProbeReport(
+                provider: engine.id,
                 gatewayOrigin: ErrorSanitizer.endpointSummary(creds.baseURL, apiKey: creds.apiKey ?? ""),
                 keySource: creds.source.rawValue,
                 maskedKey: creds.maskedKey,
-                maiRealtime: ProbeCheckResult(status: "error", errorCode: "timeout", message: "Probe timed out"),
+                realtime: ProbeCheckResult(status: "error", errorCode: "timeout", message: alert.detailGuidance),
+                failureKind: .handshakeTimeout,
+                userGuidance: alert.detailGuidance,
                 exitCodeValue: CLIExitCode.upstreamOrNetworkError.rawValue
             )
         }
-        return box.get() ?? LarkyProbeReport(
+        return box.get() ?? SpeechProbeReport(
+            provider: engine.id,
             gatewayOrigin: ErrorSanitizer.endpointSummary(creds.baseURL, apiKey: creds.apiKey ?? ""),
             keySource: creds.source.rawValue,
             maskedKey: creds.maskedKey,
-            maiRealtime: ProbeCheckResult(status: "error", errorCode: "timeout", message: "Probe timed out"),
+            realtime: ProbeCheckResult(status: "error", errorCode: "timeout", message: "Probe timed out"),
+            failureKind: .handshakeTimeout,
             exitCodeValue: CLIExitCode.upstreamOrNetworkError.rawValue
         )
     },

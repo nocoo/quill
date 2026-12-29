@@ -4,48 +4,8 @@ import QuillCore
 import QuillPlatform
 import Testing
 
-@Suite("LarkyEndpointAndCreds")
+@Suite("PlatformCredentialsAndNetwork")
 struct LarkyEndpointAndCredsTests {
-    @Test("normalizes root and /mai base URLs with intentional double /mai/mai WS path")
-    func endpointNormalization() throws {
-        let fromRoot = try LarkyEndpointResolver.resolve("https://larky.hexly.ai")
-        #expect(fromRoot.gatewayOrigin == "https://larky.hexly.ai")
-        #expect(fromRoot.maiRoutePrefix == "/mai")
-        #expect(fromRoot.realtimeWebSocketURL.absoluteString ==
-            "wss://larky.hexly.ai/mai/mai/v1/realtime?intent=transcription")
-        #expect(fromRoot.batchTranscribeURL.absoluteString ==
-            "https://larky.hexly.ai/mai/speechtotext/transcriptions:transcribe?api-version=2025-10-15")
-
-        let fromPrefixed = try LarkyEndpointResolver.resolve("https://larky.hexly.ai/mai/")
-        #expect(fromPrefixed == fromRoot)
-
-        let fromLoopback = try LarkyEndpointResolver.resolve("http://127.0.0.1:8080/mai")
-        #expect(fromLoopback.realtimeWebSocketURL.absoluteString ==
-            "ws://127.0.0.1:8080/mai/mai/v1/realtime?intent=transcription")
-    }
-
-    @Test("rejects insecure, credentialed, query, metadata, and link-local URLs")
-    func ssrfValidation() {
-        #expect(throws: LarkyEndpointError.insecureScheme("http")) {
-            _ = try LarkyEndpointResolver.resolve("http://example.com/mai")
-        }
-        #expect(throws: LarkyEndpointError.credentialsInURL) {
-            _ = try LarkyEndpointResolver.resolve("https://user:pass@larky.hexly.ai")
-        }
-        #expect(throws: LarkyEndpointError.queryOrFragmentForbidden) {
-            _ = try LarkyEndpointResolver.resolve("https://larky.hexly.ai/mai?api-key=leak")
-        }
-        #expect(throws: LarkyEndpointError.blockedHost("169.254.169.254")) {
-            _ = try LarkyEndpointResolver.resolve("https://169.254.169.254/mai")
-        }
-        #expect(throws: LarkyEndpointError.blockedHost("metadata.google.internal")) {
-            _ = try LarkyEndpointResolver.resolve("https://metadata.google.internal/mai")
-        }
-        #expect(LarkyEndpointResolver.maskAPIKey(nil) == "unset")
-        #expect(LarkyEndpointResolver.maskAPIKey("ab") == "****")
-        #expect(LarkyEndpointResolver.maskAPIKey("lky_NSGi12345678") == "lky_NSGi****")
-    }
-
     @Test("EnvFileParser parses, upserts, and removes keys while preserving comments")
     func envFileParserRoundTrip() {
         let parsed = EnvFileParser.parse("""
@@ -66,61 +26,55 @@ struct LarkyEndpointAndCredsTests {
         #expect(!removed.contains("LARKY_API_KEY") && removed.contains("EXTRA=1"))
     }
 
-    @Test("LarkyCredentialStore resolves, saves 0600 env file, deletes cleanly, and isolates test mode")
-    func credentialStoreAndTestIsolation() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-env-\(UUID().uuidString)")
+    @Test("LocalSpeechCredentialSources reads/writes 0600 files, deletes cleanly, and isolates test mode")
+    func credentialSourcesAndTestIsolation() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-cred-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let envFile = dir.appendingPathComponent("quill.env")
-        try Data("LARKY_BASE_URL=https://larky.hexly.ai\nLARKY_API_KEY=lky_FileKey12345\n".utf8).write(to: envFile)
 
-        let isolated = LarkyCredentialStore(
+        let isolated = LocalSpeechCredentialSources(
             isTestMode: true,
             environment: ["LARKY_API_KEY": "lky_ShouldBeIgnored"],
-            envFileURL: envFile
+            configRootURL: dir
         )
-        #expect(isolated.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
+        #expect(isolated.environmentValue(forKey: "LARKY_API_KEY") == nil)
+        #expect(isolated.readPrivateFileUTF8(at: "larky/keys/quill.env") == nil)
         #expect(throws: CredentialStoreError.testModeBlocksCredentialWrite) {
-            try isolated.saveKey("secret", forOrigin: "https://larky.hexly.ai")
+            try isolated.writePrivateFileAtomically(Data("x".utf8), at: "larky/keys/quill.env")
         }
         #expect(throws: CredentialStoreError.testModeBlocksCredentialWrite) {
-            try isolated.deleteKey(forOrigin: "https://larky.hexly.ai")
+            try isolated.removePrivateFileIfPresent(at: "larky/keys/quill.env")
         }
 
-        let prodStore = LarkyCredentialStore(isTestMode: false, environment: [:], envFileURL: envFile)
-        let rFile = prodStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
-        #expect(rFile.source == .envFile && rFile.maskedKey == "lky_File****")
-
-        let missingEnvFile = dir.appendingPathComponent("missing.env")
-        let prodFromEnv = LarkyCredentialStore(
+        let prod = LocalSpeechCredentialSources(
             isTestMode: false,
             environment: ["LARKY_API_KEY": "lky_EnvKey123456"],
-            envFileURL: missingEnvFile
+            configRootURL: dir
         )
-        #expect(prodFromEnv.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .environment)
-
-        try prodStore.saveKey("lky_SavedKey99999", forOrigin: "https://larky.hexly.ai")
-        let attrs = try FileManager.default.attributesOfItem(atPath: envFile.path)
+        #expect(prod.environmentValue(forKey: "LARKY_API_KEY") == "lky_EnvKey123456")
+        try prod.writePrivateFileAtomically(Data("LARKY_API_KEY=lky_Saved123\n".utf8), at: "larky/keys/quill.env")
+        let writtenURL = dir.appendingPathComponent("larky/keys/quill.env")
+        let attrs = try FileManager.default.attributesOfItem(atPath: writtenURL.path)
         #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-        let rSaved = prodStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai")
-        #expect(rSaved.source == .envFile && rSaved.maskedKey == "lky_Save****")
+        #expect(prod.readPrivateFileUTF8(at: "larky/keys/quill.env")?.contains("lky_Saved123") == true)
 
-        try prodStore.deleteKey(forOrigin: "https://larky.hexly.ai")
-        #expect(prodStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
+        // Path traversal is refused cleanly.
+        #expect(prod.readPrivateFileData(at: "../outside") == nil)
+        #expect(throws: CredentialStoreError.writeFailed(EINVAL)) {
+            try prod.writePrivateFileAtomically(Data("x".utf8), at: "/abs/path")
+        }
 
-        let freshFile = dir.appendingPathComponent("sub/fresh.env")
-        let freshStore = LarkyCredentialStore(isTestMode: false, environment: [:], envFileURL: freshFile)
-        try freshStore.saveKey("lky_Fresh1234567", forOrigin: "https://larky.hexly.ai")
-        try freshStore.deleteKey(forOrigin: "https://larky.hexly.ai")
-        #expect(freshStore.resolve(preferredBaseURL: "https://larky.hexly.ai/mai").source == .unset)
+        try prod.removePrivateFileIfPresent(at: "larky/keys/quill.env")
+        #expect(prod.readPrivateFileUTF8(at: "larky/keys/quill.env") == nil)
     }
 
     @Test("Google Decision reads Magpie providers.json, falls back to env, isolates in test mode, and redacts AIza")
     func googleDecisionMagpieProvidersAndRedaction() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-magpie-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let magpieDir = dir.appendingPathComponent("magpie", isDirectory: true)
+        try FileManager.default.createDirectory(at: magpieDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let providersFile = dir.appendingPathComponent("providers.json")
+        let providersFile = magpieDir.appendingPathComponent("providers.json")
         let providersJSON = #"""
         {"providers":[
             {"id":"openai","key":"sk-other"},
@@ -129,31 +83,27 @@ struct LarkyEndpointAndCredsTests {
         """#
         try Data(providersJSON.utf8).write(to: providersFile)
 
-        let isolated = LarkyCredentialStore(
+        let isolated = LocalSpeechCredentialSources(
             isTestMode: true,
             environment: ["GEMINI_API_KEY": "AIzaSyIgnored12345678901234"],
-            magpieProvidersURL: providersFile
+            configRootURL: dir
         )
         #expect(isolated.resolveGoogleDecision().source == .unset)
 
-        let fromMagpie = LarkyCredentialStore(
-            isTestMode: false,
-            environment: [:],
-            magpieProvidersURL: providersFile
-        )
+        let fromMagpie = LocalSpeechCredentialSources(isTestMode: false, environment: [:], configRootURL: dir)
         let resolved = fromMagpie.resolveGoogleDecision()
         #expect(resolved.source == .magpieConfig && resolved.maskedKey == "AIzaSyMa****")
         #expect(resolved.baseURL == "https://generativelanguage.googleapis.com/v1beta")
 
-        let missingFile = dir.appendingPathComponent("missing.json")
-        let fromEnv = LarkyCredentialStore(
+        let emptyDir = FileManager.default.temporaryDirectory.appendingPathComponent("quill-empty-\(UUID().uuidString)")
+        let fromEnv = LocalSpeechCredentialSources(
             isTestMode: false,
             environment: ["GEMINI_API_KEY": "AIzaSyEnvKey12345678901234"],
-            magpieProvidersURL: missingFile
+            configRootURL: emptyDir
         )
         #expect(fromEnv.resolveGoogleDecision().source == .environment)
 
-        let unsetStore = LarkyCredentialStore(isTestMode: false, environment: [:], magpieProvidersURL: missingFile)
+        let unsetStore = LocalSpeechCredentialSources(isTestMode: false, environment: [:], configRootURL: emptyDir)
         #expect(unsetStore.resolveGoogleDecision().source == .unset)
 
         let presetFallback = #"""
@@ -188,9 +138,7 @@ struct LarkyEndpointAndCredsTests {
             .handshakeRejected(statusCode: 401, errorCode: "invalid_api_key", message: "bad"),
             .missingAPIKey
         ]
-        for err in errors {
-            #expect(!err.description.isEmpty)
-        }
+        for err in errors { #expect(!err.description.isEmpty) }
 
         let adapter = EphemeralNetworkAdapter(isTestMode: true)
         guard let url = URL(string: "wss://larky.hexly.ai/mai/mai/v1/realtime?intent=transcription") else {

@@ -28,14 +28,6 @@ private actor DiagnosticMockHTTP: BatchHTTPTransport {
     }
 }
 
-private struct DiagnosticCreds: LarkyCredentialProviding {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: "lky_diag", source: .envFile)
-    }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
 private final class DiagnosticRT: RealtimeDictationClient, @unchecked Sendable {
     let text: String
     init(text: String) { self.text = text }
@@ -423,9 +415,10 @@ struct CommandDiagnosticsTests {
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { backend.snapshot },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in DiagnosticRT(text: "翻译成日文") },
-            postProcessor: MagpieCleanupClient(transport: http),
-            credentialProvider: DiagnosticCreds()
+            engineRegistry: makeRealtimeRegistry { _ in DiagnosticRT(text: "翻译成日文") },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            postProcessor: MagpieCleanupClient(transport: http)
         )
     }
 }

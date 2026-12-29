@@ -22,15 +22,20 @@ struct DictationHistoryCoordinatorTests {
         )
         let rtStub = HistoryRTStub(result: .usable(text: "使用 quill 连接", completeness: .complete))
         let batchStub = HistoryBatchStub(result: .usable(text: "使用 Quill 连接 Magpie", completeness: .complete))
+        let transport = NoopCoreSpeechTransport()
         return DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .hybrid, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in rtStub },
-            batchClientFactory: { _ in batchStub },
-            postProcessor: proc,
-            credentialProvider: HistoryCredsStub()
+            engineRegistry: makeStubSpeechRegistry(
+                realtimeFactory: { _ in rtStub },
+                batchFactory: { _ in batchStub }
+            ),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: transport,
+            batchTransport: transport,
+            postProcessor: proc
         )
     }
 
@@ -103,12 +108,13 @@ struct DictationHistoryCoordinatorTests {
             },
             snapshotProvider: { backend.snapshot },
             geometryProvider: { nil },
-            batchClientFactory: { _ in batchStub },
+            engineRegistry: makeBatchRegistry { _ in batchStub },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport(),
             postProcessor: proc,
             triggerCommandExecutor: HistoryTriggerExecStub(
                 result: TriggerCommandResult(succeeded: false, exitCode: 1, detail: "boom")
-            ),
-            credentialProvider: HistoryCredsStub()
+            )
         )
     }
 
@@ -163,8 +169,11 @@ struct DictationHistoryCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false) },
             snapshotProvider: { secureSnap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in HistoryBatchStub(result: .usable(text: "secret", completeness: .complete)) },
-            credentialProvider: HistoryCredsStub()
+            engineRegistry: makeBatchRegistry { _ in
+                HistoryBatchStub(result: .usable(text: "secret", completeness: .complete))
+            },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
         var recorded: [DictationHistoryEntry] = []
         coord.onHistoryRecorded = { recorded.append($0) }
@@ -219,8 +228,11 @@ struct DictationHistoryCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in HistoryBatchStub(result: .failed("timeout")) },
-            credentialProvider: HistoryCredsStub()
+            engineRegistry: makeBatchRegistry { _ in
+                HistoryBatchStub(result: .failed(makeStubFailure(stage: .batch, kind: .requestTimeout)))
+            },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
         var captured: [(DictationHistoryEntry, Data?)] = []
         failCoord.onHistoryRecordedWithAudio = { captured.append(($0, $1)) }
@@ -243,8 +255,11 @@ struct DictationHistoryCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false) },
             snapshotProvider: { secureSnap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in HistoryBatchStub(result: .usable(text: "pw", completeness: .complete)) },
-            credentialProvider: HistoryCredsStub()
+            engineRegistry: makeBatchRegistry { _ in
+                HistoryBatchStub(result: .usable(text: "pw", completeness: .complete))
+            },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
         var secureAudioCalls = 0
         secureCoord.onHistoryRecordedWithAudio = { _, _ in secureAudioCalls += 1 }

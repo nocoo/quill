@@ -80,7 +80,7 @@ extension AppDelegate {
         }
         let client = MagpieCleanupClient(
             transport: networkAdapter,
-            googleDecisionCredentials: credentialStore
+            googleDecisionCredentials: credentialSources
         )
         let request = VocabularyAuditRequest(entries: vocab.entries)
         Task.detached(priority: .utility) { [weak self] in

@@ -13,85 +13,7 @@ struct TextNormalizerAndProbeTests {
         #expect(TextNormalizer.normalizeCjkSpacing("").isEmpty)
     }
 
-    @Test("probe service honestly reports invalid URL, missing key, and 403 with skipped items")
-    func probeValidationAndAuthErrors() async {
-        let transport = ScriptedRealtimeTransport()
-        let invalid = await LarkyProbeService.probeRealtime(
-            credentials: ResolvedLarkyCredentials(baseURL: "http://evil.example.com", apiKey: "k", source: .envFile),
-            transport: transport
-        )
-        #expect(invalid.exitCodeValue == CLIExitCode.configOrAuthError.rawValue)
-        #expect(invalid.maiBatch25 == .skipped && invalid.fastLlm == .skipped)
-
-        let missing = await LarkyProbeService.probeRealtime(
-            credentials: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai", apiKey: nil, source: .unset),
-            transport: transport
-        )
-        #expect(missing.exitCodeValue == CLIExitCode.configOrAuthError.rawValue)
-
-        let creds = ResolvedLarkyCredentials(
-            baseURL: "https://larky.hexly.ai",
-            apiKey: "lky_12345678",
-            source: .envFile
-        )
-        transport.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
-        transport.diagResponse = (403, Data("{\"error\":{\"code\":\"ip_not_allowed\",\"message\":\"no\"}}".utf8))
-        let blocked = await LarkyProbeService.probeRealtime(credentials: creds, transport: transport)
-        #expect(blocked.exitCodeValue == CLIExitCode.configOrAuthError.rawValue)
-        #expect(blocked.maiRealtime.errorCode == "ip_not_allowed")
-        #expect(blocked.maskedKey == "lky_1234****")
-    }
-
-    @Test("probe service maps HTTP 500, connect failure, success, and ws error")
-    func probeSuccessAndNetworkErrors() async {
-        let transport = ScriptedRealtimeTransport()
-        let creds = ResolvedLarkyCredentials(
-            baseURL: "https://larky.hexly.ai",
-            apiKey: "lky_12345678",
-            source: .envFile
-        )
-        transport.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
-        transport.diagResponse = (500, Data("{\"error\":{\"message\":\"boom\"}}".utf8))
-        let serverErr = await LarkyProbeService.probeRealtime(credentials: creds, transport: transport)
-        #expect(serverErr.exitCodeValue == CLIExitCode.upstreamOrNetworkError.rawValue)
-        #expect(serverErr.maiRealtime.errorCode == "http_500")
-
-        transport.diagResponse = nil
-        let netErr = await LarkyProbeService.probeRealtime(credentials: creds, transport: transport)
-        #expect(netErr.exitCodeValue == CLIExitCode.upstreamOrNetworkError.rawValue)
-        #expect(netErr.maiRealtime.errorCode == "connect_failed")
-
-        transport.connectError = nil
-        transport.session = ScriptedRealtimeSession(incoming: ["{\"type\":\"session.updated\"}"])
-        let ok = await LarkyProbeService.probeRealtime(credentials: creds, transport: transport, timeoutSeconds: 0.2)
-        #expect(ok.isRealtimeOK && ok.exitCodeValue == CLIExitCode.ok.rawValue)
-        #expect(ok.maiBatch25 == .skipped && ok.fastLlm == .skipped)
-
-        transport.connectError = NSError(domain: "test", code: 7)
-        let rawErr = await LarkyProbeService.probeRealtime(
-            credentials: creds,
-            transport: transport,
-            timeoutSeconds: 0.2
-        )
-        #expect(rawErr.maiRealtime.errorCode == "network_error")
-
-        let failedEvt = "{\"type\":\"conversation.item.input_audio_transcription.failed\","
-            + "\"item_id\":\"i1\",\"error\":{\"message\":\"upstream\"}}"
-        transport.connectError = nil
-        transport.session = ScriptedRealtimeSession(incoming: [
-            "{\"type\":\"session.updated\"}",
-            "{\"type\":\"input_audio_buffer.committed\",\"event_id\":\"s1\",\"item_id\":\"i1\"}",
-            failedEvt
-        ])
-        let wsFail = await LarkyProbeService.probeRealtime(
-            credentials: creds,
-            transport: transport,
-            timeoutSeconds: 0.2
-        )
-        #expect(wsFail.maiRealtime.errorCode == "ws_error" || wsFail.isRealtimeOK)
-    }
-
-    @Test("CLIRunner probe command formats ok and error responses")
+    @Test("CLIRunner probe command formats ok and error SpeechProbeReport responses")
     func cliProbeCommand() {
         let store = InMemoryConfigStore()
         let perms: @Sendable () -> PermissionsSnapshot = {
@@ -102,11 +24,12 @@ struct TextNormalizerAndProbeTests {
                 hotkeyBackend: .hidTap
             )
         }
-        let okReport = LarkyProbeReport(
+        let okReport = SpeechProbeReport(
+            provider: .mai,
             gatewayOrigin: "https://larky.hexly.ai",
             keySource: "file",
             maskedKey: "lky_1234****",
-            maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 320),
+            realtime: ProbeCheckResult(status: "ok", latencyMs: 320),
             exitCodeValue: CLIExitCode.ok.rawValue
         )
         let okRunner = CLIRunner(configStore: store, permissionsProvider: perms) { _ in okReport }
@@ -114,11 +37,14 @@ struct TextNormalizerAndProbeTests {
         #expect(jsonRes.exitCode == .ok && jsonRes.stdout.contains("\"skipped\""))
         #expect(okRunner.run(arguments: ["probe"]).stdout.contains("320ms"))
 
-        let blockedReport = LarkyProbeReport(
+        let blockedReport = SpeechProbeReport(
+            provider: .mai,
             gatewayOrigin: "https://larky.hexly.ai",
             keySource: "file",
             maskedKey: "lky_1234****",
-            maiRealtime: ProbeCheckResult(status: "error", errorCode: "ip_not_allowed", message: "blocked"),
+            realtime: ProbeCheckResult(status: "error", errorCode: "ip_not_allowed", message: "blocked"),
+            failureKind: .accessDeniedIP,
+            userGuidance: "当前网络的 IPv4 或 IPv6 前缀不在白名单中",
             exitCodeValue: CLIExitCode.configOrAuthError.rawValue
         )
         let blockedRunner = CLIRunner(configStore: store, permissionsProvider: perms) { _ in blockedReport }

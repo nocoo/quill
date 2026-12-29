@@ -62,7 +62,9 @@ struct SetupGuideCard: View {
                 .foregroundStyle(needsKey ? QuillTheme.caution : QuillTheme.success)
                 .frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 3) {
-                Text(needsKey ? "Larky API Key · 未配置" : "Larky API Key · \(vm.larkyKeyStatus)")
+                Text(needsKey
+                    ? "\(vm.activeProviderShortName) API Key · 未配置"
+                    : "\(vm.activeProviderShortName) API Key · \(vm.activeProviderCredentialStatus)")
                     .font(QuillTheme.label)
                 Text("按顺序读取：1. 0600 文件 ~/.config/larky/keys/quill.env → 2. 环境变量 LARKY_API_KEY")
                     .font(QuillTheme.caption)

@@ -17,9 +17,7 @@ private final class StubBatchHTTPTransport: BatchHTTPTransport, @unchecked Senda
         self.handler = handler
     }
 
-    var requests: [RecordedPostRequest] {
-        lock.withLock { recordedRequests }
-    }
+    var requests: [RecordedPostRequest] { lock.withLock { recordedRequests } }
 
     func post(
         url: URL,
@@ -27,16 +25,9 @@ private final class StubBatchHTTPTransport: BatchHTTPTransport, @unchecked Senda
         body: Data,
         timeoutSeconds: TimeInterval
     ) async throws -> (statusCode: Int, body: Data) {
-        lock.withLock {
-            recordedRequests.append(RecordedPostRequest(url: url, headers: headers, body: body))
-        }
+        lock.withLock { recordedRequests.append(RecordedPostRequest(url: url, headers: headers, body: body)) }
         return try handler(url, headers, body)
     }
-}
-
-private struct StubBatchClient: BatchTranscriptionClient {
-    let result: RealtimeTranscriptResult
-    func transcribe(wavData: Data) async -> RealtimeTranscriptResult { result }
 }
 
 private struct StubPostProcessor: TranscriptPostProcessor {
@@ -59,111 +50,8 @@ private struct StubPostProcessor: TranscriptPostProcessor {
     ) async -> CleanupResult { decisionResult }
 }
 
-private struct StubCreds: LarkyCredentialProviding {
-    let resolved: ResolvedLarkyCredentials
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials { resolved }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
-private struct StubRTClient: RealtimeDictationClient {
-    let result: RealtimeTranscriptResult
-    func start() async throws {}
-    func appendPCM(_ data: Data) async {}
-    func commitSegment() async {}
-    func finish() async -> RealtimeTranscriptResult { result }
-    func abort() async {}
-}
-
 @Suite("BatchAndMagpie")
 struct BatchAndMagpieTests {
-    private static func makeSnapshot(generation: UInt64 = 0) -> TargetIdentitySnapshot {
-        TargetIdentitySnapshot(
-            capturedGeneration: generation,
-            pid: 77,
-            windowToken: "win",
-            elementToken: "el",
-            securityBlocked: false,
-            accessibilityTrusted: true,
-            postEventAccess: true,
-            axObservation: .opaqueUnsupported
-        )
-    }
-
-    @Test("MAI-Transcribe-2.5 builds valid multipart body and parses success responses")
-    func batchClientSuccessAndMultipart() async {
-        let defData = MaiBatchTranscribeClient.buildDefinitionJSON(phrases: [" Quill ", "", "Larky"])
-        let defObj = try? JSONSerialization.jsonObject(with: defData) as? [String: Any]
-        #expect(defObj?["locales"] == nil)
-        #expect(defObj?["diarization"] == nil)
-        let body = MaiBatchTranscribeClient.buildMultipartBody(
-            wavData: Data([1, 2, 3]),
-            phrases: ["Quill"],
-            boundary: "B1"
-        )
-        let bodyText = String(bytes: body, encoding: .utf8) ?? ""
-        #expect(bodyText.contains("name=\"audio\"") && bodyText.contains("MAI-Transcribe-2.5"))
-
-        let okJSON = Data(#"{"combinedPhrases":[{"text":"你好 Quill "}]}"#.utf8)
-        let transport = StubBatchHTTPTransport { _, _, _ in (200, okJSON) }
-        let client = MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok"),
-            transport: transport
-        )
-        let ok = await client.transcribe(wavData: Data(repeating: 1, count: 64))
-        #expect(ok == .usable(text: "你好 Quill", completeness: .complete))
-        #expect(transport.requests.first?.url.path == "/mai/speechtotext/transcriptions:transcribe")
-
-        #expect(
-            MaiBatchTranscribeClient.parseResponse(
-                statusCode: 200,
-                body: Data(#"{"phrases":[{"text":" 回退句 "}]}"#.utf8)
-            ) == .usable(text: "回退句", completeness: .complete)
-        )
-        #expect(MaiBatchTranscribeClient.parseResponse(statusCode: 200, body: Data("{}".utf8)) == .empty)
-    }
-
-    @Test("MAI-Transcribe-2.5 maps HTTP, JSON, size, key, URL, and transport errors")
-    func batchClientErrors() async {
-        let transport = StubBatchHTTPTransport { _, _, _ in (200, Data()) }
-        let client = MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok"),
-            transport: transport
-        )
-        #expect(
-            MaiBatchTranscribeClient.parseResponse(
-                statusCode: 403,
-                body: Data(#"{"error":{"code":"ip_not_allowed"}}"#.utf8)
-            ) == .failed("HTTP 403 ip_not_allowed")
-        )
-        #expect(MaiBatchTranscribeClient.parseResponse(statusCode: 500, body: Data()) == .failed("HTTP 500"))
-        #expect(
-            MaiBatchTranscribeClient.parseResponse(statusCode: 200, body: Data("bad".utf8))
-                == .failed("invalidBatchJSON")
-        )
-        let missingKey = MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: ""),
-            transport: transport
-        )
-        #expect(await missingKey.transcribe(wavData: Data([1])) == .failed("missingAPIKey"))
-        #expect(await client.transcribe(wavData: Data()) == .failed("invalidAudioSize"))
-        let badURL = MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: "http://evil.example.com", apiKey: "k"),
-            transport: transport
-        )
-        if case .failed = await badURL.transcribe(wavData: Data([1])) {} else {
-            Issue.record("Expected invalid URL failure")
-        }
-        let throwing = StubBatchHTTPTransport { _, _, _ in throw TransportError.invalidResponse }
-        let failing = MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: "k"),
-            transport: throwing
-        )
-        if case .failed = await failing.transcribe(wavData: Data([1])) {} else {
-            Issue.record("Expected transport failure")
-        }
-    }
-
     @Test("Magpie cleanup sends reasoning_effort=none, escapes XML, guards output, and selects via decision API")
     func magpieCleanupAndDecision() async {
         let chatBody = Data(#"{"choices":[{"message":{"content":"帮我把 Larky 接上"}}]}"#.utf8)
@@ -245,29 +133,31 @@ struct BatchAndMagpieTests {
         let batchCfg = QuillConfig(engineMode: .batchOnly, llmEnabled: true)
         let batchOut = await DualEnginePostProcessor.runBatchOnly(
             wavData: Data([1, 2]),
-            batchClient: StubBatchClient(result: .usable(text: "原始稿", completeness: .complete)),
+            batchClient: CoreStubBatchClient(result: .usable(text: "原始稿", completeness: .complete)),
             postProcessor: proc,
             config: batchCfg
         )
         #expect(batchOut.result == .usable(text: "融合稿", completeness: .complete))
         #expect(batchOut.strategyLabel == "Batch+LLM")
 
+        let serverFailure = makeStubFailure(stage: .batch, kind: .upstreamServerError, reason: .serverError)
         let batchFail = await DualEnginePostProcessor.runBatchOnly(
             wavData: Data([1, 2]),
-            batchClient: StubBatchClient(result: .failed("HTTP 500")),
+            batchClient: CoreStubBatchClient(result: .failed(serverFailure)),
             postProcessor: proc,
             config: batchCfg
         )
-        #expect(batchFail.result == .failed("HTTP 500"))
+        #expect(batchFail.result == .failed(serverFailure))
 
+        let timeoutFailure = makeStubFailure(stage: .batch, kind: .requestTimeout, reason: .requestTimeout)
         let bothEmpty = await DualEnginePostProcessor.runHybrid(
             rtResult: .empty,
-            batchResult: .failed("timeout"),
+            batchResult: .failed(timeoutFailure),
             batchMs: 50,
             postProcessor: proc,
             config: QuillConfig(engineMode: .hybrid)
         )
-        #expect(bothEmpty.result == .failed("timeout"))
+        #expect(bothEmpty.result == .failed(timeoutFailure))
 
         let singleLeg = await DualEnginePostProcessor.runHybrid(
             rtResult: .usable(text: "仅RT", completeness: .partial),
@@ -410,7 +300,7 @@ struct BatchAndMagpieTests {
 
         let batchOut = await DualEnginePostProcessor.runBatchOnly(
             wavData: Data([1, 2]),
-            batchClient: StubBatchClient(result: .usable(text: "原始句", completeness: .complete)),
+            batchClient: CoreStubBatchClient(result: .usable(text: "原始句", completeness: .complete)),
             postProcessor: http404,
             config: QuillConfig(engineMode: .batchOnly, llmEnabled: true, llmBaseURL: "http://127.0.0.1:3425/v1")
         )

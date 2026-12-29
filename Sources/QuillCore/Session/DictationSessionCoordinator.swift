@@ -1,16 +1,5 @@
 import Foundation
 
-public protocol RealtimeDictationClient: Sendable {
-    func start() async throws
-    func waitUntilReady() async throws
-    func appendPCM(_ data: Data) async
-    func commitSegment() async
-    func finish() async -> RealtimeTranscriptResult
-    func abort() async
-}
-
-extension MaiRealtimeStreamClient: RealtimeDictationClient {}
-
 @MainActor
 public final class DictationSessionCoordinator {
     public enum SessionEndReason: Sendable, Equatable {
@@ -33,6 +22,7 @@ public final class DictationSessionCoordinator {
     var activeMetricsSession: (token: UInt64, mode: EngineMode)?
     public var onPhaseChanged: (@MainActor () -> Void)?
     public var onReadyToSpeak: (@MainActor () -> Void)?
+    public var onSpeechAlert: (@MainActor (UserFacingSpeechAlert) -> Void)?
 
     private var shortcutController = ShortcutSessionController()
     private let insertionEngine: TextInsertionEngine
@@ -40,8 +30,12 @@ public final class DictationSessionCoordinator {
     let snapshotProvider: @Sendable () -> TargetIdentitySnapshot
     private let insertionBackend: any TextInsertionBackend
     let geometryProvider: @Sendable () -> IslandVisualGeometry?
-    let credentialProvider: (any LarkyCredentialProviding)?
-    let batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)?
+    let engineRegistry: SpeechEngineRegistry
+    let credentialSources: (any SpeechCredentialSourceAccess)?
+    let realtimeTransport: (any RealtimeWebSocketTransport)?
+    let batchTransport: (any BatchHTTPTransport)?
+    let warmPool: SpeechWarmConnectionPool?
+    let diagnostics: (any SpeechDiagnosticsSink)?
     let postProcessor: (any TranscriptPostProcessor)?
     let vocabularyProvider: (@Sendable () -> [String])?
     let vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])?
@@ -60,11 +54,10 @@ public final class DictationSessionCoordinator {
     public var onAutoStopTriggered: (@MainActor () -> Void)?
     public var postInsertHooks: PostInsertObservationHooks?
     var endpointDetector = SpeechEndpointDetector()
-    public private(set) var activeTurnConfig: QuillConfig?
-    private let realtimeClientFactory: (
-        @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
-        -> any RealtimeDictationClient
-    )?
+    var pendingTurnConfig: QuillConfig?
+    var activeSessionSnapshot: SpeechSessionSnapshot?
+    var snapshotsByToken: [UInt64: SpeechSessionSnapshot] = [:]
+    public var activeTurnConfig: QuillConfig? { activeSessionSnapshot?.config ?? pendingTurnConfig }
     private let pasteSettleDelay: @Sendable () async -> Void
     private let restoreScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
 
@@ -72,12 +65,11 @@ public final class DictationSessionCoordinator {
     var pendingCommandProbe: CommandSelectionProbe?
     var activeCommandContext: CommandTargetContext?
     var activeRealtimeClient: (any RealtimeDictationClient)?
-    var rtOutboundContinuation: AsyncStream<RTOutboundEvent>.Continuation?
-    var rtOutboundTask: Task<Void, Never>?
-    var realtimeStartError: String?
+    var rtOutboundPump: SpeechOutboundPump?
     var realtimeSessionToken: UInt64 = 0
     var readyNotifiedToken: UInt64 = 0
-    var activeSessionAPIKey: String = ""
+    var sessionFailuresByToken: [UInt64: [SpeechFailure]] = [:]
+    var emittedWarningTokens: Set<UInt64> = []
     var endedReasons: [UInt64: SessionEndReason] = [:]
     var pendingAudioByToken: [UInt64: Data] = [:]
     var fastClaimedTokens: Set<UInt64> = []
@@ -87,11 +79,6 @@ public final class DictationSessionCoordinator {
     var activeInsertID: UInt64 = 0
     public private(set) var activeInsertionCount = 0
 
-    enum RTOutboundEvent: Sendable {
-        case append(Data)
-        case commitSegment
-    }
-
     public init(
         islandVM: IslandViewModel = IslandViewModel(),
         insertionEngine: TextInsertionEngine = TextInsertionEngine(),
@@ -99,19 +86,19 @@ public final class DictationSessionCoordinator {
         configProvider: @escaping @Sendable () -> QuillConfig,
         snapshotProvider: @escaping @Sendable () -> TargetIdentitySnapshot,
         geometryProvider: @escaping @Sendable () -> IslandVisualGeometry?,
-        realtimeClientFactory: (
-            @Sendable (MaiRealtimeConfig, @escaping @Sendable (RealtimeTranscriptPreview) -> Void)
-            -> any RealtimeDictationClient
-        )? = nil,
-        batchClientFactory: (@Sendable (MaiBatchConfig) -> any BatchTranscriptionClient)? = nil,
+        engineRegistry: SpeechEngineRegistry = SpeechEngineRegistry.makeValidated([]),
+        credentialSources: (any SpeechCredentialSourceAccess)? = nil,
+        realtimeTransport: (any RealtimeWebSocketTransport)? = nil,
+        batchTransport: (any BatchHTTPTransport)? = nil,
+        warmPool: SpeechWarmConnectionPool? = nil,
+        diagnostics: (any SpeechDiagnosticsSink)? = nil,
         postProcessor: (any TranscriptPostProcessor)? = nil,
         vocabularyProvider: (@Sendable () -> [String])? = nil,
         vocabularyMappingsProvider: (@Sendable () -> [VocabularyMapping])? = nil,
         vocabularySnapshotProvider: (@Sendable () -> HotwordVocabulary)? = nil,
         triggerCommandExecutor: (any TriggerCommandExecuting)? = nil,
         pasteSettleDelay: @escaping @Sendable () async -> Void = {},
-        restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() },
-        credentialProvider: (any LarkyCredentialProviding)? = nil
+        restoreScheduler: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) {
         self.islandVM = islandVM
         self.insertionEngine = insertionEngine
@@ -119,9 +106,12 @@ public final class DictationSessionCoordinator {
         self.snapshotProvider = snapshotProvider
         self.insertionBackend = insertionBackend
         self.geometryProvider = geometryProvider
-        self.credentialProvider = credentialProvider
-        self.realtimeClientFactory = realtimeClientFactory
-        self.batchClientFactory = batchClientFactory
+        self.engineRegistry = engineRegistry
+        self.credentialSources = credentialSources
+        self.realtimeTransport = realtimeTransport
+        self.batchTransport = batchTransport
+        self.warmPool = warmPool
+        self.diagnostics = diagnostics
         self.postProcessor = postProcessor
         self.vocabularyProvider = vocabularyProvider
         self.vocabularyMappingsProvider = vocabularyMappingsProvider
@@ -150,7 +140,7 @@ public final class DictationSessionCoordinator {
         }
         guard let timestamp else { return }
         let isStreaming = isRealtimeSessionActive && !islandVM.isBatchFallback
-        let threshold = configProvider().autoStopSilenceSeconds
+        let threshold = (activeTurnConfig ?? configProvider()).autoStopSilenceSeconds
         if endpointDetector.ingest(
             frame: frame,
             at: timestamp,
@@ -165,7 +155,7 @@ public final class DictationSessionCoordinator {
         guard shortcutController.state == .latchedListening,
               islandVM.phase == .listeningCompact || islandVM.phase == .listeningExpanded else { return }
         let isStreaming = isRealtimeSessionActive && !islandVM.isBatchFallback
-        let threshold = configProvider().autoStopSilenceSeconds
+        let threshold = (activeTurnConfig ?? configProvider()).autoStopSilenceSeconds
         if endpointDetector.checkTimeout(
             at: timestamp,
             isStreamingMode: isStreaming,
@@ -181,44 +171,25 @@ public final class DictationSessionCoordinator {
     }
 
     public func appendRealtimePCM(_ data: Data) {
-        guard let continuation = rtOutboundContinuation, !data.isEmpty else { return }
-        continuation.yield(.append(data))
+        rtOutboundPump?.enqueuePCM(data)
     }
 
     public func commitRealtimeSegment() {
-        guard let continuation = rtOutboundContinuation else { return }
-        continuation.yield(.commitSegment)
+        rtOutboundPump?.enqueueCommitSegment()
     }
 }
 
 extension DictationSessionCoordinator {
     func flushOutboundQueueAndStop() async {
-        let cont = rtOutboundContinuation
-        let task = rtOutboundTask
-        rtOutboundContinuation = nil
-        rtOutboundTask = nil
-        cont?.finish()
-        await task?.value
+        let pump = rtOutboundPump
+        rtOutboundPump = nil
+        await pump?.flushAndStop()
     }
 
     func startOutboundQueue(for client: any RealtimeDictationClient) {
-        rtOutboundContinuation?.finish()
-        rtOutboundTask?.cancel()
-        let (stream, continuation) = AsyncStream<RTOutboundEvent>.makeStream()
-        rtOutboundContinuation = continuation
-        rtOutboundTask = Task {
-            for await event in stream {
-                if Task.isCancelled { break }
-                switch event {
-                case .append(let data): await client.appendPCM(data)
-                case .commitSegment: await client.commitSegment()
-                }
-            }
-        }
+        rtOutboundPump?.cancel()
+        rtOutboundPump = SpeechOutboundPump(client: client)
     }
-}
-
-extension DictationSessionCoordinator {
 
     public func finishActiveSession(
         tailPCM: Data? = nil,
@@ -298,17 +269,17 @@ extension DictationSessionCoordinator {
         switch action {
         case .startLocalBufferOnly:
             capturedSnapshot = snapshotProvider()
-            activeTurnConfig = cfg
+            pendingTurnConfig = cfg
             let mode = cfg.engineMode
             _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
             islandVM.isLocalOnly = mode == .batchOnly
             islandVM.isConnecting = mode == .rtOnly || mode == .hybrid
         case .startNetworkSession, .promoteToLockedDictationAndConnect:
-            if activeTurnConfig == nil { activeTurnConfig = cfg }
+            if pendingTurnConfig == nil { pendingTurnConfig = cfg }
             beginConfiguredSession(isLatched: false)
         case .latchToHandsFree:
             if activeRealtimeClient == nil && activeEngineMode != .batchOnly {
-                if activeTurnConfig == nil { activeTurnConfig = cfg }
+                if pendingTurnConfig == nil { pendingTurnConfig = cfg }
                 beginConfiguredSession(isLatched: true)
             } else {
                 islandVM.isLatched = true
@@ -330,7 +301,7 @@ extension DictationSessionCoordinator {
 
     private func beginConfiguredSession(isLatched: Bool) {
         promotePendingCommandProbeIfPresent()
-        let config = activeTurnConfig ?? configProvider()
+        let config = pendingTurnConfig ?? configProvider()
         switch config.engineMode {
         case .rtOnly, .hybrid:
             beginRealtimeSession(config: config, mode: config.engineMode, isLatched: isLatched)
@@ -339,72 +310,14 @@ extension DictationSessionCoordinator {
         }
     }
 
-    private func beginRealtimeSession(config: QuillConfig, mode: EngineMode, isLatched: Bool) {
-        teardownSession(reason: .superseded, clearSnapshot: false, shortcutDisposition: .none)
-        activeEngineMode = mode
-        let base = capturedSnapshot ?? snapshotProvider()
-        capturedSnapshot = base.withGeneration(shortcutController.sessionGeneration)
-        guard let credentialProvider, let realtimeClientFactory else {
-            teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .escape)
-            realtimeStartError = "实时引擎未配置"
-            _ = islandVM.showFeedback(message: "实时引擎未配置", tone: .error, geometry: geometryProvider())
-            return
-        }
-        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
-        guard let apiKey = creds.apiKey, !apiKey.isEmpty else {
-            teardownSession(reason: .cancelled, clearSnapshot: true, shortcutDisposition: .escape)
-            let msg = "未配置 Larky API Key · 请在偏好设置录入"
-            realtimeStartError = msg
-            _ = islandVM.showFeedback(message: msg, tone: .warning, geometry: geometryProvider())
-            return
-        }
-        activeSessionAPIKey = apiKey
-        let token = realtimeSessionToken
-        pendingRealtimeMetrics = nil
-        activeMetricsSession = (token, mode)
-        let rtConfig = MaiRealtimeConfig(baseURL: creds.baseURL, apiKey: apiKey)
-        let client = realtimeClientFactory(rtConfig) { [weak self] prev in
-            Task { @MainActor in
-                guard let self, token == self.realtimeSessionToken else { return }
-                guard self.islandVM.phase == .listeningCompact || self.islandVM.phase == .listeningExpanded else {
-                    return
-                }
-                self.islandVM.isConnecting = false
-                self.notifyReadyToSpeakIfListening(token: token)
-                self.islandVM.preview = prev
-                self.endpointDetector.recordStreamingText(prev.combined, at: ProcessInfo.processInfo.systemUptime)
-                if self.configProvider().showLiveTranscript && !prev.combined.isEmpty {
-                    let changed = self.islandVM.phase != .listeningExpanded
-                    self.islandVM.phase = .listeningExpanded
-                    if changed { self.onPhaseChanged?() }
-                }
-            }
-        }
-        activeRealtimeClient = client
-        startOutboundQueue(for: client)
-        realtimeStartError = nil
-        _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
-        islandVM.outputLanguageBadge = config.outputLanguage.badge
-        applyCommandPresentationIfNeeded()
-        islandVM.isLatched = isLatched
-        islandVM.isConnecting = true
-        onPhaseChanged?()
-        launchRealtimeClient(client, token: token)
-    }
-
     public func takePendingSkipWaitCommit() -> PendingSkipWaitCommit? {
         let pending = pendingSkipWaitCommit
         pendingSkipWaitCommit = nil
         return pending
     }
 
-    public func beginPendingInsertion() {
-        activeInsertionCount += 1
-    }
-
-    public func endPendingInsertion() {
-        activeInsertionCount = max(0, activeInsertionCount - 1)
-    }
+    public func beginPendingInsertion() { activeInsertionCount += 1 }
+    public func endPendingInsertion() { activeInsertionCount = max(0, activeInsertionCount - 1) }
 
     func performInsertion(
         text: String,
@@ -459,25 +372,21 @@ extension DictationSessionCoordinator {
         let client = activeRealtimeClient
         activeRealtimeClient = nil
         activeEngineMode = nil
-        realtimeStartError = nil
         pendingRealtimeMetrics = nil
         activeMetricsSession = nil
         endpointDetector.reset()
         if clearSnapshot {
             capturedSnapshot = nil
-            activeTurnConfig = nil
+            pendingTurnConfig = nil
+            activeSessionSnapshot = nil
             pendingCommandProbe = nil
             activeCommandContext = nil
-            activeSessionAPIKey = ""
         }
-        let outboundCont = rtOutboundContinuation
-        let outboundTask = rtOutboundTask
-        rtOutboundContinuation = nil
-        rtOutboundTask = nil
-        outboundCont?.finish()
+        let pump = rtOutboundPump
+        rtOutboundPump = nil
         if reason != .completed {
             activeInsertID &+= 1
-            outboundTask?.cancel()
+            pump?.cancel()
             if let client {
                 Task { await client.abort() }
             }

@@ -124,14 +124,6 @@ struct AuditRegressionsTests {
         func abort() async {}
     }
 
-    private struct Creds: LarkyCredentialProviding {
-        func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-            ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: "lky_ok", source: .envFile)
-        }
-        func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-        func deleteKey(forOrigin origin: String) throws {}
-    }
-
     @Test("Esc during cleanup prevents shadow Decision calls, hotword writes, and cursor insertion")
     @MainActor
     func escapeCancelsShadowHotwordsAndInsertion() async {
@@ -154,9 +146,10 @@ struct AuditRegressionsTests {
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in InstantRT() },
-            postProcessor: proc,
-            credentialProvider: Creds()
+            engineRegistry: makeRealtimeRegistry { _ in InstantRT() },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            postProcessor: proc
         )
         coordinator.onHotwordsExtracted = { box.terms = $0 }
         coordinator.handleShortcutEvent(.uiStartTap)
@@ -178,26 +171,8 @@ struct AuditRegressionsTests {
         #expect(coordinator.lastInsertedText == nil)
     }
 
-    @Test("send failure settles commit failed and poisons warm pool while chunk alignment pairs sentences")
-    func sendFailureAndChunkAlignment() async throws {
-        let failingWS = ScriptedRealtimeSession(incoming: ["{\"type\":\"session.updated\"}"])
-        let transport = ScriptedRealtimeTransport()
-        transport.session = failingWS
-        let cfg = MaiRealtimeConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_fail", drainMaxMs: 200)
-        let pool = LarkyWarmConnectionPool(transport: transport, isTestMode: false, idleTTLSeconds: 5.0)
-        await pool.prewarm(config: cfg)
-        try? await Task.sleep(nanoseconds: 30_000_000)
-
-        let client = MaiRealtimeStreamClient(config: cfg, transport: transport, warmPool: pool)
-        try await client.start()
-        failingWS.sendError = TransportError.connectionClosed(code: nil, reason: "broken")
-        await client.appendPCM(Data(repeating: 7, count: 640))
-        let res = await client.finish()
-        if case .failed = res { #expect(Bool(true)) } else {
-            Issue.record("Expected failed result after send error, got \(res)")
-        }
-        #expect(!(await pool.hasReadySlot))
-
+    @Test("chunk alignment pairs sentences across multi-chunk outputs")
+    func chunkAlignmentPairsSentences() {
         let c1 = TranscriptChunk(index: 0, text: "第一句。第二句。", precedingContext: nil)
         let c2 = TranscriptChunk(index: 1, text: "第三句。", precedingContext: nil)
         let paired = MagpieCleanupClient.alignChunkRTCandidates(
@@ -212,12 +187,6 @@ struct AuditRegressionsTests {
             chunks: [c1, c2]
         )
         #expect(mismatched == [nil, nil])
-
-        var ledger = RealtimeCommitLedger()
-        ledger.recordAppended(byteCount: 640)
-        let ticket = ledger.registerCommit()
-        ledger.markCommitSendFailed(ticketID: ticket.id, code: "sendFailed")
-        #expect(ledger.isDrainSettled && !ledger.isCompleteSuccess)
     }
 
     private final class MainActorGenBackend: TextInsertionBackend, @unchecked Sendable {
@@ -300,12 +269,5 @@ struct AuditRegressionsTests {
         #expect(alignedHard == [nil])
         let engSplit = MagpieCleanupClient.splitAlignmentSentences("Hello world. Next one! End?")
         #expect(engSplit == ["Hello world.", "Next one!", "End?"])
-
-        let probeTransport = ScriptedRealtimeTransport()
-        probeTransport.connectError = TransportError.connectionClosed(code: nil, reason: "rejected")
-        probeTransport.diagResponse = (403, Data(#"{"error":{"code":"bad code with spaces!"}}"#.utf8))
-        let creds = ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai", apiKey: "lky_1234", source: .envFile)
-        let report = await LarkyProbeService.probeRealtime(credentials: creds, transport: probeTransport)
-        #expect(report.maiRealtime.errorCode == "http_403")
     }
 }

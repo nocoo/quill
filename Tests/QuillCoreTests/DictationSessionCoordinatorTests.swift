@@ -14,14 +14,6 @@ private struct StubBatchClient: BatchTranscriptionClient {
     }
 }
 
-private struct StubCredsProvider: LarkyCredentialProviding {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
-    }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
 @Suite("DictationSessionCoordinator")
 struct DictationSessionCoordinatorTests {
     @Test("runs hold lifecycle with spectrum updates and ignores shortcut tap on empty refining")
@@ -43,8 +35,9 @@ struct DictationSessionCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false, activationMode: .hold) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in StubBatchClient(box: StubBatchBox("Hello Quill")) },
-            credentialProvider: StubCredsProvider()
+            engineRegistry: makeBatchRegistry { _ in StubBatchClient(box: StubBatchBox("Hello Quill")) },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
 
         #expect(coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0)) ==
@@ -86,8 +79,9 @@ struct DictationSessionCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false, activationMode: .hold) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in StubBatchClient(box: textBox) },
-            credentialProvider: StubCredsProvider()
+            engineRegistry: makeBatchRegistry { _ in StubBatchClient(box: textBox) },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
         coordinator.handleShortcutEvent(.uiStartTap)
         backend.generation = coordinator.currentGeneration
@@ -159,8 +153,9 @@ struct DictationSessionCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: false, activationMode: .hold) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in StubBatchClient(box: StubBatchBox("Test")) },
-            credentialProvider: StubCredsProvider()
+            engineRegistry: makeBatchRegistry { _ in StubBatchClient(box: StubBatchBox("Test")) },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
 
         #expect(coordinator.handleShortcutEvent(.commandShortcutDown(hasReadableSelection: false, nowMs: 0)) ==

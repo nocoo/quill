@@ -74,14 +74,6 @@ private actor CommandMockHTTP: BatchHTTPTransport {
     }
 }
 
-private struct CommandCreds: LarkyCredentialProviding {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: "lky_cmd", source: .envFile)
-    }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
 private struct CommandRT: RealtimeDictationClient {
     let text: String
     func start() async throws {}
@@ -93,29 +85,17 @@ private struct CommandRT: RealtimeDictationClient {
 
 @Suite("MicAndCommandMode")
 struct MicAndCommandModeTests {
-    @Test("finish pads 360ms trailing silence before final commit when audio is uncommitted")
-    func finishPadsTrailingSilence() async throws {
-        let session = ScriptedRealtimeSession(incoming: [#"{"type":"session.updated"}"#])
-        let transport = ScriptedRealtimeTransport()
-        transport.session = session
-        let client = MaiRealtimeStreamClient(
-            config: MaiRealtimeConfig(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_t", drainMaxMs: 500),
-            transport: transport
+    private static func makeOpaqueSnap() -> TargetIdentitySnapshot {
+        TargetIdentitySnapshot(
+            capturedGeneration: 1,
+            pid: 99,
+            windowToken: "w1",
+            elementToken: "e1",
+            securityBlocked: false,
+            accessibilityTrusted: true,
+            postEventAccess: true,
+            axObservation: .opaqueUnsupported
         )
-        try await client.start()
-        try? await Task.sleep(nanoseconds: 25_000_000)
-        await client.appendPCM(Data(repeating: 1, count: 640))
-        let finishTask = Task { await client.finish() }
-        try? await Task.sleep(nanoseconds: 25_000_000)
-        session.push(#"{"type":"input_audio_buffer.committed","item_id":"item-1"}"#)
-        session.push(
-            #"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-1","transcript":"你好世界"}"#
-        )
-        let res = await finishTask.value
-        #expect(res == .usable(text: "你好世界", completeness: .complete))
-        let appends = session.sent.filter { $0.contains("input_audio_buffer.append") }
-        let expectedB64 = Data(count: MaiRealtimeStreamClient.finishTrailingSilenceBytes).base64EncodedString()
-        #expect(appends.count == 2 && appends[1].contains(expectedB64))
     }
 
     @Test("microphone resolver prefers built-in, respects UID, and falls back when disconnected")
@@ -189,16 +169,7 @@ struct MicAndCommandModeTests {
     @Test("command mode executes verified paste replacement, read-only preview, and rejects drift")
     @MainActor
     func commandCoordinatorAndVerifiedPaste() async {
-        let baseSnap = TargetIdentitySnapshot(
-            capturedGeneration: 1,
-            pid: 99,
-            windowToken: "w1",
-            elementToken: "e1",
-            securityBlocked: false,
-            accessibilityTrusted: true,
-            postEventAccess: true,
-            axObservation: .opaqueUnsupported
-        )
+        let baseSnap = Self.makeOpaqueSnap()
         let backend = CommandMockBackend(snapshot: baseSnap, selectedText: "Hello")
         let engine = TextInsertionEngine()
         let pasted = await engine.insertAsync(
@@ -226,9 +197,10 @@ struct MicAndCommandModeTests {
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CommandRT(text: "翻译成日文") },
-            postProcessor: proc,
-            credentialProvider: CommandCreds()
+            engineRegistry: makeRealtimeRegistry { _ in CommandRT(text: "翻译成日文") },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            postProcessor: proc
         )
         backend.selectedText = "你好"
         coord.setPendingCommandProbe(CommandSelectionProbe(
@@ -447,9 +419,10 @@ extension MicAndCommandModeTests {
             configProvider: { QuillConfig(engineMode: .rtOnly, llmEnabled: llmEnabled, activationMode: .toggle) },
             snapshotProvider: { backend.snapshot },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CommandRT(text: rtText) },
-            postProcessor: MagpieCleanupClient(transport: http),
-            credentialProvider: CommandCreds()
+            engineRegistry: makeRealtimeRegistry { _ in CommandRT(text: rtText) },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            postProcessor: MagpieCleanupClient(transport: http)
         )
     }
 }

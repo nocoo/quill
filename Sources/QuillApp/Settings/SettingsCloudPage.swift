@@ -180,19 +180,20 @@ struct SettingsCloudPage: View {
         }
     }
 
-    private func probeSummary(_ report: LarkyProbeReport) -> some View {
-        let result = report.maiRealtime
+    private func probeSummary(_ report: SpeechProbeReport) -> some View {
+        let result = report.realtime
         let latency = result.latencyMs.map { " · \($0) ms" } ?? ""
         let message = report.isRealtimeOK ? "连接成功" + latency : "连接失败 · \(result.errorCode ?? "error")"
         return VStack(alignment: .leading, spacing: 7) {
             Label(message, systemImage: report.isRealtimeOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(QuillTheme.label)
                 .foregroundStyle(report.isRealtimeOK ? QuillTheme.success : QuillTheme.danger)
-            if result.errorCode == "ip_not_allowed" {
-                Text("403 ip_not_allowed · 请检查 Larky 白名单是否包含当前 IPv4 和 IPv6 /64 前缀。")
+            if let guidance = report.userGuidance, !report.isRealtimeOK {
+                Text(guidance)
                     .foregroundStyle(QuillTheme.caution)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("MAI-Transcribe-2.5 · \(report.maiBatch25.status)    Magpie · \(report.fastLlm.status)")
+            Text("Batch · \(report.batch.status)    Magpie · \(report.fastLlm.status)")
                 .foregroundStyle(QuillTheme.detail)
         }
         .font(QuillTheme.caption)
@@ -239,7 +240,7 @@ private struct GatewaySettings: View {
                         .buttonStyle(QuillButtonStyle(role: .primary))
                         .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("清除") {
-                        vm.deleteLarkyAPIKey()
+                        vm.deleteAPIKey()
                         apiKey = ""
                         onConfigChanged()
                     }
@@ -256,7 +257,7 @@ private struct GatewaySettings: View {
 
     private var credentialStatus: some View {
         HStack(spacing: 12) {
-            Label("\(vm.gatewayHost) · \(vm.larkyKeyStatus)", systemImage: "key.horizontal")
+            Label("\(vm.gatewayHost) · \(vm.activeProviderCredentialStatus)", systemImage: "key.horizontal")
                 .lineLimit(1)
                 .help("读取顺序：0600 文件 ~/.config/larky/keys/quill.env → 环境变量 LARKY_API_KEY")
             Spacer(minLength: 8)
@@ -284,7 +285,7 @@ private struct GatewaySettings: View {
 
     private func saveKey() {
         guard !addressChanged else { return }
-        vm.saveLarkyAPIKey(apiKey)
+        vm.saveAPIKey(apiKey)
         apiKey = ""
         onConfigChanged()
     }

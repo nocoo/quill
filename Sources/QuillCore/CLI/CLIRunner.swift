@@ -26,17 +26,20 @@ private struct DoctorPayload: Encodable {
 public struct CLIRunner: Sendable {
     private let configStore: any QuillConfigStoreProviding
     private let permissionsProvider: @Sendable () -> PermissionsSnapshot
-    private let probeHandler: (@Sendable (QuillConfig) -> LarkyProbeReport)?
+    private let allowedProviders: Set<SpeechProviderID>?
+    private let probeHandler: (@Sendable (QuillConfig) -> SpeechProbeReport)?
     private let isTestMode: Bool
 
     public init(
         configStore: any QuillConfigStoreProviding,
         permissionsProvider: @escaping @Sendable () -> PermissionsSnapshot,
-        probeHandler: (@Sendable (QuillConfig) -> LarkyProbeReport)? = nil,
+        allowedProviders: Set<SpeechProviderID>? = nil,
+        probeHandler: (@Sendable (QuillConfig) -> SpeechProbeReport)? = nil,
         isTestMode: Bool = false
     ) {
         self.configStore = configStore
         self.permissionsProvider = permissionsProvider
+        self.allowedProviders = allowedProviders
         self.probeHandler = probeHandler
         self.isTestMode = isTestMode
     }
@@ -80,15 +83,16 @@ public struct CLIRunner: Sendable {
         let exitCode = CLIExitCode(rawValue: report.exitCodeValue) ?? .upstreamOrNetworkError
         if json {
             let errorBody = exitCode == .ok ? nil : JSONErrorBody(
-                code: report.maiRealtime.errorCode ?? "PROBE_ERROR",
-                message: report.maiRealtime.message ?? "Probe failed"
+                code: report.realtime.errorCode ?? "PROBE_ERROR",
+                message: report.userGuidance ?? report.realtime.message ?? "Probe failed"
             )
             let env = JSONEnvelope(ok: exitCode == .ok, command: "probe", data: report, error: errorBody)
             return CLIExecutionResult(exitCode: exitCode, stdout: encode(env, with: makeEncoder()) + "\n")
         }
-        let status = report.maiRealtime.status
-        let latency = report.maiRealtime.latencyMs.map { "\($0)ms" } ?? "-"
-        let line = "probe: origin=\(report.gatewayOrigin) key=\(report.maskedKey) rt=\(status) (\(latency))\n"
+        let status = report.realtime.status
+        let latency = report.realtime.latencyMs.map { "\($0)ms" } ?? "-"
+        let line = "probe: provider=\(report.provider.rawValue) origin=\(report.gatewayOrigin)"
+            + " key=\(report.maskedKey) rt=\(status) (\(latency))\n"
         return CLIExecutionResult(exitCode: exitCode, stdout: line)
     }
 
@@ -115,8 +119,9 @@ public struct CLIRunner: Sendable {
                 return usageError(command: "config", message: "Usage: quill config set <key> <value>", json: json)
             }
             do {
+                let allowed = allowedProviders
                 let updated = try configStore.updateConfig { cfg in
-                    try cfg.apply(key: args[1], value: args[2])
+                    try cfg.apply(key: args[1], value: args[2], allowedProviders: allowed)
                 }
                 return json ? okJSON(command: "config", data: updated) : okPlain(updated)
             } catch let error as ConfigError {

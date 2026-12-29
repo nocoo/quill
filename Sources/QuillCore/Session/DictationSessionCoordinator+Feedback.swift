@@ -1,18 +1,26 @@
 import Foundation
 
-public extension RealtimeDictationClient {
-    func waitUntilReady() async throws {}
-}
-
 extension DictationSessionCoordinator {
-    func presentInsertionFeedback(outcome: InsertionOutcome, text: String, partialWarning: Bool) {
+    func presentInsertionFeedback(
+        outcome: InsertionOutcome,
+        text: String,
+        partialWarning: Bool,
+        nonBlockingAlert: UserFacingSpeechAlert? = nil
+    ) {
         lastTranscript = text
         switch outcome {
         case .insertedAX, .pastedHID:
             lastInsertedText = text
-            if partialWarning {
+            if let nonBlockingAlert, let message = nonBlockingAlert.islandMessage {
                 _ = islandVM.showFeedback(
-                    message: "连接超时 · 已保留已确认片段",
+                    message: message,
+                    tone: nonBlockingAlert.tone,
+                    geometry: geometryProvider()
+                )
+                onSpeechAlert?(nonBlockingAlert)
+            } else if partialWarning {
+                _ = islandVM.showFeedback(
+                    message: "连接中断 · 已保留已确认片段",
                     tone: .warning,
                     geometry: geometryProvider()
                 )
@@ -50,22 +58,6 @@ extension DictationSessionCoordinator {
         default:
             return ("未能自动写入 · 请手动复制", .warning)
         }
-    }
-
-    public static func formatRealtimeError(_ raw: String, apiKey: String = "") -> String {
-        if raw.contains("ip_not_allowed") {
-            return "网关拦截 (403) · 请检查 IP/IPv6 白名单"
-        }
-        if raw.contains("401") || raw.contains("unauthorized") {
-            return "API Key 无效 (401) · 请重新保存"
-        }
-        if raw.contains("missingAPIKey") || raw.contains("missing_api_key") || raw.contains("Missing") {
-            return "未配置 Larky API Key"
-        }
-        if raw.contains("handshakeTimeout") || raw.contains("Timed out") {
-            return "Larky 握手超时 · 请检查网络"
-        }
-        return "实时识别失败 · \(ErrorSanitizer.redact(raw, apiKey: apiKey).prefix(40))"
     }
 
     static func isSkipWaitEvent(_ event: ShortcutEvent) -> Bool {
@@ -137,7 +129,7 @@ extension DictationSessionCoordinator {
         token: UInt64,
         options: HotwordScheduleOptions = HotwordScheduleOptions()
     ) {
-        let config = configProvider()
+        let config = snapshot(forToken: token)?.config ?? configProvider()
         let hasSink = onVocabularyDecisionApplied != nil || onHotwordsExtracted != nil || onHotwordsRetired != nil
             || onVocabularyCorrectionLearned != nil || onHistoryDecisionUpdated != nil
         guard config.llmEnabled, let postProcessor, hasSink else { return }
@@ -357,17 +349,20 @@ extension DictationSessionCoordinator {
         trace: SessionHistoryTrace? = nil,
         token: UInt64? = nil
     ) -> Bool {
+        let resolvedToken = token ?? realtimeSessionToken
+        let cfg = snapshot(forToken: resolvedToken)?.config ?? configProvider()
         guard let executor = triggerCommandExecutor,
-              let match = TriggerWordMatcher.match(transcript: text, rules: configProvider().triggerWords) else {
+              let match = TriggerWordMatcher.match(transcript: text, rules: cfg.triggerWords) else {
             return false
         }
         let effectiveTrace = trace ?? SessionHistoryTrace(
-            engineMode: activeEngineMode ?? configProvider().engineMode,
+            engineMode: activeEngineMode ?? cfg.engineMode,
+            realtimeProvider: snapshot(forToken: resolvedToken)?.providerID,
             kind: .trigger,
             strategyLabel: "触发词「\(match.rule.phrase)」",
             realtimeText: text
         )
-        let audioData = takeSessionAudio(forToken: token ?? realtimeSessionToken)
+        let audioData = takeSessionAudio(forToken: resolvedToken)
         lastTranscript = match.payload
         resetActiveSessionState()
         let phrase = match.rule.phrase
@@ -426,7 +421,11 @@ extension DictationSessionCoordinator {
         onReadyToSpeak?()
     }
 
-    func launchRealtimeClient(_ client: any RealtimeDictationClient, token: UInt64) {
+    func launchRealtimeClient(
+        _ client: any RealtimeDictationClient,
+        token: UInt64,
+        providerID: SpeechProviderID
+    ) {
         Task { [weak self] in
             do {
                 try await client.start()
@@ -440,33 +439,33 @@ extension DictationSessionCoordinator {
                 await MainActor.run {
                     guard let self, token == self.realtimeSessionToken else { return }
                     self.islandVM.isConnecting = false
-                    if self.activeEngineMode == .hybrid && self.batchClientFactory != nil {
+                    let failure = self.classifyFallbackFailure(error, provider: providerID, stage: .handshake)
+                    self.recordSessionFailure(failure, forToken: token)
+                    if self.activeEngineMode == .hybrid && self.batchTransport != nil {
                         self.islandVM.isBatchFallback = true
                         self.notifyReadyToSpeakIfListening(token: token)
                         Task { await client.abort() }
                         return
                     }
-                    let msg = Self.formatRealtimeError("\(error)", apiKey: self.activeSessionAPIKey)
                     if case .refining = self.currentShortcutState {
-                        self.realtimeStartError = msg
                         Task { await client.abort() }
                         return
                     }
+                    let alert = self.arbitrateSessionWarning(forToken: token, allowMinorFailures: true)
+                        ?? self.presentSpeechFailure(failure, token: token)
                     self.abortToIdle()
-                    self.realtimeStartError = msg
-                    _ = self.islandVM.showFeedback(message: msg, tone: .error, geometry: self.geometryProvider())
+                    if let message = alert.islandMessage {
+                        _ = self.islandVM.showFeedback(
+                            message: message,
+                            tone: alert.tone,
+                            geometry: self.geometryProvider()
+                        )
+                    }
+                    self.onSpeechAlert?(alert)
                     self.onPhaseChanged?()
                 }
             }
         }
-    }
-
-    func makeBatchClient(config: QuillConfig) -> (any BatchTranscriptionClient)? {
-        guard let credentialProvider, let batchClientFactory else { return nil }
-        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
-        guard let apiKey = creds.apiKey, !apiKey.isEmpty else { return nil }
-        let phrases = vocabularyProvider?() ?? []
-        return batchClientFactory(MaiBatchConfig(baseURL: creds.baseURL, apiKey: apiKey, phrases: phrases))
     }
 
     func runOptionalBatch(

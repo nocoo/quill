@@ -45,8 +45,8 @@ private struct FakeGoogleCreds: GoogleDecisionCredentialProviding {
         self.source = apiKey == nil ? .unset : source
     }
 
-    func resolveGoogleDecision() -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: baseURL, apiKey: apiKey, source: source)
+    func resolveGoogleDecision() -> ResolvedDecisionCredentials {
+        ResolvedDecisionCredentials(baseURL: baseURL, apiKey: apiKey, source: source)
     }
 }
 
@@ -326,9 +326,12 @@ struct GoogleMultimodalDecisionTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in HistoryBatchStub(result: .usable(text: text, completeness: .complete)) },
-            postProcessor: processor,
-            credentialProvider: HistoryCredsStub()
+            engineRegistry: makeBatchRegistry { _ in
+                HistoryBatchStub(result: .usable(text: text, completeness: .complete))
+            },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport(),
+            postProcessor: processor
         )
         return (coord, backend)
     }

@@ -6,7 +6,8 @@ import Observation
 public final class SettingsViewModel {
     public private(set) var config: QuillConfig
     public private(set) var permissions: PermissionsSnapshot
-    public internal(set) var larkyKeyStatus: String = "未配置"
+    public internal(set) var activeProviderCredentialStatus: String = "未配置"
+    public internal(set) var activeGatewayHost: String = ""
     public internal(set) var googleDecisionKeyStatus: String = "未配置"
     public private(set) var lastInsertionDiagnostic: String = "暂无插入记录"
     public private(set) var warmStatusText: String = "待机"
@@ -14,8 +15,10 @@ public final class SettingsViewModel {
     public private(set) var lastLatencySummary: String = "暂无记录"
     public private(set) var recentLatencies: [RealtimeLatencyMetrics] = []
     public private(set) var telemetry = SettingsTelemetrySummary.empty
-    public private(set) var probeReport: LarkyProbeReport?
+    public private(set) var probeReport: SpeechProbeReport?
     public private(set) var isProbing = false
+    public internal(set) var recentDiagnosticEvents: [SpeechDiagnosticEvent] = []
+    public internal(set) var droppedDiagnosticWrites = 0
     public internal(set) var hotwords: [String] = []
     public internal(set) var hotwordEntries: [HotwordEntry] = []
     public internal(set) var vocabularyMappings: [VocabularyMapping] = []
@@ -69,9 +72,11 @@ public final class SettingsViewModel {
     let micRequester: @Sendable () -> Void
     let axPrompter: @Sendable () -> Void
     let openSettings: @Sendable (PermissionAction) -> Void
-    let credentialProvider: (any LarkyCredentialProviding)?
+    let engineRegistry: SpeechEngineRegistry
+    let credentialSources: (any SpeechCredentialSourceAccess)?
     let googleDecisionCredentialProvider: (any GoogleDecisionCredentialProviding)?
-    private let probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)?
+    let diagnostics: (any SpeechDiagnosticsSink)?
+    private let probeRunner: (@Sendable (QuillConfig) async -> SpeechProbeReport)?
     private let diagnosticProvider: (@Sendable () -> String)?
     private let microphonesReader: (@Sendable () -> [AudioInputDeviceInfo])?
     private var probeGeneration: UInt64 = 0
@@ -82,10 +87,12 @@ public final class SettingsViewModel {
         micRequester: @escaping @Sendable () -> Void,
         axPrompter: @escaping @Sendable () -> Void,
         openSettings: @escaping @Sendable (PermissionAction) -> Void,
-        probeRunner: (@Sendable (QuillConfig) async -> LarkyProbeReport)? = nil,
+        probeRunner: (@Sendable (QuillConfig) async -> SpeechProbeReport)? = nil,
         diagnosticProvider: (@Sendable () -> String)? = nil,
-        credentialProvider: (any LarkyCredentialProviding)? = nil,
+        engineRegistry: SpeechEngineRegistry = SpeechEngineRegistry.makeValidated([]),
+        credentialSources: (any SpeechCredentialSourceAccess)? = nil,
         googleDecisionCredentialProvider: (any GoogleDecisionCredentialProviding)? = nil,
+        diagnostics: (any SpeechDiagnosticsSink)? = nil,
         onShortcutChanged: ((ShortcutSpec, ShortcutSpec) -> Void)? = nil,
         hotwordStore: (any HotwordStoreProviding)? = nil,
         historyStore: (any HistoryStoreProviding)? = nil,
@@ -104,9 +111,11 @@ public final class SettingsViewModel {
         self.micRequester = micRequester
         self.axPrompter = axPrompter
         self.openSettings = openSettings
-        self.credentialProvider = credentialProvider
+        self.engineRegistry = engineRegistry
+        self.credentialSources = credentialSources
         self.googleDecisionCredentialProvider = googleDecisionCredentialProvider
-            ?? (credentialProvider as? (any GoogleDecisionCredentialProviding))
+            ?? (credentialSources as? (any GoogleDecisionCredentialProviding))
+        self.diagnostics = diagnostics
         self.probeRunner = probeRunner
         self.diagnosticProvider = diagnosticProvider
         self.microphonesReader = microphonesReader
@@ -119,6 +128,7 @@ public final class SettingsViewModel {
         if let savedConfig { onShortcutChanged?(savedConfig.primaryShortcut, savedConfig.commandShortcut) }
         refreshCredentialStatus()
         refreshGoogleDecisionCredentialStatus()
+        refreshDiagnostics()
         refreshHotwords()
         if eagerLoadHistory {
             refreshHistory()
@@ -129,6 +139,7 @@ public final class SettingsViewModel {
     public func reload() {
         applyStoredConfig((try? store.loadConfig()) ?? config, reloading: true)
         refreshPermissions()
+        refreshDiagnostics()
         refreshHotwords()
         if hasLoadedHistory || selectedTab == .history {
             refreshHistory()
@@ -138,9 +149,7 @@ public final class SettingsViewModel {
     }
 
     public func refreshMicrophones() {
-        if let microphonesReader {
-            availableMicrophones = microphonesReader()
-        }
+        if let microphonesReader { availableMicrophones = microphonesReader() }
     }
 
     public func applyMicrophones(_ devices: [AudioInputDeviceInfo]) {
@@ -168,9 +177,7 @@ public final class SettingsViewModel {
         }
     }
 
-    public func updateHotwordStatus(_ status: String) {
-        hotwordStatusText = status
-    }
+    public func updateHotwordStatus(_ status: String) { hotwordStatusText = status }
 
     public func applyVocabularySnapshot(_ vocab: HotwordVocabulary) {
         hotwordEntries = vocab.entries
@@ -201,17 +208,15 @@ public final class SettingsViewModel {
 
     public func applyPermissionsSnapshot(_ snapshot: PermissionsSnapshot) {
         permissions = snapshot
-        if let diagnosticProvider {
-            lastInsertionDiagnostic = diagnosticProvider()
-        }
+        if let diagnosticProvider { lastInsertionDiagnostic = diagnosticProvider() }
     }
 
     public var isCredentialConfigured: Bool {
-        larkyKeyStatus != "未配置"
+        activeProviderDescriptor != nil && activeProviderCredentialStatus != "未配置"
     }
 
     public var gatewayHost: String {
-        SettingsTelemetrySummary.gatewayHost(from: config.larkyBaseURL)
+        activeGatewayHost.isEmpty ? SettingsTelemetrySummary.gatewayHost(from: config.larkyBaseURL) : activeGatewayHost
     }
 
     public func updateTelemetry(
@@ -225,10 +230,18 @@ public final class SettingsViewModel {
         lastLatencySummary = latencySummary
         self.recentLatencies = recentLatencies
         telemetry = SettingsTelemetrySummary(metrics: recentLatencies)
+        refreshDiagnostics()
     }
 
     public func applyConfig(key: String, value: String) {
-        updateConfig { try $0.apply(key: key, value: value) }
+        let allowed: Set<SpeechProviderID>? = engineRegistry.registeredIDs.isEmpty
+            ? nil
+            : Set(engineRegistry.registeredIDs)
+        updateConfig { try $0.apply(key: key, value: value, allowedProviders: allowed) }
+    }
+
+    public func switchSpeechProvider(_ providerID: SpeechProviderID) {
+        applyConfig(key: "speechProvider", value: providerID.rawValue)
     }
 
     public func updatePrimaryShortcut(_ spec: ShortcutSpec) {
@@ -261,9 +274,7 @@ public final class SettingsViewModel {
     }
 
     public func removeTriggerWord(id: String) {
-        updateConfig { cfg in
-            cfg.triggerWords.removeAll { $0.id == id }
-        }
+        updateConfig { cfg in cfg.triggerWords.removeAll { $0.id == id } }
     }
 
     private func updateConfig(_ transform: (inout QuillConfig) throws -> Void) {
@@ -279,13 +290,16 @@ public final class SettingsViewModel {
         let previous = config
         config = updated
         onConfigUpdated?(updated)
+        let providerChanged = previous.speechProvider != updated.speechProvider
         let gatewayChanged = previous.larkyBaseURL != updated.larkyBaseURL
-        if gatewayChanged || previous.engineMode != updated.engineMode { invalidateProbe() }
+        if providerChanged || gatewayChanged || previous.engineMode != updated.engineMode {
+            invalidateProbe()
+        }
         if previous.llmBaseURL != updated.llmBaseURL || previous.llmEnabled != updated.llmEnabled {
             invalidateMagpieStatus()
         }
-        if gatewayChanged { keyFeedbackMessage = nil }
-        if gatewayChanged || reloading { refreshCredentialStatus() }
+        if providerChanged || gatewayChanged { keyFeedbackMessage = nil }
+        if providerChanged || gatewayChanged || reloading { refreshCredentialStatus() }
         if reloading || previous.decisionRoute != updated.decisionRoute {
             refreshGoogleDecisionCredentialStatus()
         }
@@ -307,6 +321,7 @@ public final class SettingsViewModel {
         isProbing = false
         guard expectedGeneration == probeGeneration else { return }
         probeReport = report
+        refreshDiagnostics()
     }
 
     func invalidateProbe() {

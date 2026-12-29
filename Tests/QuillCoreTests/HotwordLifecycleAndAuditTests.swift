@@ -32,8 +32,8 @@ private final class AuditMockTransport: BatchHTTPTransport, @unchecked Sendable 
 
 private struct AuditGoogleCreds: GoogleDecisionCredentialProviding {
     let apiKey: String?
-    func resolveGoogleDecision() -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(
+    func resolveGoogleDecision() -> ResolvedDecisionCredentials {
+        ResolvedDecisionCredentials(
             baseURL: "http://127.0.0.1:8899/v1beta",
             apiKey: apiKey,
             source: apiKey == nil ? .unset : .magpieConfig
@@ -363,15 +363,17 @@ struct HotwordLifecycleAndAuditTests {
         let snap = HistoryTestFixtures.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: snap)
         let batchStub = HistoryBatchStub(result: .usable(text: "更新 Base CI 和 Google", completeness: .complete))
+        let vocabSnap: @Sendable () -> HotwordVocabulary = { vocab }
         let coord = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in batchStub },
+            engineRegistry: makeBatchRegistry { _ in batchStub },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport(),
             postProcessor: proc,
-            vocabularySnapshotProvider: { vocab },
-            credentialProvider: HistoryCredsStub()
+            vocabularySnapshotProvider: vocabSnap
         )
         var committed = ""
         var retired: [VocabularyRetirementSuggestion] = []

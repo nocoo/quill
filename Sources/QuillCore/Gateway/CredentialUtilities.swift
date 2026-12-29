@@ -8,7 +8,7 @@ public enum CredentialSource: String, Sendable, Equatable {
     case unset
 }
 
-public struct ResolvedLarkyCredentials: Sendable, Equatable {
+public struct ResolvedDecisionCredentials: Sendable, Equatable {
     public let baseURL: String
     public let apiKey: String?
     public let source: CredentialSource
@@ -20,18 +20,12 @@ public struct ResolvedLarkyCredentials: Sendable, Equatable {
     }
 
     public var maskedKey: String {
-        LarkyEndpointResolver.maskAPIKey(apiKey)
+        EndpointSafetyValidator.maskAPIKey(apiKey)
     }
 }
 
-public protocol LarkyCredentialProviding: Sendable {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws
-    func deleteKey(forOrigin origin: String) throws
-}
-
 public protocol GoogleDecisionCredentialProviding: Sendable {
-    func resolveGoogleDecision() -> ResolvedLarkyCredentials
+    func resolveGoogleDecision() -> ResolvedDecisionCredentials
 }
 
 public enum MagpieProvidersParser {

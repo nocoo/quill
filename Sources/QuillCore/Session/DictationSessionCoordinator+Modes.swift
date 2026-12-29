@@ -5,29 +5,42 @@ extension DictationSessionCoordinator {
         teardownSession(reason: .superseded, clearSnapshot: false, shortcutDisposition: .none)
         let base = capturedSnapshot ?? snapshotProvider()
         capturedSnapshot = base.withGeneration(currentGeneration)
-        guard let credentialProvider, batchClientFactory != nil else {
-            abortToIdle()
-            _ = islandVM.showFeedback(message: "Batch 引擎未配置", tone: .error, geometry: geometryProvider())
+        let token = realtimeSessionToken
+        guard let (_, snapshot) = resolveTurnEngineAndSnapshot(config: config, token: token),
+              batchTransport != nil else {
+            if batchTransport == nil && activeSessionSnapshot != nil {
+                let failure = SpeechFailure(
+                    provider: config.speechProvider,
+                    stage: .batch,
+                    kind: .unknownProvider,
+                    reason: .unregisteredProvider
+                )
+                recordSessionFailure(failure, forToken: token)
+                let alert = presentSpeechFailure(failure, token: token)
+                abortToIdle()
+                if let msg = alert.islandMessage {
+                    _ = islandVM.showFeedback(message: msg, tone: alert.tone, geometry: geometryProvider())
+                }
+                onSpeechAlert?(alert)
+            }
             return
         }
-        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
-        guard let apiKey = creds.apiKey, !apiKey.isEmpty else {
-            abortToIdle()
-            let msg = "未配置 Larky API Key · 请在偏好设置录入"
-            _ = islandVM.showFeedback(message: msg, tone: .warning, geometry: geometryProvider())
-            return
-        }
-        activeSessionAPIKey = apiKey
         activeEngineMode = .batchOnly
-        realtimeStartError = nil
         _ = islandVM.beginPresentation(phase: .listeningCompact, geometry: geometryProvider())
-        islandVM.outputLanguageBadge = config.outputLanguage.badge
+        islandVM.outputLanguageBadge = snapshot.config.outputLanguage.badge
         applyCommandPresentationIfNeeded()
         islandVM.isLocalOnly = true
         islandVM.isLatched = isLatched
         islandVM.isConnecting = false
         onPhaseChanged?()
-        notifyReadyToSpeakIfListening(token: realtimeSessionToken)
+        diagnostics?.record(SpeechDiagnosticEvent(
+            sessionToken: token,
+            provider: snapshot.providerID,
+            stage: .batch,
+            severity: .info,
+            kind: .sessionStarted
+        ))
+        notifyReadyToSpeakIfListening(token: token)
     }
 
     func finishRealtimeOnlySession(
@@ -35,13 +48,15 @@ extension DictationSessionCoordinator {
         passesSpeechGate: Bool,
         pcmByteCount: Int
     ) async -> InsertionOutcome {
+        let token = realtimeSessionToken
         guard let client = activeRealtimeClient else {
-            let msg = realtimeStartError ?? "实时连接尚未就绪"
+            let alert = arbitrateSessionWarning(forToken: token, allowMinorFailures: true)
             resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
+            let msg = alert?.islandMessage ?? "实时连接尚未就绪"
+            _ = islandVM.showFeedback(message: msg, tone: alert?.tone ?? .error, geometry: geometryProvider())
+            if let alert { onSpeechAlert?(alert) }
             return .deniedNoWrite(.cancelled)
         }
-        let token = realtimeSessionToken
         let hasCloudText = !islandVM.preview.combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if !passesSpeechGate && !hasCloudText {
             await client.abort()
@@ -57,6 +72,9 @@ extension DictationSessionCoordinator {
         guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
         let result = await client.finish()
+        if case .failed(let failure) = result {
+            recordSessionFailure(failure, forToken: token)
+        }
         guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         return await refineRealtimeResult(result, token: token)
     }
@@ -73,10 +91,16 @@ extension DictationSessionCoordinator {
                 token: token
             )
         }
-        let config = configProvider()
+        let turnSnapshot = snapshot(forToken: token)
+        let config = turnSnapshot?.config ?? configProvider()
         guard case .usable(let rawText, let completeness) = result,
               let postProcessor, config.llmEnabled else {
-            return await handleUnrefinedRealtimeResult(result, token: token, config: config)
+            return await handleUnrefinedRealtimeResult(
+                result,
+                token: token,
+                provider: turnSnapshot?.providerID ?? config.speechProvider,
+                config: config
+            )
         }
         let cleanedInput = TextNormalizer.cleanRealtimeOutput(rawText)
         guard !cleanedInput.isEmpty else {
@@ -89,7 +113,7 @@ extension DictationSessionCoordinator {
             cleanedInput: cleanedInput,
             completeness: completeness,
             postProcessor: postProcessor,
-            config: config,
+            snapshot: turnSnapshot,
             token: token
         )
     }
@@ -97,6 +121,7 @@ extension DictationSessionCoordinator {
     private func handleUnrefinedRealtimeResult(
         _ result: RealtimeTranscriptResult,
         token: UInt64,
+        provider: SpeechProviderID,
         config: QuillConfig
     ) async -> InsertionOutcome {
         let rtText: String? = if case .usable(let text, _) = result {
@@ -106,6 +131,7 @@ extension DictationSessionCoordinator {
         }
         let trace = SessionHistoryTrace(
             engineMode: .rtOnly,
+            realtimeProvider: provider,
             strategyLabel: "RT",
             realtimeText: rtText,
             llmTrace: HistoryLLMTrace(model: nil, outcome: CleanupOutcome.skipped.rawValue, cleanedText: nil),
@@ -114,23 +140,49 @@ extension DictationSessionCoordinator {
         return await handleRealtimeResult(result, token: token, historyTrace: trace)
     }
 
+    private struct ResolvedTurnValues {
+        let config: QuillConfig
+        let provider: SpeechProviderID
+        let vocab: [String]
+        let mappings: [VocabularyMapping]
+    }
+
+    private func resolvedTurnValues(from snapshot: SpeechSessionSnapshot?) -> ResolvedTurnValues {
+        if let snapshot {
+            return ResolvedTurnValues(
+                config: snapshot.config,
+                provider: snapshot.providerID,
+                vocab: snapshot.effectiveVocabulary,
+                mappings: snapshot.vocabularyMappings
+            )
+        }
+        let cfg = configProvider()
+        return ResolvedTurnValues(
+            config: cfg,
+            provider: cfg.speechProvider,
+            vocab: vocabularyProvider?() ?? [],
+            mappings: vocabularyMappingsProvider?() ?? []
+        )
+    }
+
     private func runRealtimeCleanup(
         cleanedInput: String,
         completeness: RealtimeCompleteness,
         postProcessor: any TranscriptPostProcessor,
-        config: QuillConfig,
+        snapshot: SpeechSessionSnapshot?,
         token: UInt64
     ) async -> InsertionOutcome {
+        let values = resolvedTurnValues(from: snapshot)
         let cleaned = await postProcessor.cleanup(
             rtText: cleanedInput,
             batchText: nil,
-            config: config,
-            vocabulary: vocabularyProvider?() ?? [],
-            mappings: vocabularyMappingsProvider?() ?? []
+            config: values.config,
+            vocabulary: values.vocab,
+            mappings: values.mappings
         )
         let finalText = cleaned.text.isEmpty ? cleanedInput : cleaned.text
         guard token == realtimeSessionToken else {
-            if endedReasons[token] == .committedPreview, !Task.isCancelled, config.llmEnabled {
+            if endedReasons[token] == .committedPreview, !Task.isCancelled, values.config.llmEnabled {
                 scheduleHotwordExtraction(
                     from: finalText,
                     token: token,
@@ -146,10 +198,11 @@ extension DictationSessionCoordinator {
         guard !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         let trace = SessionHistoryTrace(
             engineMode: .rtOnly,
+            realtimeProvider: values.provider,
             strategyLabel: cleaned.outcome == .cleaned ? "RT+LLM" : "RT",
             realtimeText: cleanedInput,
-            llmTrace: DualEnginePostProcessor.makeLLMTrace(from: cleaned, fallbackModel: config.llmModel),
-            willRunHotwordDecision: config.llmEnabled
+            llmTrace: DualEnginePostProcessor.makeLLMTrace(from: cleaned, fallbackModel: values.config.llmModel),
+            willRunHotwordDecision: values.config.llmEnabled
         )
         return await handleRealtimeResult(
             .usable(text: finalText, completeness: completeness),
@@ -171,18 +224,19 @@ extension DictationSessionCoordinator {
             _ = islandVM.beginCollapse()
             return .deniedNoWrite(.cancelled)
         }
-        let config = configProvider()
-        guard let batchClient = makeBatchClient(config: config) else {
+        guard let turnSnapshot = snapshot(forToken: token),
+              let batchClient = makeBatchClient(for: turnSnapshot, token: token) else {
             resetActiveSessionState(reason: .cancelled)
-            _ = islandVM.showFeedback(message: "Batch 引擎未配置", tone: .error, geometry: geometryProvider())
+            _ = islandVM.showFeedback(message: "批量语音引擎未就绪", tone: .error, geometry: geometryProvider())
             return .deniedNoWrite(.cancelled)
         }
         islandVM.phase = .refining
-        let vocabulary = vocabularyProvider?() ?? []
-        let mappings = vocabularyMappingsProvider?() ?? []
         let start = Date()
         if activeCommandContext != nil {
             let batchResult = await batchClient.transcribe(wavData: wavData)
+            if case .failed(let failure) = batchResult {
+                recordSessionFailure(failure, forToken: token)
+            }
             let batchMs = max(0, Int(Date().timeIntervalSince(start) * 1_000.0))
             let batchText: String? = if case .usable(let text, _) = batchResult { text } else { nil }
             guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
@@ -198,11 +252,20 @@ extension DictationSessionCoordinator {
             wavData: wavData,
             batchClient: batchClient,
             postProcessor: postProcessor,
-            config: config,
-            vocabulary: vocabulary,
-            mappings: mappings
+            config: turnSnapshot.config,
+            vocabulary: turnSnapshot.effectiveVocabulary,
+            mappings: turnSnapshot.vocabularyMappings
         )
-        return await finalizeDualOutcome(outcome, token: token, startedAt: start, isHybrid: false, config: config)
+        if case .failed(let failure) = outcome.result {
+            recordSessionFailure(failure, forToken: token)
+        }
+        return await finalizeDualOutcome(
+            outcome,
+            token: token,
+            startedAt: start,
+            isHybrid: false,
+            snapshot: turnSnapshot
+        )
     }
 
     func finishHybridSession(
@@ -233,14 +296,16 @@ extension DictationSessionCoordinator {
         await flushOutboundQueueAndStop()
         guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
-        let config = configProvider()
-        let batchClient = makeBatchClient(config: config)
+        let turnSnapshot = snapshot(forToken: token)
+        let batchClient = turnSnapshot.flatMap { makeBatchClient(for: $0, token: token) }
         let start = Date()
         let (rtResult, (batchResult, batchMs)) = await runHybridPair(
             client: client,
             wavData: wavData,
             batchClient: batchClient
         )
+        if case .failed(let failure) = rtResult { recordSessionFailure(failure, forToken: token) }
+        if case .failed(let failure) = batchResult { recordSessionFailure(failure, forToken: token) }
         guard token == realtimeSessionToken || endedReasons[token] == .committedPreview, !Task.isCancelled else {
             return .deniedNoWrite(.cancelled)
         }
@@ -271,20 +336,34 @@ extension DictationSessionCoordinator {
                 token: token
             )
         }
+        let turnSnapshot = snapshot(forToken: token)
+        if endedReasons[token] == .committedPreview,
+           let alert = arbitrateSessionWarning(forToken: token, allowMinorFailures: false),
+           currentShortcutState == .idle,
+           let message = alert.islandMessage {
+            _ = islandVM.showFeedback(message: message, tone: alert.tone, geometry: geometryProvider())
+            onSpeechAlert?(alert)
+        }
         guard claimToken(&fastClaimedTokens, token) else {
             return .deniedNoWrite(.cancelled)
         }
-        let config = configProvider()
+        let values = resolvedTurnValues(from: turnSnapshot)
         let outcome = await DualEnginePostProcessor.runHybrid(
             rtResult: rtResult,
             batchResult: batchResult,
             batchMs: batchMs,
             postProcessor: postProcessor,
-            config: config,
-            vocabulary: vocabularyProvider?() ?? [],
-            mappings: vocabularyMappingsProvider?() ?? []
+            config: values.config,
+            vocabulary: values.vocab,
+            mappings: values.mappings
         )
-        return await finalizeDualOutcome(outcome, token: token, startedAt: startedAt, isHybrid: true, config: config)
+        return await finalizeDualOutcome(
+            outcome,
+            token: token,
+            startedAt: startedAt,
+            isHybrid: true,
+            snapshot: turnSnapshot
+        )
     }
 
     private func runHybridPair(
@@ -327,11 +406,12 @@ extension DictationSessionCoordinator {
         token: UInt64,
         startedAt: Date,
         isHybrid: Bool,
-        config: QuillConfig
+        snapshot: SpeechSessionSnapshot?
     ) async -> InsertionOutcome {
+        let values = resolvedTurnValues(from: snapshot)
         let ranFast = outcome.didAttemptLLM
         guard token == realtimeSessionToken else {
-            if endedReasons[token] == .committedPreview, !Task.isCancelled, config.llmEnabled,
+            if endedReasons[token] == .committedPreview, !Task.isCancelled, values.config.llmEnabled,
                case .usable(let finalText, _) = outcome.result {
                 scheduleHotwordExtraction(
                     from: finalText,
@@ -361,12 +441,14 @@ extension DictationSessionCoordinator {
         ))
         let trace = SessionHistoryTrace(
             engineMode: isHybrid ? .hybrid : .batchOnly,
+            realtimeProvider: isHybrid ? values.provider : nil,
+            batchProvider: values.provider,
             strategyLabel: outcome.strategyLabel,
             realtimeText: outcome.realtimeText,
             batchText: outcome.batchText,
             llmTrace: outcome.llmTrace,
             decisionMergeText: outcome.decisionMergeText,
-            willRunHotwordDecision: config.llmEnabled
+            willRunHotwordDecision: values.config.llmEnabled
         )
         return await handleRealtimeResult(
             outcome.result,
@@ -375,104 +457,5 @@ extension DictationSessionCoordinator {
             token: token,
             historyTrace: trace
         )
-    }
-
-    func handleRealtimeResult(
-        _ result: RealtimeTranscriptResult,
-        proposedTerms: [String] = [],
-        needsFastPass: Bool = true,
-        token: UInt64? = nil,
-        historyTrace: SessionHistoryTrace? = nil
-    ) async -> InsertionOutcome {
-        let resolvedToken = token ?? realtimeSessionToken
-        let fallbackMode = activeEngineMode ?? configProvider().engineMode
-        switch result {
-        case .usable(let rawText, let completeness):
-            return await finishUsableRealtimeResult(
-                UsableRealtimePayload(
-                    rawText: rawText,
-                    partialWarning: completeness == .partial,
-                    proposedTerms: proposedTerms,
-                    needsFastPass: needsFastPass,
-                    resolvedToken: resolvedToken,
-                    fallbackMode: fallbackMode,
-                    historyTrace: historyTrace
-                )
-            )
-        case .empty:
-            _ = takeSessionAudio(forToken: resolvedToken)
-            resetActiveSessionState()
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        case .failed(let reason):
-            let msg = realtimeStartError ?? Self.formatRealtimeError(reason, apiKey: activeSessionAPIKey)
-            let audioData = takeSessionAudio(forToken: resolvedToken)
-            resetActiveSessionState()
-            recordFailedSessionAudioHistory(message: msg, engineMode: fallbackMode, audioData: audioData)
-            _ = islandVM.showFeedback(message: msg, tone: .error, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        }
-    }
-
-    private struct UsableRealtimePayload {
-        let rawText: String
-        let partialWarning: Bool
-        let proposedTerms: [String]
-        let needsFastPass: Bool
-        let resolvedToken: UInt64
-        let fallbackMode: EngineMode
-        let historyTrace: SessionHistoryTrace?
-    }
-
-    private func finishUsableRealtimeResult(_ payload: UsableRealtimePayload) async -> InsertionOutcome {
-        let text = TextNormalizer.cleanRealtimeOutput(payload.rawText)
-        guard !text.isEmpty else {
-            _ = takeSessionAudio(forToken: payload.resolvedToken)
-            resetActiveSessionState()
-            _ = islandVM.showFeedback(message: "未检测到清晰语句", tone: .info, geometry: geometryProvider())
-            return .deniedNoWrite(.cancelled)
-        }
-        let effectiveTrace = payload.historyTrace ?? SessionHistoryTrace(
-            engineMode: payload.fallbackMode,
-            strategyLabel: payload.fallbackMode.rawValue,
-            realtimeText: text,
-            willRunHotwordDecision: configProvider().llmEnabled
-        )
-        if tryDispatchTriggerWord(text: text, trace: effectiveTrace, token: payload.resolvedToken) {
-            return .deniedNoWrite(.cancelled)
-        }
-        guard claimToken(&claimedInsertTokens, payload.resolvedToken) else { return .deniedNoWrite(.cancelled) }
-        let myInsertID = activeInsertID
-        let captured = (capturedSnapshot ?? snapshotProvider()).withGeneration(currentGeneration)
-        let outcome = await performInsertion(text: text, capturedOverride: captured, ownerInsertID: myInsertID)
-        guard payload.resolvedToken == realtimeSessionToken, myInsertID == activeInsertID, !Task.isCancelled else {
-            return .deniedNoWrite(.cancelled)
-        }
-        let audioData = takeSessionAudio(forToken: payload.resolvedToken)
-        resetActiveSessionState()
-        let observation = (outcome == .insertedAX || outcome == .pastedHID)
-            ? PostInsertObservationRequest(insertedText: text, snapshot: captured)
-            : nil
-        let entryID = recordSessionHistory(
-            finalText: text,
-            outcome: outcome,
-            trace: effectiveTrace.withObservePostEdit(observation != nil),
-            audioData: audioData
-        )
-        presentInsertionFeedback(outcome: outcome, text: text, partialWarning: payload.partialWarning)
-        let seeded = entryID != nil && observation != nil
-            && (onHistoryRecorded != nil || onHistoryRecordedWithAudio != nil)
-        let scheduleOpts = HotwordScheduleOptions(
-            proposedTerms: payload.proposedTerms,
-            needsFastPass: payload.needsFastPass,
-            historyEntryID: entryID,
-            observation: observation,
-            rtText: effectiveTrace.realtimeText,
-            batchText: effectiveTrace.batchText,
-            audioData: audioData,
-            historyStatusSeeded: seeded
-        )
-        scheduleHotwordExtraction(from: text, token: payload.resolvedToken, options: scheduleOpts)
-        return outcome
     }
 }

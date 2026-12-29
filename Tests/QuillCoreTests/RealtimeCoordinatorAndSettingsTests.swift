@@ -2,33 +2,6 @@ import Foundation
 import QuillCore
 import Testing
 
-private final class StubCredentialProvider: LarkyCredentialProviding, @unchecked Sendable {
-    var resolved: ResolvedLarkyCredentials
-    var saved: (key: String, origin: String)?
-    var deletedOrigin: String?
-    var shouldThrow = false
-
-    init(resolved: ResolvedLarkyCredentials) {
-        self.resolved = resolved
-    }
-
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        resolved
-    }
-
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {
-        if shouldThrow { throw ConfigError.lockTimeout }
-        saved = (apiKey, origin)
-        resolved = ResolvedLarkyCredentials(baseURL: origin, apiKey: apiKey, source: .envFile)
-    }
-
-    func deleteKey(forOrigin origin: String) throws {
-        if shouldThrow { throw ConfigError.lockTimeout }
-        deletedOrigin = origin
-        resolved = ResolvedLarkyCredentials(baseURL: origin, apiKey: nil, source: .unset)
-    }
-}
-
 private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Sendable {
     private let lock = NSLock()
     var startError: Error?
@@ -37,13 +10,9 @@ private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Send
     private var storage: [String] = []
     var onPreview: (@Sendable (RealtimeTranscriptPreview) -> Void)?
 
-    var events: [String] {
-        lock.withLock { storage }
-    }
+    var events: [String] { lock.withLock { storage } }
 
-    private func record(_ event: String) {
-        lock.withLock { storage.append(event) }
-    }
+    private func record(_ event: String) { lock.withLock { storage.append(event) } }
 
     func start() async throws {
         record("start")
@@ -51,13 +20,8 @@ private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Send
         onPreview?(RealtimeTranscriptPreview(confirmed: "你好", hypothesis: "Quill"))
     }
 
-    func appendPCM(_ data: Data) async {
-        record("append:\(data.count)")
-    }
-
-    func commitSegment() async {
-        record("commit")
-    }
+    func appendPCM(_ data: Data) async { record("append:\(data.count)") }
+    func commitSegment() async { record("commit") }
 
     func finish() async -> RealtimeTranscriptResult {
         record("finish")
@@ -68,9 +32,7 @@ private final class FakeRealtimeClient: RealtimeDictationClient, @unchecked Send
         return finishResult
     }
 
-    func abort() async {
-        record("abort")
-    }
+    func abort() async { record("abort") }
 }
 
 private final class InMemoryHotwordStore: HotwordStoreProviding, @unchecked Sendable {
@@ -109,20 +71,18 @@ struct RealtimeCoordinatorAndSettingsTests {
     func rtOnlyCompleteAndPartial() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
-        let creds = StubCredentialProvider(
-            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_1234", source: .envFile)
-        )
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, onPreview in
-                client.onPreview = onPreview
+            engineRegistry: makeRealtimeRegistry { context in
+                client.onPreview = context.onPreview
                 return client
             },
-            credentialProvider: creds
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
 
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
@@ -163,20 +123,18 @@ struct RealtimeCoordinatorAndSettingsTests {
     func latePreviewIgnoredDuringRefining() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
-        let creds = StubCredentialProvider(
-            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_1234", source: .envFile)
-        )
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, onPreview in
-                client.onPreview = onPreview
+            engineRegistry: makeRealtimeRegistry { context in
+                client.onPreview = context.onPreview
                 return client
             },
-            credentialProvider: creds
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
         var reopenedDuringFinish = false
         coordinator.onPhaseChanged = { [weak coordinator] in
@@ -202,17 +160,16 @@ struct RealtimeCoordinatorAndSettingsTests {
     func rtOnlyMissingKeyAndSilence() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
-        let creds = StubCredentialProvider(
-            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
-        )
+        let creds = InMemorySpeechCredentialSources.withDefaultKey(nil)
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in client },
-            credentialProvider: creds
+            engineRegistry: makeRealtimeRegistry { _ in client },
+            credentialSources: creds,
+            realtimeTransport: NoopCoreSpeechTransport()
         )
 
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
@@ -221,25 +178,19 @@ struct RealtimeCoordinatorAndSettingsTests {
         _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 150, doubleTapEnabled: false))
         #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
 
-        creds.resolved = ResolvedLarkyCredentials(
-            baseURL: "https://larky.hexly.ai/mai",
-            apiKey: "lky_ok",
-            source: .envFile
-        )
+        creds.setKey("lky_ok")
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 600))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 720))
         _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 900, doubleTapEnabled: false))
         _ = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 0)
         #expect(client.events.contains("abort"))
 
-        // Silence longer than 200ms without cloud preview must abort immediately without entering refining/LLM.
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_100))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_220))
         _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_400, doubleTapEnabled: false))
         let silentLong = await coordinator.finishActiveSession(passesSpeechGate: false, pcmByteCount: 16_000)
         #expect(silentLong == .deniedNoWrite(.cancelled) && coordinator.islandVM.phase == .committed)
 
-        // Low-RMS speech with already-streamed cloud preview must NOT be aborted locally.
         client.finishResult = .usable(text: "低音量识别成功", completeness: .complete)
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_600))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_720))
@@ -251,22 +202,21 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(rescued == .pastedHID && coordinator.lastInsertedText == "低音量识别成功")
     }
 
-    @Test("rtOnly preserves a late handshake rejection over the finish timeout")
+    @Test("rtOnly preserves a higher-priority handshake rejection over a finish timeout")
     @MainActor
     func rtOnlyHandshakeRejectedAfterStop() async {
         let snap = Self.makeSnapshot()
         let client = FakeRealtimeClient()
         client.startError = TransportError.handshakeRejected(statusCode: 403, errorCode: "ip_not_allowed", message: nil)
-        client.finishResult = .failed("handshakeTimeout")
+        client.finishResult = .failed(makeStubFailure(stage: .finish, kind: .handshakeTimeout))
         let coordinator = DictationSessionCoordinator(
             insertionBackend: FakeInsertionBackend(snapshot: snap),
             configProvider: { QuillConfig(engineMode: .rtOnly) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in client },
-            credentialProvider: StubCredentialProvider(
-                resolved: ResolvedLarkyCredentials(baseURL: "https://example.test", apiKey: "stub", source: .envFile)
-            )
+            engineRegistry: makeRealtimeRegistry { _ in client },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
 
         coordinator.handleShortcutEvent(.uiStartTap)
@@ -276,27 +226,28 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(!coordinator.islandVM.isConnecting)
         #expect(coordinator.currentShortcutState == .refining(isCommand: false))
         #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
-        let message = DictationSessionCoordinator.formatRealtimeError("ip_not_allowed")
-        #expect(coordinator.islandVM.phase == .feedback(message: message, tone: .error))
+        if case .feedback(let msg, .error) = coordinator.islandVM.phase {
+            #expect(msg.contains("未获授权"))
+        } else {
+            Issue.record("Expected jargon-free IP authorization guidance")
+        }
         #expect(coordinator.currentShortcutState == .idle)
     }
 
-    @Test("rtOnly mode handles empty transcript, 403, timeout, and cancel")
+    @Test("rtOnly mode handles empty transcript, IP denial, timeout, and cancel")
     @MainActor
     func rtOnlyGatewayErrorsAndCancel() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
-        let creds = StubCredentialProvider(
-            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
-        )
         let client = FakeRealtimeClient()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .hold) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in client },
-            credentialProvider: creds
+            engineRegistry: makeRealtimeRegistry { _ in client },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
 
         client.finishResult = .empty
@@ -305,21 +256,16 @@ struct RealtimeCoordinatorAndSettingsTests {
         _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 1_500, doubleTapEnabled: false))
         #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
 
-        client.finishResult = .failed("ip_not_allowed")
+        client.finishResult = .failed(makeStubFailure(stage: .handshake, kind: .accessDeniedIP, reason: .ipNotAllowed))
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 1_800))
         _ = coordinator.handleShortcutEvent(.chordGraceTimeout(nowMs: 1_920))
         _ = coordinator.handleShortcutEvent(.primaryUp(nowMs: 2_100, doubleTapEnabled: false))
         #expect(await coordinator.finishActiveSession() == .deniedNoWrite(.cancelled))
         if case .feedback(let msg, .error) = coordinator.islandVM.phase {
-            #expect(msg.contains("403"))
+            #expect(msg.contains("未获授权"))
         } else {
-            Issue.record("Expected 403 error feedback")
+            Issue.record("Expected accessDeniedIP feedback")
         }
-
-        #expect(DictationSessionCoordinator.formatRealtimeError("401 unauthorized").contains("401"))
-        #expect(DictationSessionCoordinator.formatRealtimeError("missingAPIKey").contains("API Key"))
-        #expect(DictationSessionCoordinator.formatRealtimeError("handshakeTimeout").contains("超时"))
-        #expect(DictationSessionCoordinator.formatRealtimeError("other").contains("other"))
 
         client.startError = TransportError.handshakeTimeout
         _ = coordinator.handleShortcutEvent(.modifierPrimaryDown(nowMs: 2_400))
@@ -336,55 +282,56 @@ struct RealtimeCoordinatorAndSettingsTests {
         #expect(!coordinator.isRealtimeSessionActive)
     }
 
-    @Test("SettingsViewModel manages Larky URL, file key lifecycle, and probe execution")
+    @Test("SettingsViewModel manages provider credentials lifecycle, diagnostics, and probe execution")
     @MainActor
     func settingsCredentialFileAndProbe() async {
         let store = InMemoryConfigStore()
-        let creds = StubCredentialProvider(
-            resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
-        )
-        let sampleReport = LarkyProbeReport(
+        let creds = InMemorySpeechCredentialSources.withDefaultKey(nil)
+        let sink = InMemorySpeechDiagnosticsSink()
+        sink.record(SpeechDiagnosticEvent(
+            provider: .mai, stage: .connect, severity: .info, kind: .connectStarted, latencyMs: 12
+        ))
+        let sampleReport = SpeechProbeReport(
+            provider: .mai,
             gatewayOrigin: "https://larky.hexly.ai",
             keySource: "file",
             maskedKey: "lky_1234****",
-            maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 180),
+            realtime: ProbeCheckResult(status: "ok", latencyMs: 180),
             exitCodeValue: CLIExitCode.ok.rawValue
+        )
+        let perms = PermissionsSnapshot(
+            microphone: .authorized, accessibilityTrusted: true, postEventAccess: true, hotkeyBackend: .hidTap
         )
         let settingsVM = SettingsViewModel(
             store: store,
-            permissionsReader: {
-                PermissionsSnapshot(
-                    microphone: .authorized,
-                    accessibilityTrusted: true,
-                    postEventAccess: true,
-                    hotkeyBackend: .hidTap
-                )
-            },
+            permissionsReader: { perms },
             micRequester: {},
             axPrompter: {},
             openSettings: { _ in },
             probeRunner: { _ in sampleReport },
-            credentialProvider: creds
+            engineRegistry: makeStubSpeechRegistry(),
+            credentialSources: creds,
+            diagnostics: sink
         )
 
-        #expect(settingsVM.larkyKeyStatus == "未配置")
-        settingsVM.saveLarkyAPIKey("   ")
+        #expect(settingsVM.activeProviderCredentialStatus == "未配置")
+        #expect(settingsVM.formattedDiagnosticsLog().contains("connectStarted"))
+        settingsVM.saveAPIKey("   ")
         #expect(settingsVM.keyFeedbackMessage?.contains("不能为空") == true)
-        settingsVM.saveLarkyAPIKey("lky_12345678")
-        #expect(creds.saved?.origin == "https://larky.hexly.ai")
-        #expect(settingsVM.larkyKeyStatus.contains("file"))
+        settingsVM.saveAPIKey("lky_12345678")
+        #expect(settingsVM.activeProviderCredentialStatus.contains("file"))
         settingsVM.applyConfig(key: "larkyBaseURL", value: "https://larky.hexly.ai/mai")
         #expect(settingsVM.statusMessage == nil)
         settingsVM.applyConfig(key: "larkyBaseURL", value: "http://evil.example.com")
         #expect(settingsVM.statusMessage != nil)
         await settingsVM.runRealtimeProbe()
         #expect(settingsVM.probeReport == sampleReport && !settingsVM.isProbing)
-        settingsVM.deleteLarkyAPIKey()
-        #expect(settingsVM.larkyKeyStatus == "未配置")
+        settingsVM.deleteAPIKey()
+        #expect(settingsVM.activeProviderCredentialStatus == "未配置")
         creds.shouldThrow = true
-        settingsVM.saveLarkyAPIKey("lky_fail")
+        settingsVM.saveAPIKey("lky_fail")
         #expect(settingsVM.keyFeedbackMessage?.contains("保存失败") == true)
-        settingsVM.deleteLarkyAPIKey()
+        settingsVM.deleteAPIKey()
         #expect(settingsVM.keyFeedbackMessage?.contains("清除失败") == true)
     }
 }

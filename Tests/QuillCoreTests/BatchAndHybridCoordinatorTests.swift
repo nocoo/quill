@@ -2,23 +2,6 @@ import Foundation
 import QuillCore
 import Testing
 
-private struct CoordBatchStub: BatchTranscriptionClient {
-    let result: RealtimeTranscriptResult
-    func transcribe(wavData: Data) async -> RealtimeTranscriptResult { result }
-}
-
-private struct CoordRTStub: RealtimeDictationClient {
-    let result: RealtimeTranscriptResult
-    var failHandshake = false
-    func start() async throws {
-        if failHandshake { throw TransportError.handshakeTimeout }
-    }
-    func appendPCM(_ data: Data) async {}
-    func commitSegment() async {}
-    func finish() async -> RealtimeTranscriptResult { result }
-    func abort() async {}
-}
-
 private struct CoordProcStub: TranscriptPostProcessor {
     let cleanupResult: CleanupResult
     let decisionResult: CleanupResult
@@ -40,18 +23,36 @@ private struct CoordProcStub: TranscriptPostProcessor {
     ) async -> [String] { extractedHotwords }
 }
 
-private struct CoordCredsStub: LarkyCredentialProviding {
-    let resolved: ResolvedLarkyCredentials
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials { resolved }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
+private actor ReadyGateRTClient: RealtimeDictationClient {
+    private var ready = false
+    private var waiters: [CheckedContinuation<Void, Error>] = []
+
+    func start() async throws {}
+
+    func waitUntilReady() async throws {
+        if ready { return }
+        try await withCheckedThrowingContinuation { waiters.append($0) }
+    }
+
+    func markReady() {
+        ready = true
+        let list = waiters
+        waiters.removeAll()
+        for waiter in list { waiter.resume() }
+    }
+
+    func appendPCM(_ data: Data) async {}
+    func commitSegment() async {}
+    func finish() async -> RealtimeTranscriptResult { .empty }
+    func abort() async {
+        let list = waiters
+        waiters.removeAll()
+        for waiter in list { waiter.resume(throwing: CancellationError()) }
+    }
 }
 
 @Suite("BatchAndHybridCoordinator")
 struct BatchAndHybridCoordinatorTests {
-    private static let okCreds = CoordCredsStub(
-        resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
-    )
     private static let proc = CoordProcStub(
         cleanupResult: CleanupResult(text: "最终润色稿", outcome: .cleaned, latencyMs: 110),
         decisionResult: CleanupResult(text: "决策稿", outcome: .decisionSelected, latencyMs: 80)
@@ -75,14 +76,18 @@ struct BatchAndHybridCoordinatorTests {
     func coordinatorBatchAndHybridHappyPaths() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let transport = NoopCoreSpeechTransport()
         let batchCoord = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .batchOnly, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "批处理原稿", completeness: .complete)) },
-            postProcessor: Self.proc,
-            credentialProvider: Self.okCreds
+            engineRegistry: makeBatchRegistry { _ in
+                CoreStubBatchClient(result: .usable(text: "批处理原稿", completeness: .complete))
+            },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: transport,
+            postProcessor: Self.proc
         )
         _ = batchCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = batchCoord.handleShortcutEvent(.primaryUp(nowMs: 80, doubleTapEnabled: false))
@@ -99,10 +104,14 @@ struct BatchAndHybridCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .hybrid, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .usable(text: "RT稿", completeness: .complete)) },
-            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "Batch稿", completeness: .complete)) },
-            postProcessor: Self.proc,
-            credentialProvider: Self.okCreds
+            engineRegistry: makeStubSpeechRegistry(
+                realtimeFactory: { _ in CoreStubRealtimeClient(result: .usable(text: "RT稿", completeness: .complete)) },
+                batchFactory: { _ in CoreStubBatchClient(result: .usable(text: "Batch稿", completeness: .complete)) }
+            ),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: transport,
+            batchTransport: transport,
+            postProcessor: Self.proc
         )
         _ = hybridCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = hybridCoord.handleShortcutEvent(.primaryUp(nowMs: 80, doubleTapEnabled: false))
@@ -123,14 +132,24 @@ struct BatchAndHybridCoordinatorTests {
     func menuBatchFallback() async {
         let snap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: snap)
+        let transport = NoopCoreSpeechTransport()
         let coordinator = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .hold) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .failed("timeout"), failHandshake: true) },
-            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "Batch", completeness: .complete)) },
-            credentialProvider: Self.okCreds
+            engineRegistry: makeStubSpeechRegistry(
+                realtimeFactory: { _ in
+                    CoreStubRealtimeClient(
+                        result: .failed(makeStubFailure(stage: .handshake, kind: .handshakeTimeout)),
+                        startError: TransportError.handshakeTimeout
+                    )
+                },
+                batchFactory: { _ in CoreStubBatchClient(result: .usable(text: "Batch", completeness: .complete)) }
+            ),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: transport,
+            batchTransport: transport
         )
         coordinator.handleShortcutEvent(.uiStartTap)
         for _ in 0..<100 where coordinator.islandVM.isConnecting {
@@ -148,21 +167,22 @@ struct BatchAndHybridCoordinatorTests {
         coordinator.cancelActiveSession()
     }
 
-    @Test("coordinator guards batchOnly missing config, missing key, and silence")
+    @Test("coordinator guards batchOnly missing provider, missing key, and silence")
     @MainActor
     func coordinatorBatchGuards() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
-        let noFactory = DictationSessionCoordinator(
+        let transport = NoopCoreSpeechTransport()
+        let noProvider = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil }
         )
-        _ = noFactory.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
-        _ = noFactory.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
-        if case .feedback(_, .error) = noFactory.islandVM.phase {} else {
-            Issue.record("Expected batch unconfigured error")
+        _ = noProvider.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
+        _ = noProvider.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
+        if case .feedback(_, .warning) = noProvider.islandVM.phase {} else {
+            Issue.record("Expected unregistered provider warning")
         }
 
         let noKey = DictationSessionCoordinator(
@@ -170,10 +190,9 @@ struct BatchAndHybridCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
-            credentialProvider: CoordCredsStub(
-                resolved: ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: nil, source: .unset)
-            )
+            engineRegistry: makeStubSpeechRegistry(),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(nil),
+            batchTransport: transport
         )
         _ = noKey.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = noKey.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
@@ -186,8 +205,9 @@ struct BatchAndHybridCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
-            credentialProvider: Self.okCreds
+            engineRegistry: makeStubSpeechRegistry(),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: transport
         )
         _ = silentBatch.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = silentBatch.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
@@ -195,19 +215,21 @@ struct BatchAndHybridCoordinatorTests {
         #expect(res == .deniedNoWrite(.cancelled))
     }
 
-    @Test("coordinator guards hybrid silence and missing batch client")
+    @Test("coordinator guards hybrid silence and missing batch transport")
     @MainActor
     func coordinatorHybridGuards() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let transport = NoopCoreSpeechTransport()
         let silentHybrid = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .empty) },
-            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
-            credentialProvider: Self.okCreds
+            engineRegistry: makeStubSpeechRegistry(),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: transport,
+            batchTransport: transport
         )
         _ = silentHybrid.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = silentHybrid.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
@@ -219,7 +241,8 @@ struct BatchAndHybridCoordinatorTests {
             configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            credentialProvider: Self.okCreds
+            engineRegistry: makeStubSpeechRegistry(),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey()
         )
         _ = noBatch.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         let s3 = await noBatch.finishActiveSession(wavData: Data([1, 2]), passesSpeechGate: true, pcmByteCount: 8_000)
@@ -231,15 +254,22 @@ struct BatchAndHybridCoordinatorTests {
     func commitStreamingNowDuringRefining() async {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
+        let transport = NoopCoreSpeechTransport()
         let coord = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .hybrid, llmEnabled: true, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .usable(text: "慢速RT", completeness: .complete)) },
-            batchClientFactory: { _ in CoordBatchStub(result: .usable(text: "慢速Batch", completeness: .complete)) },
-            postProcessor: Self.proc,
-            credentialProvider: Self.okCreds
+            engineRegistry: makeStubSpeechRegistry(
+                realtimeFactory: { _ in
+                    CoreStubRealtimeClient(result: .usable(text: "慢速RT", completeness: .complete))
+                },
+                batchFactory: { _ in CoreStubBatchClient(result: .usable(text: "慢速Batch", completeness: .complete)) }
+            ),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: transport,
+            batchTransport: transport,
+            postProcessor: Self.proc
         )
         _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = coord.handleShortcutEvent(.primaryUp(nowMs: 60, doubleTapEnabled: false))
@@ -272,22 +302,24 @@ struct BatchAndHybridCoordinatorTests {
             var status: String = ""
         }
         let box = Box()
+        let vocabProvider: @Sendable () -> [String] = { ["Quill"] }
         let coord = DictationSessionCoordinator(
             insertionBackend: backend,
             configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .toggle) },
             snapshotProvider: { baseSnap },
             geometryProvider: { nil },
-            batchClientFactory: { cfg in
-                box.phrases = cfg.phrases
-                return CoordBatchStub(result: .usable(text: "Larky 接入完成", completeness: .complete))
+            engineRegistry: makeBatchRegistry { req in
+                box.phrases = req.vocabulary
+                return CoreStubBatchClient(result: .usable(text: "Larky 接入完成", completeness: .complete))
             },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport(),
             postProcessor: CoordProcStub(
                 cleanupResult: CleanupResult(text: "Larky 接入完成", outcome: .cleaned, latencyMs: 10),
                 decisionResult: CleanupResult(text: "Larky 接入完成", outcome: .decisionSelected, latencyMs: 10),
                 extractedHotwords: ["Larky"]
             ),
-            vocabularyProvider: { ["Quill"] },
-            credentialProvider: Self.okCreds
+            vocabularyProvider: vocabProvider
         )
         coord.onHotwordsExtracted = { terms in box.saved = terms }
         coord.onHotwordStatus = { msg in box.status = msg }
@@ -311,33 +343,8 @@ struct BatchAndHybridCoordinatorTests {
         let baseSnap = Self.makeSnapshot()
         let backend = FakeInsertionBackend(snapshot: baseSnap)
         final class Box: @unchecked Sendable { var saved: [String] = [] }
-        struct SlowBatchStub: BatchTranscriptionClient {
-            func transcribe(wavData: Data) async -> RealtimeTranscriptResult {
-                try? await Task.sleep(nanoseconds: 40_000_000)
-                return .usable(text: "灵动岛和飞书通知", completeness: .complete)
-            }
-        }
         let box = Box()
-        let proc = CoordProcStub(
-            cleanupResult: CleanupResult(
-                text: "灵动岛和飞书通知",
-                outcome: .cleaned,
-                latencyMs: 15,
-                candidateTerms: ["灵动岛", "飞书"]
-            ),
-            decisionResult: CleanupResult(text: "决策稿", outcome: .decisionSelected, latencyMs: 10),
-            extractedHotwords: ["灵动岛", "飞书"]
-        )
-        let coord = DictationSessionCoordinator(
-            insertionBackend: backend,
-            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
-            snapshotProvider: { baseSnap },
-            geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .usable(text: "流式文字", completeness: .complete)) },
-            batchClientFactory: { _ in SlowBatchStub() },
-            postProcessor: proc,
-            credentialProvider: Self.okCreds
-        )
+        let coord = makeSkipShadowCoordinator(backend: backend, baseSnap: baseSnap)
         coord.onHotwordsExtracted = { box.saved = $0 }
         _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         _ = coord.handleShortcutEvent(.primaryUp(nowMs: 50, doubleTapEnabled: false))
@@ -358,41 +365,82 @@ struct BatchAndHybridCoordinatorTests {
 }
 
 extension BatchAndHybridCoordinatorTests {
-    @Test("onReadyToSpeak waits for realtime session.updated and skips cancelled sessions")
     @MainActor
-    func readyToSpeakWaitsForSessionUpdated() async {
+    private func makeSkipShadowCoordinator(
+        backend: FakeInsertionBackend,
+        baseSnap: TargetIdentitySnapshot
+    ) -> DictationSessionCoordinator {
+        struct SlowBatchStub: BatchTranscriptionClient {
+            func transcribe(wavData: Data) async -> RealtimeTranscriptResult {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                return .usable(text: "灵动岛和飞书通知", completeness: .complete)
+            }
+        }
+        let proc = CoordProcStub(
+            cleanupResult: CleanupResult(
+                text: "灵动岛和飞书通知", outcome: .cleaned, latencyMs: 15, candidateTerms: ["灵动岛", "飞书"]
+            ),
+            decisionResult: CleanupResult(text: "决策稿", outcome: .decisionSelected, latencyMs: 10),
+            extractedHotwords: ["灵动岛", "飞书"]
+        )
+        let transport = NoopCoreSpeechTransport()
+        return DictationSessionCoordinator(
+            insertionBackend: backend,
+            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
+            snapshotProvider: { baseSnap },
+            geometryProvider: { nil },
+            engineRegistry: makeStubSpeechRegistry(
+                realtimeFactory: { _ in
+                    CoreStubRealtimeClient(result: .usable(text: "流式文字", completeness: .complete))
+                },
+                batchFactory: { _ in SlowBatchStub() }
+            ),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: transport,
+            batchTransport: transport,
+            postProcessor: proc
+        )
+    }
+
+    @Test("onReadyToSpeak waits for realtime handshake readiness and skips cancelled sessions")
+    @MainActor
+    func readyToSpeakWaitsForSessionReady() async {
         let snap = Self.makeSnapshot()
-        let session = ScriptedRealtimeSession()
-        let transport = ScriptedRealtimeTransport()
-        transport.session = session
+        final class Holder: @unchecked Sendable {
+            private let lock = NSLock()
+            var latest = ReadyGateRTClient()
+            func next() -> ReadyGateRTClient {
+                lock.withLock {
+                    let client = ReadyGateRTClient()
+                    latest = client
+                    return client
+                }
+            }
+            func current() -> ReadyGateRTClient { lock.withLock { latest } }
+        }
+        let holder = Holder()
         let coord = DictationSessionCoordinator(
             insertionBackend: FakeInsertionBackend(snapshot: snap),
             configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .toggle) },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            realtimeClientFactory: { cfg, onPreview in
-                MaiRealtimeStreamClient(config: cfg, transport: transport, onPreview: onPreview)
-            },
-            credentialProvider: Self.okCreds
+            engineRegistry: makeRealtimeRegistry { _ in holder.next() },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport()
         )
         var readyCount = 0
         coord.onReadyToSpeak = { readyCount += 1 }
-
         coord.handleShortcutEvent(.uiStartTap)
         try? await Task.sleep(for: .milliseconds(25))
         #expect(coord.islandVM.isConnecting && !coord.isReadyToSpeak && readyCount == 0)
-
-        session.push(#"{"type":"session.updated"}"#)
+        await holder.current().markReady()
         for _ in 0..<40 where readyCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(!coord.islandVM.isConnecting && coord.isReadyToSpeak && readyCount == 1)
         coord.cancelActiveSession()
-
-        let session2 = ScriptedRealtimeSession()
-        transport.session = session2
         coord.handleShortcutEvent(.uiStartTap)
         try? await Task.sleep(for: .milliseconds(15))
         coord.cancelActiveSession()
-        session2.push(#"{"type":"session.updated"}"#)
+        await holder.current().markReady()
         try? await Task.sleep(for: .milliseconds(25))
         #expect(readyCount == 1)
     }
@@ -401,15 +449,26 @@ extension BatchAndHybridCoordinatorTests {
     @MainActor
     func readyToSpeakBatchOnlyAndFallbacks() async {
         let snap = Self.makeSnapshot()
+        let transport = NoopCoreSpeechTransport()
+        let failReg = makeRealtimeRegistry { _ in CoreStubRealtimeClient(startError: TransportError.handshakeTimeout) }
+        func makeCoord(
+            _ mode: EngineMode,
+            _ act: ActivationMode,
+            _ reg: SpeechEngineRegistry
+        ) -> DictationSessionCoordinator {
+            DictationSessionCoordinator(
+                insertionBackend: FakeInsertionBackend(snapshot: snap),
+                configProvider: { QuillConfig(engineMode: mode, activationMode: act) },
+                snapshotProvider: { snap },
+                geometryProvider: { nil },
+                engineRegistry: reg,
+                credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+                realtimeTransport: transport,
+                batchTransport: transport
+            )
+        }
         var readyCount = 0
-        let batchCoord = DictationSessionCoordinator(
-            insertionBackend: FakeInsertionBackend(snapshot: snap),
-            configProvider: { QuillConfig(engineMode: .batchOnly, activationMode: .hold) },
-            snapshotProvider: { snap },
-            geometryProvider: { nil },
-            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
-            credentialProvider: Self.okCreds
-        )
+        let batchCoord = makeCoord(.batchOnly, .hold, makeStubSpeechRegistry())
         batchCoord.onReadyToSpeak = { readyCount += 1 }
         _ = batchCoord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 0))
         #expect(!batchCoord.isReadyToSpeak && readyCount == 0)
@@ -418,29 +477,14 @@ extension BatchAndHybridCoordinatorTests {
         batchCoord.cancelActiveSession()
 
         var rtFailReady = 0
-        let rtFail = DictationSessionCoordinator(
-            insertionBackend: FakeInsertionBackend(snapshot: snap),
-            configProvider: { QuillConfig(engineMode: .rtOnly, activationMode: .toggle) },
-            snapshotProvider: { snap },
-            geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .failed("err"), failHandshake: true) },
-            credentialProvider: Self.okCreds
-        )
+        let rtFail = makeCoord(.rtOnly, .toggle, failReg)
         rtFail.onReadyToSpeak = { rtFailReady += 1 }
         rtFail.handleShortcutEvent(.uiStartTap)
         for _ in 0..<40 where rtFail.islandVM.isConnecting { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(rtFailReady == 0)
 
         var hybridReady = 0
-        let hybrid = DictationSessionCoordinator(
-            insertionBackend: FakeInsertionBackend(snapshot: snap),
-            configProvider: { QuillConfig(engineMode: .hybrid, activationMode: .toggle) },
-            snapshotProvider: { snap },
-            geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in CoordRTStub(result: .failed("err"), failHandshake: true) },
-            batchClientFactory: { _ in CoordBatchStub(result: .empty) },
-            credentialProvider: Self.okCreds
-        )
+        let hybrid = makeCoord(.hybrid, .toggle, failReg)
         hybrid.onReadyToSpeak = { hybridReady += 1 }
         hybrid.handleShortcutEvent(.uiStartTap)
         for _ in 0..<40 where hybrid.islandVM.isConnecting { try? await Task.sleep(for: .milliseconds(5)) }

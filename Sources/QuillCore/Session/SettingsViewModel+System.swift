@@ -12,6 +12,35 @@ public enum LaunchAtLoginStatus: String, Sendable, Equatable {
 }
 
 extension SettingsViewModel {
+    public var registeredProviders: [SpeechProviderDescriptor] {
+        engineRegistry.allDescriptors
+    }
+
+    public var activeProviderDescriptor: SpeechProviderDescriptor? {
+        engineRegistry.descriptor(for: config.speechProvider)
+    }
+
+    public var activeProviderDisplayName: String {
+        activeProviderDescriptor?.displayName ?? config.speechProvider.rawValue
+    }
+
+    public var activeProviderShortName: String {
+        activeProviderDescriptor?.shortName ?? config.speechProvider.rawValue.uppercased()
+    }
+
+    public var isActiveProviderEditable: Bool {
+        engineRegistry.engine(for: config.speechProvider) is (any SpeechCredentialEditableEngine)
+    }
+
+    public var alternateReadyProvider: SpeechProviderDescriptor? {
+        guard let credentialSources else { return nil }
+        for alt in engineRegistry.alternateEngines(excluding: config.speechProvider)
+        where alt.resolveCredentials(from: credentialSources, config: config).isConfigured {
+            return alt.descriptor
+        }
+        return nil
+    }
+
     public func refreshLaunchAtLogin() {
         guard let launchAtLoginReader else { return }
         launchAtLoginStatus = launchAtLoginReader()
@@ -221,50 +250,89 @@ extension SettingsViewModel {
     }
 
     public func refreshCredentialStatus() {
-        guard let credentialProvider else {
-            larkyKeyStatus = "未配置"
+        guard let engine = engineRegistry.engine(for: config.speechProvider),
+              let credentialSources else {
+            activeProviderCredentialStatus = "未配置"
+            activeGatewayHost = SettingsTelemetrySummary.gatewayHost(from: config.larkyBaseURL)
             return
         }
-        let creds = credentialProvider.resolve(preferredBaseURL: config.larkyBaseURL)
-        if creds.apiKey == nil || creds.source == .unset {
-            larkyKeyStatus = "未配置"
+        let creds = engine.resolveCredentials(from: credentialSources, config: config)
+        activeGatewayHost = SettingsTelemetrySummary.gatewayHost(from: creds.baseURL)
+        if !creds.isConfigured || creds.source == .unset {
+            activeProviderCredentialStatus = "未配置"
         } else {
-            larkyKeyStatus = "\(creds.source.rawValue) · \(creds.maskedKey)"
+            activeProviderCredentialStatus = "\(creds.source.rawValue) · \(creds.maskedKey)"
         }
     }
 
-    public func saveLarkyAPIKey(_ rawKey: String) {
+    public func saveAPIKey(_ rawKey: String) {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             keyFeedbackMessage = "API Key 不能为空"
             return
         }
-        guard let credentialProvider else {
-            keyFeedbackMessage = "凭据存储未就绪"
+        guard let editable = engineRegistry.engine(for: config.speechProvider) as? any SpeechCredentialEditableEngine,
+              let credentialSources else {
+            keyFeedbackMessage = "当前语音服务商不支持应用内修改密钥"
             return
         }
         do {
-            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
-            try credentialProvider.saveKey(trimmed, forOrigin: origin)
+            try editable.saveAPIKey(trimmed, config: config, using: credentialSources)
             invalidateProbe()
-            keyFeedbackMessage = "已安全写入 ~/.config/larky/keys/quill.env（0600）"
+            keyFeedbackMessage = "已安全写入本地凭据文件（0600）"
             refreshCredentialStatus()
         } catch {
             keyFeedbackMessage = "保存失败：\(error)"
         }
     }
 
-    public func deleteLarkyAPIKey() {
-        guard let credentialProvider else { return }
+    public func deleteAPIKey() {
+        guard let editable = engineRegistry.engine(for: config.speechProvider) as? any SpeechCredentialEditableEngine,
+              let credentialSources else {
+            return
+        }
         do {
-            let origin = try LarkyEndpointResolver.resolve(config.larkyBaseURL).gatewayOrigin
-            try credentialProvider.deleteKey(forOrigin: origin)
+            try editable.deleteAPIKey(config: config, using: credentialSources)
             invalidateProbe()
             keyFeedbackMessage = "已清除配置文件中的 Key"
             refreshCredentialStatus()
         } catch {
             keyFeedbackMessage = "清除失败：\(error)"
         }
+    }
+
+    public func refreshDiagnostics(limit: Int = 40) {
+        guard let diagnostics else {
+            recentDiagnosticEvents = []
+            droppedDiagnosticWrites = 0
+            return
+        }
+        recentDiagnosticEvents = diagnostics.recentEvents(limit: limit)
+        droppedDiagnosticWrites = diagnostics.droppedWriteCount()
+    }
+
+    public func formattedDiagnosticsLog(limit: Int = 40) -> String {
+        refreshDiagnostics(limit: limit)
+        let formatter = ISO8601DateFormatter()
+        let lines = recentDiagnosticEvents.map { event -> String in
+            let ts = formatter.string(from: event.timestamp)
+            var parts = [
+                ts,
+                event.provider.rawValue,
+                event.stage.rawValue,
+                event.severity.rawValue,
+                event.kind.rawValue
+            ]
+            if event.reason != .none { parts.append("reason=\(event.reason.rawValue)") }
+            if let latency = event.latencyMs { parts.append("\(latency)ms") }
+            if let http = event.httpStatus { parts.append("http=\(http)") }
+            if let ws = event.wsCloseCode { parts.append("ws=\(ws)") }
+            return parts.joined(separator: " ")
+        }
+        if droppedDiagnosticWrites > 0 {
+            return (lines + ["# droppedWriteCount=\(droppedDiagnosticWrites)"]).joined(separator: "\n")
+        }
+        return lines.joined(separator: "\n")
     }
 
     public var isGoogleDecisionKeyConfigured: Bool {

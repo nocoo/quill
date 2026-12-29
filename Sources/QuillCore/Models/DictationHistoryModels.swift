@@ -64,6 +64,8 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
     public let id: UUID
     public let createdAt: Date
     public let engineMode: EngineMode
+    public var realtimeProvider: SpeechProviderID?
+    public var batchProvider: SpeechProviderID?
     public let kind: HistoryEntryKind
     public let strategyLabel: String
     public let finalText: String
@@ -82,6 +84,8 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
         id: UUID = UUID(),
         createdAt: Date = Date(),
         engineMode: EngineMode,
+        realtimeProvider: SpeechProviderID? = nil,
+        batchProvider: SpeechProviderID? = nil,
         kind: HistoryEntryKind = .dictation,
         strategyLabel: String,
         finalText: String,
@@ -99,6 +103,8 @@ public struct DictationHistoryEntry: Codable, Sendable, Equatable, Identifiable 
         self.id = id
         self.createdAt = createdAt
         self.engineMode = engineMode
+        self.realtimeProvider = realtimeProvider
+        self.batchProvider = batchProvider
         self.kind = kind
         self.strategyLabel = strategyLabel
         self.finalText = finalText
@@ -240,6 +246,8 @@ public struct DictationHistoryArchive: Codable, Sendable, Equatable {
                 entry.finalText,
                 entry.realtimeText,
                 entry.batchText,
+                entry.realtimeProvider?.rawValue,
+                entry.batchProvider?.rawValue,
                 entry.selectedSourceText,
                 entry.strategyLabel,
                 entry.insertionStatus,

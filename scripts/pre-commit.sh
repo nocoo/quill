@@ -71,7 +71,7 @@ echo "[S1] swift build --build-tests -Xswiftc -warnings-as-errors"
 swift build --build-tests -Xswiftc -warnings-as-errors
 
 echo "[L1] unit tests + coverage (90/90/85)"
-QUILL_TEST_MODE=1 swift test --enable-code-coverage --filter QuillCoreTests
+QUILL_TEST_MODE=1 swift test --enable-code-coverage --filter '^(QuillCoreTests|QuillSpeechMAITests)\.'
 bash "$script_dir/check-coverage.sh" 90 90 85
 
 echo "Pre-commit passed: S1 S2 S3 G1 L1"

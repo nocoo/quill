@@ -1,17 +1,7 @@
 import Foundation
+import QuillCore
 
-public enum RealtimeCompleteness: String, Sendable, Equatable {
-    case complete
-    case partial
-}
-
-public enum RealtimeTranscriptResult: Sendable, Equatable {
-    case usable(text: String, completeness: RealtimeCompleteness)
-    case empty
-    case failed(String)
-}
-
-public enum RealtimeItemPhase: Sendable, Equatable {
+public enum MAIRealtimeItemPhase: Sendable, Equatable {
     case pending
     case completedText(String)
     case completedEmpty
@@ -23,19 +13,19 @@ public enum RealtimeItemPhase: Sendable, Equatable {
     }
 }
 
-public struct RealtimeItemState: Sendable, Equatable {
+public struct MAIRealtimeItemState: Sendable, Equatable {
     public let itemID: String
     public var deltas: [String] = []
     public var confirmedText: String = ""
     public var intermediate: String = ""
-    public var phase: RealtimeItemPhase = .pending
+    public var phase: MAIRealtimeItemPhase = .pending
 
     public init(itemID: String) {
         self.itemID = itemID
     }
 }
 
-public struct CommitTicket: Sendable, Equatable {
+public struct MAICommitTicket: Sendable, Equatable {
     public let id: UInt64
     public let clientEventID: String
 
@@ -45,10 +35,10 @@ public struct CommitTicket: Sendable, Equatable {
     }
 }
 
-public struct RealtimeCommitLedger: Sendable {
+public struct MAIRealtimeCommitLedger: Sendable {
     public private(set) var appendedBytesTotal = 0
     public private(set) var committedBytesTotal = 0
-    public private(set) var pendingCommitQueue: [CommitTicket] = []
+    public private(set) var pendingCommitQueue: [MAICommitTicket] = []
     public private(set) var failedCommitTickets: [(ticketID: UInt64, code: String)] = []
     public private(set) var hasUnattributedResponse = false
 
@@ -57,7 +47,7 @@ public struct RealtimeCommitLedger: Sendable {
     private var committedItemToTicket: [String: UInt64] = [:]
     private var settledClientEventIDs: Set<String> = []
     private var itemOrder: [String] = []
-    private var items: [String: RealtimeItemState] = [:]
+    private var items: [String: MAIRealtimeItemState] = [:]
     private var completedPrefix = ""
     private var completedPrefixCount = 0
 
@@ -72,9 +62,9 @@ public struct RealtimeCommitLedger: Sendable {
         appendedBytesTotal > committedBytesTotal
     }
 
-    public mutating func registerCommit() -> CommitTicket {
+    public mutating func registerCommit() -> MAICommitTicket {
         nextTicketID += 1
-        let ticket = CommitTicket(id: nextTicketID)
+        let ticket = MAICommitTicket(id: nextTicketID)
         committedBytesTotal = appendedBytesTotal
         pendingCommitQueue.append(ticket)
         return ticket
@@ -228,21 +218,25 @@ public struct RealtimeCommitLedger: Sendable {
         return RealtimeTranscriptPreview(confirmed: confirmed, hypothesis: activeHypothesis)
     }
 
-    public func settleIfReady() -> RealtimeTranscriptResult? {
+    public func settleIfReady(allowComplete: Bool = true) -> RealtimeTranscriptResult? {
         guard isDrainSettled else { return nil }
         let text = collectConfirmedText(includePendingDeltas: false)
         if isCompleteSuccess {
-            return text.isEmpty ? .empty : .usable(text: text, completeness: .complete)
+            if text.isEmpty { return .empty }
+            return .usable(text: text, completeness: allowComplete ? .complete : .partial)
         }
         if !text.isEmpty {
             return .usable(text: text, completeness: .partial)
         }
-        let reason = failedCommitTickets.first?.code ?? firstFailedItemCode() ?? "transcriptionFailed"
-        return .failed(reason)
+        let code = failedCommitTickets.first?.code ?? firstFailedItemCode()
+        return .failed(MAIFailureClassifier.classifyServerErrorCode(code, stage: .finish))
     }
 
-    public func settleAtDeadline(reason: String = "drainTimeout") -> RealtimeTranscriptResult {
-        if let immediate = settleIfReady() {
+    public func settleAtDeadline(
+        failure: SpeechFailure? = nil,
+        allowComplete: Bool = true
+    ) -> RealtimeTranscriptResult {
+        if let immediate = settleIfReady(allowComplete: allowComplete) {
             return immediate
         }
         // Only confirmed deltas and completed items may be salvaged; never promote unconfirmed intermediate text.
@@ -250,7 +244,15 @@ public struct RealtimeCommitLedger: Sendable {
         if !salvaged.isEmpty {
             return .usable(text: salvaged, completeness: .partial)
         }
-        return .failed(reason)
+        if let failure {
+            return .failed(failure)
+        }
+        return .failed(SpeechFailure(
+            provider: MAISpeechEngine.providerID,
+            stage: .finish,
+            kind: .requestTimeout,
+            reason: .drainTimeout
+        ))
     }
 
     private func collectConfirmedText(includePendingDeltas: Bool) -> String {
@@ -284,7 +286,7 @@ public struct RealtimeCommitLedger: Sendable {
     private mutating func ensureItem(_ itemID: String) {
         if items[itemID] == nil {
             itemOrder.append(itemID)
-            items[itemID] = RealtimeItemState(itemID: itemID)
+            items[itemID] = MAIRealtimeItemState(itemID: itemID)
         }
     }
 

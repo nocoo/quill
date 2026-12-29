@@ -2,7 +2,13 @@ import Darwin
 import Foundation
 import QuillCore
 
-public final class LocalSpeechCredentialSources: SpeechCredentialSourceAccess, Sendable {
+public enum CredentialStoreError: Error, Sendable, Equatable {
+    case testModeBlocksCredentialWrite
+    case writeFailed(Int32)
+}
+
+public final class LocalSpeechCredentialSources: SpeechCredentialSourceAccess,
+    GoogleDecisionCredentialProviding, Sendable {
     public static let defaultConfigRootURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         .appendingPathComponent(".config", isDirectory: true)
 
@@ -92,6 +98,27 @@ public final class LocalSpeechCredentialSources: SpeechCredentialSourceAccess, S
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
+    }
+
+    public func resolveGoogleDecision() -> ResolvedDecisionCredentials {
+        let fallbackURL = QuillConfig.defaultGoogleDecisionBaseURL
+        guard !isTestMode else {
+            return ResolvedDecisionCredentials(baseURL: fallbackURL, apiKey: nil, source: .unset)
+        }
+        if let data = readPrivateFileData(at: "magpie/providers.json"),
+           let parsed = MagpieProvidersParser.extractGoogleDecision(from: data) {
+            return ResolvedDecisionCredentials(
+                baseURL: parsed.baseURL,
+                apiKey: parsed.apiKey,
+                source: .magpieConfig
+            )
+        }
+        for key in ["GOOGLE_DECISION_API_KEY", "GEMINI_API_KEY"] {
+            if let envKey = environmentValue(forKey: key) {
+                return ResolvedDecisionCredentials(baseURL: fallbackURL, apiKey: envKey, source: .environment)
+            }
+        }
+        return ResolvedDecisionCredentials(baseURL: fallbackURL, apiKey: nil, source: .unset)
     }
 
     private func resolveSafeURL(_ relativeConfigPath: String) -> URL? {

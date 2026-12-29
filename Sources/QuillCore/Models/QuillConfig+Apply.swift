@@ -22,10 +22,10 @@ extension QuillConfig {
         guard !commandShortcut.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ConfigError.invalidValue(key: "commandShortcut", value: commandShortcut.displayName)
         }
-        guard (try? LarkyEndpointResolver.resolve(larkyBaseURL)) != nil else {
+        guard (try? EndpointSafetyValidator.validateBaseURL(larkyBaseURL)) != nil else {
             throw ConfigError.invalidValue(key: "larkyBaseURL", value: larkyBaseURL)
         }
-        guard (try? LarkyEndpointResolver.resolve(llmBaseURL)) != nil else {
+        guard (try? EndpointSafetyValidator.validateBaseURL(llmBaseURL)) != nil else {
             throw ConfigError.invalidValue(key: "llmBaseURL", value: llmBaseURL)
         }
         guard triggerWords.count <= TriggerWordRule.maxRules else {
@@ -47,8 +47,24 @@ extension QuillConfig {
         }
     }
 
-    public mutating func apply(key: String, value: String) throws {
+    public mutating func apply(
+        key: String,
+        value: String,
+        allowedProviders: Set<SpeechProviderID>? = nil
+    ) throws {
         var candidate = self
+        if key == "speechProvider" {
+            guard let parsed = SpeechProviderID(rawValue: value) else {
+                throw ConfigError.invalidValue(key: key, value: value)
+            }
+            if let allowedProviders, !allowedProviders.contains(parsed) {
+                throw ConfigError.invalidValue(key: key, value: value)
+            }
+            candidate.speechProvider = parsed
+            try candidate.validate()
+            self = candidate
+            return
+        }
         if try candidate.applyScalar(key: key, value: value)
             || candidate.applyEnumKey(key: key, value: value)
             || candidate.applyShortcutKey(key: key, value: value)

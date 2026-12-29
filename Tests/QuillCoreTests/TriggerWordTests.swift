@@ -48,14 +48,6 @@ private struct TriggerRTStub: RealtimeDictationClient {
     func abort() async {}
 }
 
-private struct TriggerCredsStub: LarkyCredentialProviding {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: preferredBaseURL, apiKey: "lky_trig", source: .envFile)
-    }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
 private actor TriggerMockExecutor: TriggerCommandExecuting {
     var calls: [(TriggerWordRule, String)] = []
     var result = TriggerCommandResult(succeeded: true, exitCode: 0, detail: "ok")
@@ -245,9 +237,10 @@ struct TriggerWordTests {
             configProvider: { cfg },
             snapshotProvider: { backend.snapshot },
             geometryProvider: { nil },
-            realtimeClientFactory: { _, _ in TriggerRTStub(text: rtText) },
-            triggerCommandExecutor: executor,
-            credentialProvider: TriggerCredsStub()
+            engineRegistry: makeRealtimeRegistry { _ in TriggerRTStub(text: rtText) },
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            realtimeTransport: NoopCoreSpeechTransport(),
+            triggerCommandExecutor: executor
         )
     }
 }

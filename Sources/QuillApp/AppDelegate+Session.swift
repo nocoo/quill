@@ -76,23 +76,6 @@ extension AppDelegate {
         }
     }
 
-    func prewarmRealtimeIfNeeded() {
-        guard !paths.isTestMode else { return }
-        let cfg = snapshotCache.config()
-        let pool = warmPool
-        guard cfg.engineMode == .rtOnly || cfg.engineMode == .hybrid else {
-            Task { await pool.invalidate() }
-            return
-        }
-        let creds = credentialStore.resolve(preferredBaseURL: cfg.larkyBaseURL)
-        guard let apiKey = creds.apiKey, !apiKey.isEmpty else {
-            Task { await pool.invalidate() }
-            return
-        }
-        let rtConfig = MaiRealtimeConfig(baseURL: creds.baseURL, apiKey: apiKey)
-        Task { await pool.prewarm(config: rtConfig) }
-    }
-
     func startHotkeyMonitor(refreshUI: Bool = true) {
         let cfg = snapshotCache.config()
         let status = hotkeyAdapter.start(

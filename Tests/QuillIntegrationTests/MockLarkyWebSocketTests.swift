@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import QuillCore
 import QuillPlatform
+import QuillSpeechMAI
 import Testing
 
 private enum MockWebSocketServer {
@@ -142,13 +143,15 @@ struct MockLarkyWebSocketTests {
         defer { close(server.fd) }
 
         let adapter = EphemeralNetworkAdapter(isTestMode: true)
-        let client = MaiRealtimeStreamClient(
-            config: MaiRealtimeConfig(
-                baseURL: "http://127.0.0.1:\(server.port)/mai",
-                apiKey: "lky_loopback_test",
-                drainMaxMs: 2_000
-            ),
-            transport: adapter
+        let client = MAIRealtimeStreamClient(
+            context: SpeechRealtimeClientContext(
+                request: SpeechRealtimeRequest(
+                    baseURL: "http://127.0.0.1:\(server.port)/mai",
+                    apiKey: "lky_loopback_test",
+                    drainMaxMs: 2_000
+                ),
+                transport: adapter
+            )
         )
         try await client.start()
         await client.appendPCM(Data(repeating: 7, count: 1_280))

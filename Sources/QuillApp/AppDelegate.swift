@@ -9,9 +9,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let paths: QuillPaths
     let store: FileLockAndAtomicStore
-    let credentialStore: LarkyCredentialStore
+    let speechRegistry: SpeechEngineRegistry
+    let credentialSources: LocalSpeechCredentialSources
+    let speechDiagnostics: SpeechDiagnosticLogger
     let networkAdapter: EphemeralNetworkAdapter
-    let warmPool: LarkyWarmConnectionPool
+    let warmPool: SpeechWarmConnectionPool
     let permissionsAdapter = PermissionsAdapter()
     let audioAdapter = AVAudioCaptureAdapter()
     lazy var audioMuteAdapter = AudioMuteAdapter(isTestMode: paths.isTestMode)
@@ -50,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var inputDeviceWatcher: InputDeviceWatcher?
     var appActivationObserver: NSObjectProtocol?
     var sleepObserver: NSObjectProtocol?
+    var wakeObserver: NSObjectProtocol?
 
     lazy var pasteboardAdapter: AXPasteboardAdapter = makePasteboardAdapter()
     lazy var coordinator: DictationSessionCoordinator = makeCoordinator()
@@ -59,10 +62,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let resolvedPaths = QuillPaths.resolve()
         self.paths = resolvedPaths
         self.store = FileLockAndAtomicStore(paths: resolvedPaths)
-        self.credentialStore = LarkyCredentialStore(isTestMode: resolvedPaths.isTestMode)
+        self.speechRegistry = Self.makeSpeechEngineRegistry()
+        self.credentialSources = LocalSpeechCredentialSources(isTestMode: resolvedPaths.isTestMode)
+        let diagnosticsLogger = SpeechDiagnosticLogger(paths: resolvedPaths)
+        self.speechDiagnostics = diagnosticsLogger
         let adapter = EphemeralNetworkAdapter(isTestMode: resolvedPaths.isTestMode)
         self.networkAdapter = adapter
-        self.warmPool = LarkyWarmConnectionPool(transport: adapter, isTestMode: resolvedPaths.isTestMode)
+        self.warmPool = SpeechWarmConnectionPool(
+            transport: adapter,
+            isTestMode: resolvedPaths.isTestMode,
+            diagnostics: diagnosticsLogger
+        )
         super.init()
     }
 
@@ -96,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startInputDeviceWatcher()
         startAppActivationObserver()
         startSleepObserver()
+        startWakeObserver()
         AXPasteboardAdapter.warmAccessibilityTreeIfNeeded(for: NSWorkspace.shared.frontmostApplication)
         prewarmRealtimeIfNeeded()
         islandController.prewarmIfNeeded()
@@ -201,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopConfigDirectoryWatcher()
         stopAppActivationObserver()
         stopSleepObserver()
+        stopWakeObserver()
         inputDeviceWatcher?.stop()
         inputDeviceWatcher = nil
         deferredMuteTask?.cancel()
@@ -221,55 +233,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyAdapter.stop()
         let pool = warmPool
         Task { await pool.invalidate() }
-    }
-
-    func makeCoordinator() -> DictationSessionCoordinator {
-        let capturedCache = snapshotCache
-        let capturedAdapter = pasteboardAdapter
-        let capturedNetwork = networkAdapter
-        let capturedPool = warmPool
-        let coordinator = DictationSessionCoordinator(
-            insertionBackend: capturedAdapter,
-            configProvider: { capturedCache.config() },
-            snapshotProvider: { capturedAdapter.liveSnapshot() },
-            geometryProvider: {
-                let mode = capturedCache.config().islandDisplayMode
-                return MainActor.assumeIsolated { NSScreenGeometryAdapter.resolveCurrentGeometry(mode: mode) }
-            },
-            realtimeClientFactory: { [weak self] config, onPreview in
-                let token = MainActor.assumeIsolated { self?.coordinator.currentRealtimeSessionToken ?? 0 }
-                return MaiRealtimeStreamClient(
-                    config: config,
-                    transport: capturedNetwork,
-                    warmPool: capturedPool,
-                    onPreview: onPreview
-                ) { [weak self] metrics in
-                    Task { @MainActor in
-                        self?.coordinator.recordRealtimeMetrics(metrics, forToken: token)
-                        self?.refreshTelemetryUI()
-                    }
-                }
-            },
-            batchClientFactory: { MaiBatchTranscribeClient(config: $0, transport: capturedNetwork) },
-            postProcessor: MagpieCleanupClient(transport: capturedNetwork, googleDecisionCredentials: credentialStore),
-            vocabularyProvider: {
-                TriggerWordMatcher.effectiveVocabulary(
-                    base: capturedCache.vocabulary().stablePromptTerms,
-                    triggerWords: capturedCache.config().triggerWords
-                )
-            },
-            vocabularyMappingsProvider: { capturedCache.vocabulary().mappings },
-            vocabularySnapshotProvider: { capturedCache.vocabulary() },
-            triggerCommandExecutor: TriggerCommandRunner(),
-            pasteSettleDelay: { [weak self] in
-                await self?.menuBarController?.dismiss()
-                try? await Task.sleep(nanoseconds: 30_000_000)
-            },
-            restoreScheduler: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work) },
-            credentialProvider: credentialStore
-        )
-        bindCoordinatorCallbacks(coordinator)
-        return coordinator
     }
 
     func finishSession() {

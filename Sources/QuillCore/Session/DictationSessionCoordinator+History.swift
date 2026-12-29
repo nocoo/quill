@@ -3,6 +3,7 @@ import Foundation
 public extension DictationSessionCoordinator {
     struct PendingSkipWaitCommit: Sendable {
         public let token: UInt64
+        public let providerID: SpeechProviderID
         public let text: String
         public let captured: TargetIdentitySnapshot
         public let rtMetrics: RealtimeLatencyMetrics?
@@ -14,6 +15,8 @@ public extension DictationSessionCoordinator {
 
 struct SessionHistoryTrace: Sendable {
     let engineMode: EngineMode
+    let realtimeProvider: SpeechProviderID?
+    let batchProvider: SpeechProviderID?
     let kind: HistoryEntryKind
     let strategyLabel: String
     let realtimeText: String?
@@ -26,6 +29,8 @@ struct SessionHistoryTrace: Sendable {
 
     init(
         engineMode: EngineMode,
+        realtimeProvider: SpeechProviderID? = nil,
+        batchProvider: SpeechProviderID? = nil,
         kind: HistoryEntryKind = .dictation,
         strategyLabel: String,
         realtimeText: String? = nil,
@@ -37,6 +42,8 @@ struct SessionHistoryTrace: Sendable {
         willObservePostEdit: Bool = false
     ) {
         self.engineMode = engineMode
+        self.realtimeProvider = realtimeProvider
+        self.batchProvider = batchProvider
         self.kind = kind
         self.strategyLabel = strategyLabel
         self.realtimeText = realtimeText
@@ -51,6 +58,8 @@ struct SessionHistoryTrace: Sendable {
     func withObservePostEdit(_ observing: Bool) -> SessionHistoryTrace {
         SessionHistoryTrace(
             engineMode: engineMode,
+            realtimeProvider: realtimeProvider,
+            batchProvider: batchProvider,
             kind: kind,
             strategyLabel: strategyLabel,
             realtimeText: realtimeText,
@@ -120,6 +129,8 @@ extension DictationSessionCoordinator {
             id: entryID,
             createdAt: createdAt,
             engineMode: trace.engineMode,
+            realtimeProvider: trace.realtimeProvider,
+            batchProvider: trace.batchProvider,
             kind: trace.kind,
             strategyLabel: trace.strategyLabel,
             finalText: finalText,
@@ -138,7 +149,12 @@ extension DictationSessionCoordinator {
         return entry.id
     }
 
-    func recordFailedSessionAudioHistory(message: String, engineMode: EngineMode, audioData: Data?) {
+    func recordFailedSessionAudioHistory(
+        message: String,
+        engineMode: EngineMode,
+        providerID: SpeechProviderID? = nil,
+        audioData: Data?
+    ) {
         let config = configProvider()
         guard config.historyLimit > 0,
               let audioData, audioData.count > DictationHistoryEntry.wavHeaderBytes else {
@@ -150,6 +166,8 @@ extension DictationSessionCoordinator {
             id: entryID,
             createdAt: createdAt,
             engineMode: engineMode,
+            realtimeProvider: engineMode != .batchOnly ? providerID : nil,
+            batchProvider: engineMode != .rtOnly ? providerID : nil,
             kind: .dictation,
             strategyLabel: "云端识别失败",
             finalText: "",
@@ -184,6 +202,8 @@ extension DictationSessionCoordinator {
             id: entryID,
             createdAt: createdAt,
             engineMode: trace.engineMode,
+            realtimeProvider: trace.realtimeProvider,
+            batchProvider: trace.batchProvider,
             kind: .trigger,
             strategyLabel: "触发词「\(phrase)」",
             finalText: payload,
@@ -291,9 +311,11 @@ extension DictationSessionCoordinator {
         let rtMetrics = pendingRealtimeMetrics
         let ownsFast = claimToken(&fastClaimedTokens, token)
         let audioData = takeSessionAudio(forToken: token)
+        let providerID = snapshot(forToken: token)?.providerID ?? configProvider().speechProvider
         teardownSession(reason: .committedPreview, clearSnapshot: true, shortcutDisposition: .finish)
         return PendingSkipWaitCommit(
             token: token,
+            providerID: providerID,
             text: text,
             captured: captured,
             rtMetrics: rtMetrics,
@@ -310,19 +332,20 @@ extension DictationSessionCoordinator {
             capturedOverride: pending.captured,
             ownerInsertID: pending.insertID
         )
-        let cfg = configProvider()
+        let cfg = snapshot(forToken: pending.token)?.config ?? configProvider()
         var historyEntryID: UUID?
         let inserted = outcome == .insertedAX || outcome == .pastedHID
         let observation = inserted
             ? PostInsertObservationRequest(insertedText: pending.text, snapshot: pending.captured)
             : nil
         if pending.insertID == activeInsertID {
-            recordSkipWaitHistoryAndFeedback(
+            let alert = arbitrateSessionWarning(forToken: pending.token, allowMinorFailures: false)
+            historyEntryID = recordSkipWaitHistoryAndFeedback(
                 pending: pending,
                 outcome: outcome,
                 observing: observation != nil,
                 cfg: cfg,
-                entryID: &historyEntryID
+                nonBlockingAlert: alert
             )
         }
         if pending.ownsFast && cfg.llmEnabled {
@@ -349,8 +372,8 @@ extension DictationSessionCoordinator {
         outcome: InsertionOutcome,
         observing: Bool,
         cfg: QuillConfig,
-        entryID: inout UUID?
-    ) {
+        nonBlockingAlert: UserFacingSpeechAlert?
+    ) -> UUID? {
         recordLatencyMetrics(RealtimeLatencyMetrics(
             connectMs: pending.rtMetrics?.connectMs ?? 0,
             firstTextMs: pending.rtMetrics?.firstTextMs,
@@ -360,6 +383,7 @@ extension DictationSessionCoordinator {
         ))
         let trace = SessionHistoryTrace(
             engineMode: cfg.engineMode,
+            realtimeProvider: pending.providerID,
             kind: .skipWait,
             strategyLabel: "RT即刻上屏",
             realtimeText: pending.text,
@@ -367,13 +391,19 @@ extension DictationSessionCoordinator {
             willRunHotwordDecision: pending.ownsFast && cfg.llmEnabled,
             willObservePostEdit: observing
         )
-        entryID = recordSessionHistory(
+        let entryID = recordSessionHistory(
             finalText: pending.text,
             outcome: outcome,
             trace: trace,
             audioData: pending.audioData
         )
-        presentInsertionFeedback(outcome: outcome, text: pending.text, partialWarning: false)
+        presentInsertionFeedback(
+            outcome: outcome,
+            text: pending.text,
+            partialWarning: false,
+            nonBlockingAlert: nonBlockingAlert
+        )
+        return entryID
     }
 
     public func commitStreamingPreviewNow() async -> InsertionOutcome {

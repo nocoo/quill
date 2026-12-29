@@ -66,10 +66,7 @@ private struct MockSpeechEngine: SpeechProviderEngine {
     }
 
     func makeRealtimeClient(context: SpeechRealtimeClientContext) -> any RealtimeDictationClient {
-        MaiRealtimeStreamClient(
-            config: MaiRealtimeConfig(baseURL: context.request.baseURL, apiKey: context.request.apiKey),
-            transport: context.transport
-        )
+        CoreStubRealtimeClient()
     }
 
     func makeBatchClient(
@@ -78,10 +75,7 @@ private struct MockSpeechEngine: SpeechProviderEngine {
         diagnostics: (any SpeechDiagnosticsSink)?,
         sessionToken: UInt64?
     ) -> any BatchTranscriptionClient {
-        MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: request.baseURL, apiKey: request.apiKey),
-            transport: transport
-        )
+        CoreStubBatchClient(result: .empty)
     }
 
     func probeRealtime(

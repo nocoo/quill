@@ -2,18 +2,6 @@ import Foundation
 @testable import QuillCore
 import Testing
 
-private struct NoopBatchStub: BatchTranscriptionClient {
-    func transcribe(wavData: Data) async -> RealtimeTranscriptResult { .empty }
-}
-
-private struct NoopCredsStub: LarkyCredentialProviding {
-    func resolve(preferredBaseURL: String) -> ResolvedLarkyCredentials {
-        ResolvedLarkyCredentials(baseURL: "https://larky.hexly.ai/mai", apiKey: "lky_ok", source: .envFile)
-    }
-    func saveKey(_ apiKey: String, forOrigin origin: String) throws {}
-    func deleteKey(forOrigin origin: String) throws {}
-}
-
 @Suite("SettingsTelemetry")
 struct SettingsTelemetryTests {
     private static func makeSnap() -> TargetIdentitySnapshot {
@@ -86,8 +74,9 @@ struct SettingsTelemetryTests {
             },
             snapshotProvider: { snap },
             geometryProvider: { nil },
-            batchClientFactory: { _ in NoopBatchStub() },
-            credentialProvider: NoopCredsStub()
+            engineRegistry: makeStubSpeechRegistry(),
+            credentialSources: InMemorySpeechCredentialSources.withDefaultKey(),
+            batchTransport: NoopCoreSpeechTransport()
         )
         _ = coord.handleShortcutEvent(.modifierPrimaryDown(nowMs: 100))
         if case .discardAccidentalTap = coord.handleShortcutEvent(.primaryUp(nowMs: 180, doubleTapEnabled: true)) {
@@ -192,11 +181,12 @@ struct SettingsTelemetryTests {
             axPrompter: {},
             openSettings: { _ in },
             probeRunner: { _ in
-                LarkyProbeReport(
+                SpeechProbeReport(
+                    provider: .mai,
                     gatewayOrigin: "https://larky.hexly.ai",
                     keySource: "file",
                     maskedKey: "lky_***",
-                    maiRealtime: ProbeCheckResult(status: "ok", latencyMs: 123),
+                    realtime: ProbeCheckResult(status: "ok", latencyMs: 123),
                     exitCodeValue: 0
                 )
             }

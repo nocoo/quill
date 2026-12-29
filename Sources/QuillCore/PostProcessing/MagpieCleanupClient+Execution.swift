@@ -278,7 +278,7 @@ extension MagpieCleanupClient {
 
     func resolveEndpoint(baseURL: String, path: String) -> URL? {
         let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty, (try? LarkyEndpointResolver.resolve(trimmed)) != nil else {
+        guard !trimmed.isEmpty, (try? EndpointSafetyValidator.validateBaseURL(trimmed)) != nil else {
             return nil
         }
         return URL(string: "\(trimmed)\(path)")

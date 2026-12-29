@@ -413,30 +413,32 @@ extension AppDelegate {
     }
 
     func makeSettingsViewModel(eagerLoadHistory: Bool = false) -> SettingsViewModel {
-        let capturedCreds = credentialStore
+        let capturedRegistry = speechRegistry
+        let capturedCreds = credentialSources
+        let capturedDiagnostics = speechDiagnostics
         let capturedNetwork = networkAdapter
         let capturedAdapter = pasteboardAdapter
         let vm = SettingsViewModel(
             store: store,
-            permissionsReader: { [weak self] in
-                self?.readPermissionsSnapshot() ?? PermissionsSnapshot(
-                    microphone: .notDetermined,
-                    accessibilityTrusted: false,
-                    postEventAccess: false,
-                    hotkeyBackend: .unavailable
-                )
-            },
+            permissionsReader: { [weak self] in self?.readPermissionsSnapshot() ?? Self.fallbackPermissions },
             micRequester: { [weak self] in self?.requestMicrophonePermission() },
             axPrompter: { [weak self] in self?.promptAccessibilityPermission() },
             openSettings: { [weak self] action in
                 Task { @MainActor in self?.permissionsAdapter.openPrivacyPane(action) }
             },
             probeRunner: { config in
-                let creds = capturedCreds.resolve(preferredBaseURL: config.larkyBaseURL)
-                return await LarkyProbeService.probeRealtime(credentials: creds, transport: capturedNetwork)
+                await Self.runSpeechProbe(
+                    config: config,
+                    registry: capturedRegistry,
+                    credentialSources: capturedCreds,
+                    transport: capturedNetwork,
+                    diagnostics: capturedDiagnostics
+                )
             },
             diagnosticProvider: { capturedAdapter.lastDiagnostic },
-            credentialProvider: capturedCreds,
+            engineRegistry: capturedRegistry,
+            credentialSources: capturedCreds,
+            diagnostics: capturedDiagnostics,
             onShortcutChanged: { [weak self] primary, command in
                 self?.hotkeyAdapter.updateBindings(primary: primary, command: command)
                 self?.syncRemoteControlConfiguration()
@@ -447,15 +449,20 @@ extension AppDelegate {
                 self?.snapshotCache.setConfig(cfg)
                 self?.magpieReachableCache = nil
             },
-            onVocabularyUpdated: { [weak self] vocab in
-                self?.snapshotCache.setVocabulary(vocab)
-            },
+            onVocabularyUpdated: { [weak self] vocab in self?.snapshotCache.setVocabulary(vocab) },
             microphonesReader: { [weak self] in self?.readCombinedMicrophones() ?? [] },
             eagerLoadHistory: eagerLoadHistory
         )
         attachSystemHooks(to: vm)
         return vm
     }
+
+    nonisolated private static let fallbackPermissions = PermissionsSnapshot(
+        microphone: .notDetermined,
+        accessibilityTrusted: false,
+        postEventAccess: false,
+        hotkeyBackend: .unavailable
+    )
 
     nonisolated private func readPermissionsSnapshot() -> PermissionsSnapshot {
         MainActor.assumeIsolated { permissionsAdapter.snapshot() }

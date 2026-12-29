@@ -100,10 +100,7 @@ private final class PoolTestEngine: SpeechProviderEngine, @unchecked Sendable {
     }
 
     func makeRealtimeClient(context: SpeechRealtimeClientContext) -> any RealtimeDictationClient {
-        MaiRealtimeStreamClient(
-            config: MaiRealtimeConfig(baseURL: context.request.baseURL, apiKey: context.request.apiKey),
-            transport: context.transport
-        )
+        CoreStubRealtimeClient()
     }
 
     func makeBatchClient(
@@ -112,10 +109,7 @@ private final class PoolTestEngine: SpeechProviderEngine, @unchecked Sendable {
         diagnostics: (any SpeechDiagnosticsSink)?,
         sessionToken: UInt64?
     ) -> any BatchTranscriptionClient {
-        MaiBatchTranscribeClient(
-            config: MaiBatchConfig(baseURL: request.baseURL, apiKey: request.apiKey),
-            transport: transport
-        )
+        CoreStubBatchClient(result: .empty)
     }
 
     func probeRealtime(

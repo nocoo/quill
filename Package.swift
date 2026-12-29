@@ -13,6 +13,10 @@ let package = Package(
             targets: ["QuillCore"]
         ),
         .library(
+            name: "QuillSpeechMAI",
+            targets: ["QuillSpeechMAI"]
+        ),
+        .library(
             name: "QuillPlatform",
             targets: ["QuillPlatform"]
         ),
@@ -40,6 +44,14 @@ let package = Package(
             ]
         ),
         .target(
+            name: "QuillSpeechMAI",
+            dependencies: ["QuillCore"],
+            path: "Sources/QuillSpeechMAI",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .target(
             name: "QuillPlatform",
             dependencies: ["QuillCore"],
             path: "Sources/QuillPlatform",
@@ -49,7 +61,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "QuillApp",
-            dependencies: ["QuillCore", "QuillPlatform", "ObjCAudioExceptionBridge"],
+            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillPlatform", "ObjCAudioExceptionBridge"],
             path: "Sources/QuillApp",
             exclude: ["Resources"],
             swiftSettings: [
@@ -58,7 +70,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "QuillCLI",
-            dependencies: ["QuillCore", "QuillPlatform"],
+            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillPlatform"],
             path: "Sources/QuillCLI",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
@@ -73,8 +85,16 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "QuillSpeechMAITests",
+            dependencies: ["QuillCore", "QuillSpeechMAI"],
+            path: "Tests/QuillSpeechMAITests",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .testTarget(
             name: "QuillIntegrationTests",
-            dependencies: ["QuillCore", "QuillPlatform"],
+            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillPlatform"],
             path: "Tests/QuillIntegrationTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6)

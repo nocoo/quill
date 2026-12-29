@@ -156,32 +156,21 @@ extension AppDelegate {
             NSWorkspace.shared.open(dir)
         }
         attachVocabularyHooks(to: vm)
-        let creds = credentialStore
-        let network = networkAdapter
+        let runtime = AppDelegate.HistoryRetranscribeRuntime(
+            registry: speechRegistry,
+            credentialSources: credentialSources,
+            transport: networkAdapter,
+            diagnostics: speechDiagnostics
+        )
         vm.historyRetranscriber = { entry, wavData, cfg, vocab, mappings in
-            let resolved = creds.resolve(preferredBaseURL: cfg.larkyBaseURL)
-            guard let apiKey = resolved.apiKey, !apiKey.isEmpty else {
-                return DualEnginePostProcessor.HistoryRetranscribeResult(
-                    errorMessage: "未配置 Larky API Key，无法使用批量模型重跑"
-                )
-            }
-            let batchClient = MaiBatchTranscribeClient(
-                config: MaiBatchConfig(baseURL: resolved.baseURL, apiKey: apiKey, phrases: vocab),
-                transport: network
-            )
-            let postProcessor = MagpieCleanupClient(
-                transport: network,
-                googleDecisionCredentials: creds
-            )
-            return await DualEnginePostProcessor.retranscribeHistoryEntry(
-                entry,
+            let payload = AppDelegate.HistoryRetranscribePayload(
+                entry: entry,
                 wavData: wavData,
-                batchClient: batchClient,
-                postProcessor: postProcessor,
                 config: cfg,
                 vocabulary: vocab,
                 mappings: mappings
             )
+            return await Self.retranscribeHistoryAudio(payload: payload, runtime: runtime)
         }
     }
 }
