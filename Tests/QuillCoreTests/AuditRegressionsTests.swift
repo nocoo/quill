@@ -110,8 +110,28 @@ struct AuditRegressionsTests {
         )
         #expect(counter.cleanup == 1 && counter.decision == 0)
         #expect(routed.didAttemptLLM)
-        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("我觉得英文文档不错") == nil)
-        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("翻译成英文，你好") == .english)
+    }
+
+    @Test("explicit language directive triggers only on standalone boundary meta-clauses")
+    func explicitLanguageDirectiveBoundaryRules() {
+        let nonDirectives = [
+            "我觉得英文文档不错",
+            "翻译成英文，你好",
+            "参照 PPT 设计拿过来，包括把东西改成英文，然后用 Three.js 好好做一个。",
+            "可能是我们这个要求可以输出为英文，有点误触发。",
+            "明天把 PPT 输出为英文。",
+            "昨天讨论了，输出为英文，明天继续",
+            "输出为英文"
+        ]
+        for text in nonDirectives {
+            #expect(MagpieCleanupClient.detectExplicitLanguageDirective(text) == nil, "should ignore: \(text)")
+        }
+        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("输出为英文，明天开会") == .english)
+        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("明天开会，用英文输出。") == .english)
+        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("Meeting at 3pm. Output in English.") == .english)
+        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("Output in English: meeting at 3pm") == .english)
+        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("Hello world, 用中文输出。") == .chinese)
+        #expect(MagpieCleanupClient.detectExplicitLanguageDirective("输出为中文：Please check logs") == .chinese)
     }
 
     private struct InstantRT: RealtimeDictationClient {

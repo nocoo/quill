@@ -335,7 +335,7 @@ struct EchoAdoptionTests {
 
         let guarded = MagpieCleanupClient.applySafetyGuard(
             candidate: "Hello, world! This is a test message.",
-            rawReference: "输出为英文你好这是测试",
+            rawReference: "输出为英文，你好这是测试",
             outputLanguage: .auto
         )
         #expect(guarded != nil)

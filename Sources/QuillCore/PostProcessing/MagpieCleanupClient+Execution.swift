@@ -341,3 +341,61 @@ extension MagpieCleanupClient {
         return content
     }
 }
+
+public extension MagpieCleanupClient {
+    private static let englishDirectives: Set<String> = [
+        "输出为英文", "请输出为英文", "帮我输出为英文",
+        "用英文输出", "请用英文输出", "帮我用英文输出",
+        "output in english", "output as english", "in english please"
+    ]
+
+    private static let chineseDirectives: Set<String> = [
+        "输出为中文", "请输出为中文", "帮我输出为中文",
+        "用中文输出", "请用中文输出", "帮我用中文输出",
+        "output in chinese", "output as chinese", "in chinese please"
+    ]
+
+    private static let clauseHardDelimiters: Set<Character> = [
+        "。", "！", "？", "!", "?", "；", ";", "，", ",", "：", ":", "\n"
+    ]
+    private static let clauseEdgePunctuation = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\"'“”‘’()（）[]【】、."))
+
+    static func hasLanguageSwitchCue(_ text: String) -> Bool {
+        detectExplicitLanguageDirective(text) != nil
+    }
+
+    static func detectExplicitLanguageDirective(_ text: String) -> OutputLanguage? {
+        let clauses = splitBoundaryClauses(text)
+        guard clauses.count >= 2, let first = clauses.first, let last = clauses.last else {
+            return nil
+        }
+        if englishDirectives.contains(first) || englishDirectives.contains(last) {
+            return .english
+        }
+        if chineseDirectives.contains(first) || chineseDirectives.contains(last) {
+            return .chinese
+        }
+        return nil
+    }
+
+    private static func splitBoundaryClauses(_ text: String) -> [String] {
+        var clauses: [String] = []
+        var buffer = ""
+        let chars = Array(text)
+        for idx in chars.indices {
+            let ch = chars[idx]
+            let isSentencePeriod = ch == "." && (idx + 1 == chars.count || chars[idx + 1].isWhitespace)
+            if clauseHardDelimiters.contains(ch) || isSentencePeriod {
+                let normalized = buffer.trimmingCharacters(in: clauseEdgePunctuation).lowercased()
+                if !normalized.isEmpty { clauses.append(normalized) }
+                buffer = ""
+            } else {
+                buffer.append(ch)
+            }
+        }
+        let tail = buffer.trimmingCharacters(in: clauseEdgePunctuation).lowercased()
+        if !tail.isEmpty { clauses.append(tail) }
+        return clauses
+    }
+}

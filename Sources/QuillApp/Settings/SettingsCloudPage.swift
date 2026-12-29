@@ -109,7 +109,7 @@ struct SettingsCloudPage: View {
 
     private var outputLanguageDetail: String {
         switch vm.config.outputLanguage {
-        case .auto: "说什么出什么；口述“输出为英文”会交由 LLM 处理"
+        case .auto: "说什么出什么；仅在句首或句尾单独口述“输出为英文 / 用英文输出”时才翻译"
         case .english: "默认输出英文；立即上屏时保留实时原文不翻译"
         case .chinese: "默认输出简体中文；立即上屏时保留实时原文不翻译"
         }
