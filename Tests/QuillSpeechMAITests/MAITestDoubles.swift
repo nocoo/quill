@@ -38,10 +38,16 @@ final class MAIScriptedSession: RealtimeWebSocketSession, @unchecked Sendable {
     }
 
     func receiveText() async throws -> String {
-        let queued: String? = lock.withLock { incoming.isEmpty ? nil : incoming.removeFirst() }
-        if let queued { return queued }
-        return try await withCheckedThrowingContinuation { cont in
-            lock.withLock { waiters.append(cont) }
+        try await withCheckedThrowingContinuation { cont in
+            let next: Result<String, Error>? = lock.withLock {
+                if !incoming.isEmpty { return .success(incoming.removeFirst()) }
+                if closedNormal != nil {
+                    return .failure(TransportError.connectionClosed(code: nil, reason: "closed"))
+                }
+                waiters.append(cont)
+                return nil
+            }
+            if let next { cont.resume(with: next) }
         }
     }
 

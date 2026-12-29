@@ -61,9 +61,22 @@ extension AppDelegate {
     }
 
     func configurationChanged() {
+        let previousProvider = snapshotCache.config().speechProvider
         refreshSnapshotCache()
-        refreshTelemetryUI()
-        prewarmRealtimeIfNeeded()
+        let nextProvider = snapshotCache.config().speechProvider
+        if previousProvider != nextProvider {
+            let pool = warmPool
+            Task {
+                await pool.invalidate()
+                await MainActor.run {
+                    self.refreshTelemetryUI()
+                    self.prewarmRealtimeIfNeeded()
+                }
+            }
+        } else {
+            refreshTelemetryUI()
+            prewarmRealtimeIfNeeded()
+        }
         syncRemoteControlConfiguration()
     }
 

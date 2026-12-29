@@ -23,13 +23,21 @@ struct SettingsCloudPage: View {
         return [(vm.config.llmModel, vm.config.llmModel)] + models
     }
 
+    private var rtModelName: String {
+        vm.activeProviderDescriptor?.realtimeModelName ?? "实时模型"
+    }
+
+    private var batchModelName: String {
+        vm.activeProviderDescriptor?.batchModelName ?? "批量模型"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             PageHeader("云端与模型") {
                 Label(vm.warmStatusState.title, systemImage: "bolt.horizontal.fill")
                     .font(QuillTheme.label)
                     .foregroundStyle(vm.warmStatusState.color)
-                    .help("Larky 实时连接")
+                    .help("\(vm.activeProviderShortName) 实时连接")
                 ToolbarAction(
                     title: "预热实时连接",
                     symbol: "bolt",
@@ -38,6 +46,7 @@ struct SettingsCloudPage: View {
                     action: onPrewarmTapped
                 )
             }
+            providerSection
             VStack(alignment: .leading, spacing: 10) {
                 EngineSelector(vm: vm, onChange: onConfigChanged)
                 Text(modeDetail)
@@ -49,17 +58,44 @@ struct SettingsCloudPage: View {
             if !vm.isCredentialConfigured || (vm.config.llmEnabled && vm.magpieReachable == false) {
                 SetupGuideCard(vm: vm, showConfigureButton: false)
             }
-            GatewaySettings(vm: vm, onConfigChanged: onConfigChanged)
+            ProviderCredentialsCard(vm: vm, onConfigChanged: onConfigChanged)
             connection
+            DiagnosticLogSection(vm: vm)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.engineMode)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.config.speechProvider)
+    }
+
+    private var providerSection: some View {
+        let options = vm.registeredProviders.map { desc -> (SpeechProviderID, String) in
+            let title = desc.id == .mai ? "\(desc.shortName)（默认）" : desc.displayName
+            return (desc.id, title)
+        }
+        let detail = "\(rtModelName) 实时流式 · \(batchModelName) 批量定稿"
+        return PreferenceGroup("语音识别服务商") {
+            PreferenceRow("当前服务商", detail: detail, symbol: "waveform.badge.mic") {
+                if !options.isEmpty {
+                    QuillSegmentedPicker(
+                        options: options,
+                        selection: Binding(
+                            get: { vm.config.speechProvider },
+                            set: { providerID in
+                                vm.switchSpeechProvider(providerID)
+                                onConfigChanged()
+                            }
+                        )
+                    )
+                    .frame(width: 260)
+                }
+            }
+        }
     }
 
     private var modeDetail: String {
         switch vm.config.engineMode {
-        case .rtOnly: "MAI-2-RT 在说话时实时转写，停止后输出精校结果。"
-        case .batchOnly: "录音结束后，MAI-2.5 一次性转写整段语音。"
-        case .hybrid: "MAI-2-RT 提供实时草稿，MAI-2.5 在录音结束后转写整段语音。"
+        case .rtOnly: "\(rtModelName) 在说话时实时转写，停止后输出精校结果。"
+        case .batchOnly: "录音结束后，\(batchModelName) 一次性转写整段语音。"
+        case .hybrid: "\(rtModelName) 提供实时草稿，\(batchModelName) 在录音结束后转写整段语音。"
         }
     }
 
@@ -67,7 +103,7 @@ struct SettingsCloudPage: View {
         switch vm.config.hybridMergeStrategy {
         case .llmMerge: "结合两份转写稿，修正错字与口误"
         case .decisionSelect: "由 gemini-decision-2 逐句选择"
-        case .preferBatch: "优先使用高精度的 MAI-2.5 结果"
+        case .preferBatch: "优先使用高精度的 \(batchModelName) 结果"
         }
     }
 
@@ -156,7 +192,7 @@ struct SettingsCloudPage: View {
 
     private var connection: some View {
         PreferenceGroup("连接诊断") {
-            PreferenceRow("Larky 实时转写", detail: vm.warmStatusText, symbol: "waveform") {
+            PreferenceRow("\(vm.activeProviderShortName) 实时转写", detail: vm.warmStatusText, symbol: "waveform") {
                 HStack(spacing: 10) {
                     Button("立即预热", action: onPrewarmTapped)
                         .buttonStyle(QuillButtonStyle(role: .secondary, compact: true))
@@ -184,10 +220,25 @@ struct SettingsCloudPage: View {
         let result = report.realtime
         let latency = result.latencyMs.map { " · \($0) ms" } ?? ""
         let message = report.isRealtimeOK ? "连接成功" + latency : "连接失败 · \(result.errorCode ?? "error")"
-        return VStack(alignment: .leading, spacing: 7) {
-            Label(message, systemImage: report.isRealtimeOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(
+                    message,
+                    systemImage: report.isRealtimeOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
                 .font(QuillTheme.label)
                 .foregroundStyle(report.isRealtimeOK ? QuillTheme.success : QuillTheme.danger)
+                Spacer(minLength: 8)
+                if !report.isRealtimeOK,
+                   report.failureKind == .quotaOrRateLimited,
+                   let alt = vm.alternateReadyProvider {
+                    Button("切换至 \(alt.shortName)") {
+                        vm.switchSpeechProvider(alt.id)
+                        onConfigChanged()
+                    }
+                    .buttonStyle(QuillButtonStyle(role: .primary, compact: true))
+                }
+            }
             if let guidance = report.userGuidance, !report.isRealtimeOK {
                 Text(guidance)
                     .foregroundStyle(QuillTheme.caution)
@@ -199,94 +250,5 @@ struct SettingsCloudPage: View {
         .font(QuillTheme.caption)
         .textSelection(.enabled)
         .padding(.vertical, 13)
-    }
-}
-
-private struct GatewaySettings: View {
-    let vm: SettingsViewModel
-    let onConfigChanged: () -> Void
-    @State private var address = ""
-    @State private var apiKey = ""
-    @FocusState private var addressFocused: Bool
-    @FocusState private var keyFocused: Bool
-
-    private var editedURL: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var addressChanged: Bool { editedURL != vm.config.larkyBaseURL }
-
-    var body: some View {
-        PreferenceGroup("Larky 网关") {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Text("网关地址").frame(width: 68, alignment: .leading)
-                    TextField("网关地址", text: $address)
-                        .focused($addressFocused)
-                        .quillField(focused: addressFocused)
-                        .onChange(of: vm.config.larkyBaseURL, initial: true) { previous, saved in
-                            if previous == saved || editedURL == previous { address = saved }
-                            if previous != saved { apiKey = "" }
-                        }
-                        .onSubmit(saveAddress)
-                    Button("保存地址", action: saveAddress)
-                        .buttonStyle(QuillButtonStyle(role: .secondary))
-                        .disabled(!addressChanged)
-                }
-                HStack(spacing: 12) {
-                    Text("API Key").frame(width: 68, alignment: .leading)
-                    SecureField("输入 Larky API Key", text: $apiKey)
-                        .focused($keyFocused)
-                        .quillField(focused: keyFocused)
-                        .onSubmit(saveKey)
-                    Button("保存密钥", action: saveKey)
-                        .buttonStyle(QuillButtonStyle(role: .primary))
-                        .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("清除") {
-                        vm.deleteAPIKey()
-                        apiKey = ""
-                        onConfigChanged()
-                    }
-                    .buttonStyle(QuillButtonStyle(role: .destructive))
-                    .help("清除 ~/.config/larky/keys/quill.env 中保存的密钥")
-                }
-                .disabled(addressChanged)
-                credentialStatus
-            }
-            .font(QuillTheme.label)
-            .padding(.vertical, 14)
-        }
-    }
-
-    private var credentialStatus: some View {
-        HStack(spacing: 12) {
-            Label("\(vm.gatewayHost) · \(vm.activeProviderCredentialStatus)", systemImage: "key.horizontal")
-                .lineLimit(1)
-                .help("读取顺序：0600 文件 ~/.config/larky/keys/quill.env → 环境变量 LARKY_API_KEY")
-            Spacer(minLength: 8)
-            if addressChanged {
-                Text("先保存网关地址，再管理对应的 API Key。")
-                    .foregroundStyle(QuillTheme.caution)
-                    .lineLimit(1)
-            } else if let message = vm.keyFeedbackMessage {
-                Text(message)
-                    .lineLimit(1)
-            }
-        }
-        .font(QuillTheme.caption)
-        .foregroundStyle(QuillTheme.detail)
-        .frame(height: 18)
-    }
-
-    private func saveAddress() {
-        guard addressChanged else { return }
-        vm.applyConfig(key: "larkyBaseURL", value: editedURL)
-        guard vm.statusMessage == nil else { return }
-        address = vm.config.larkyBaseURL
-        onConfigChanged()
-    }
-
-    private func saveKey() {
-        guard !addressChanged else { return }
-        vm.saveAPIKey(apiKey)
-        apiKey = ""
-        onConfigChanged()
     }
 }

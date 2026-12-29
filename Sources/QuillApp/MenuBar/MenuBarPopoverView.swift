@@ -77,6 +77,7 @@ struct MenuBarPopoverView: View {
             .padding(.horizontal, 4)
             DictationButton(vm: vm, island: island) { perform(.toggleDictation) }
             EngineSelector(vm: vm, compact: true) { perform(.modeChanged) }
+            providerSwitcherRow
             if let message = vm.statusMessage {
                 Text(message).font(QuillTheme.caption).foregroundStyle(QuillTheme.danger)
             }
@@ -102,6 +103,30 @@ struct MenuBarPopoverView: View {
         }
         .padding(14)
         .padding(.bottom, 3)
+    }
+
+    private var providerSwitcherRow: some View {
+        let options = vm.registeredProviders.map { ($0.id, $0.shortName) }
+        return HStack(spacing: 8) {
+            Label("语音服务", systemImage: "waveform.badge.mic")
+                .font(QuillTheme.caption)
+                .foregroundStyle(QuillTheme.detail)
+            Spacer(minLength: 4)
+            if !options.isEmpty {
+                QuillSegmentedPicker(
+                    options: options,
+                    selection: Binding(
+                        get: { vm.config.speechProvider },
+                        set: { providerID in
+                            vm.switchSpeechProvider(providerID)
+                            perform(.modeChanged)
+                        }
+                    )
+                )
+                .frame(width: 172)
+            }
+        }
+        .padding(.horizontal, 6)
     }
 
     private var accessibilityMenuValue: String {
@@ -130,7 +155,7 @@ struct MenuBarPopoverView: View {
             ) { perform(.settings(.system)) }
             MenuDetail(
                 symbol: "bolt.horizontal",
-                name: "Larky 长连接",
+                name: "\(vm.activeProviderShortName) 长连接",
                 value: vm.warmStatusState.title,
                 color: vm.warmStatusState.color
             ) { perform(.settings(.cloud)) }

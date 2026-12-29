@@ -17,6 +17,10 @@ let package = Package(
             targets: ["QuillSpeechMAI"]
         ),
         .library(
+            name: "QuillSpeechGoogle",
+            targets: ["QuillSpeechGoogle"]
+        ),
+        .library(
             name: "QuillPlatform",
             targets: ["QuillPlatform"]
         ),
@@ -52,6 +56,14 @@ let package = Package(
             ]
         ),
         .target(
+            name: "QuillSpeechGoogle",
+            dependencies: ["QuillCore"],
+            path: "Sources/QuillSpeechGoogle",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .target(
             name: "QuillPlatform",
             dependencies: ["QuillCore"],
             path: "Sources/QuillPlatform",
@@ -61,7 +73,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "QuillApp",
-            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillPlatform", "ObjCAudioExceptionBridge"],
+            dependencies: [
+                "QuillCore",
+                "QuillSpeechMAI",
+                "QuillSpeechGoogle",
+                "QuillPlatform",
+                "ObjCAudioExceptionBridge"
+            ],
             path: "Sources/QuillApp",
             exclude: ["Resources"],
             swiftSettings: [
@@ -70,7 +88,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "QuillCLI",
-            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillPlatform"],
+            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillSpeechGoogle", "QuillPlatform"],
             path: "Sources/QuillCLI",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
@@ -93,8 +111,16 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "QuillSpeechGoogleTests",
+            dependencies: ["QuillCore", "QuillSpeechGoogle"],
+            path: "Tests/QuillSpeechGoogleTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .testTarget(
             name: "QuillIntegrationTests",
-            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillPlatform"],
+            dependencies: ["QuillCore", "QuillSpeechMAI", "QuillSpeechGoogle", "QuillPlatform"],
             path: "Tests/QuillIntegrationTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6)

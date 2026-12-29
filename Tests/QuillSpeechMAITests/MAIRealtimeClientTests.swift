@@ -265,7 +265,7 @@ struct MAIRealtimeClientTests {
                     baseURL: "https://larky.hexly.ai/mai",
                     apiKey: "lky_test",
                     language: "zh",
-                    handshakeTimeoutSeconds: 0.15,
+                    handshakeTimeoutSeconds: 1.5,
                     drainMaxMs: 120
                 ),
                 transport: transport

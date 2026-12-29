@@ -8,9 +8,10 @@ public enum EmbeddedSkillManual {
     - `quill --version` — Print current version.
     - `quill --skill` — Print this manual.
     - `quill config show [--json] [--config-dir <path>]` — Display configuration JSON.
-    - `quill config set <key> <value> [--json] [--config-dir <path>]` — Atomically update a config key.
+    - `quill config set <key> <value> [--json] [--config-dir <path>]` — Set config (`speechProvider`: `mai`|`google`).
     - `quill doctor [--strict] [--json] [--config-dir <path>]` — Report environment and host-terminal TCC status.
-    - `quill probe [--json] [--config-dir <path>]` — Probe Larky MAI-Transcribe-2-RT WebSocket handshake.
+    - `quill probe [--json] [--config-dir <path>]` — Probe active speech provider WebSocket (`mai` or `google`).
+    - `quill logs [--tail <N>] [--json] [--config-dir <path>]` — Show recent redacted speech logs (`1..500`).
 
     ## Exit Codes
     - 0: OK

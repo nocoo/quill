@@ -35,7 +35,7 @@ if [ "$FILES" -eq 0 ] || [ "$L_TOT" -eq 0 ] || [ "$F_TOT" -eq 0 ] || [ "$R_TOT" 
     exit 1
 fi
 
-REQUIRED_TARGETS=("ObjCAudioExceptionBridge" "QuillCore" "QuillSpeechMAI" "QuillPlatform")
+REQUIRED_TARGETS=("ObjCAudioExceptionBridge" "QuillCore" "QuillSpeechMAI" "QuillSpeechGoogle" "QuillPlatform")
 for target in "${REQUIRED_TARGETS[@]}"; do
     count="$(jq -r --arg re "$EXCLUDE_REGEX" --arg t "/Sources/${target}/" '
         [.data[0].files[] | select(.filename | test($re) | not) | select(.filename | contains($t))] | length

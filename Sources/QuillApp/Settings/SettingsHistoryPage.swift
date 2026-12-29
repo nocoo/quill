@@ -76,6 +76,10 @@ struct SettingsHistoryPage: View {
                     ForEach(matches) { entry in
                         HistoryEntryCard(
                             entry: entry,
+                            activeProviderShortName: vm.activeProviderShortName,
+                            providerNameResolver: { id in
+                                vm.registeredProviders.first { $0.id == id }?.shortName ?? id.rawValue.uppercased()
+                            },
                             isPlaying: vm.playingHistoryEntryID == entry.id,
                             isRetrying: vm.retryingHistoryEntryIDs.contains(entry.id),
                             isRetryDisabled: vm.retryingHistoryEntryIDs.contains(entry.id) || vm.isRetryCapacityFull,

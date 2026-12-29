@@ -43,7 +43,7 @@ struct LatencyTrends: View {
         let llm = vm.telemetry.latestLLMMs.map { "LLM \($0) ms" }
         if compact {
             if llm != nil { return vm.config.llmModel }
-            if batch != nil { return "MAI-2.5 Batch" }
+            if batch != nil { return "\(vm.activeProviderShortName) Batch" }
         }
         let details = [batch, llm].compactMap { $0 }
         return details.isEmpty ? "批量或双擎后更新" : details.joined(separator: " · ")

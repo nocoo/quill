@@ -103,8 +103,12 @@ struct SettingsAboutPage: View {
 
     private var specsGroup: some View {
         PreferenceGroup("核心架构") {
-            PreferenceRow("语音识别网关", detail: "MAI-Transcribe-2-RT 流式与 MAI-Transcribe-2.5 批处理", symbol: "waveform") {
-                Text("Larky Gateway").font(QuillTheme.label).foregroundStyle(QuillTheme.detail)
+            PreferenceRow(
+                "语音识别引擎",
+                detail: "支持 MAI（Larky）与 Google Gemini（gemini-transcribe-live-1 / gemini-transcribe-1）",
+                symbol: "waveform"
+            ) {
+                Text("多后端模块").font(QuillTheme.label).foregroundStyle(QuillTheme.detail)
             }
             Divider()
             PreferenceRow("本地精校与热词", detail: "group/fast 去口糊融合 · gemini-decision-2 热词判定", symbol: "sparkles") {

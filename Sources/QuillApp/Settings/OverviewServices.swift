@@ -53,9 +53,9 @@ struct OverviewServices: View {
 
     private var services: some View {
         HStack(spacing: 12) {
-            service("RT 流式", detail: realtime, color: realtimeColor)
+            service("\(vm.activeProviderShortName) 流式", detail: realtime, color: realtimeColor)
             service(
-                "Batch 2.5",
+                "\(vm.activeProviderShortName) 批量",
                 detail: vm.telemetry.latestBatchMs.map { "\($0) ms" } ?? (vm.isCredentialConfigured ? "已配置" : "待配置"),
                 color: vm.isCredentialConfigured ? QuillTheme.success : QuillTheme.caution
             )

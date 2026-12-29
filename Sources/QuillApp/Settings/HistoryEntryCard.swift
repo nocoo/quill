@@ -4,6 +4,8 @@ import SwiftUI
 
 struct HistoryEntryCard: View {
     let entry: DictationHistoryEntry
+    let activeProviderShortName: String
+    let providerNameResolver: (SpeechProviderID) -> String
     let isPlaying: Bool
     let isRetrying: Bool
     let isRetryDisabled: Bool
@@ -56,6 +58,7 @@ struct HistoryEntryCard: View {
             if entry.audioFileName != nil {
                 HistoryAudioControls(
                     durationSeconds: entry.audioDurationSeconds,
+                    activeProviderShortName: activeProviderShortName,
                     isPlaying: isPlaying,
                     isRetrying: isRetrying,
                     isRetryDisabled: isRetryDisabled,
@@ -123,15 +126,17 @@ struct HistoryEntryCard: View {
     }
 
     private var asrSection: some View {
-        stageBox(title: "语音输入", symbol: "waveform", subtitle: entry.engineMode.title) {
+        let rtProvider = providerNameResolver(entry.realtimeProvider ?? .mai)
+        let batchProvider = providerNameResolver(entry.batchProvider ?? .mai)
+        return stageBox(title: "语音输入", symbol: "waveform", subtitle: entry.engineMode.title) {
             if let selected = entry.selectedSourceText, !selected.isEmpty {
                 labeledTextRow(id: "selected", label: "原选区", text: selected)
             }
             if let rt = entry.realtimeText, !rt.isEmpty {
-                labeledTextRow(id: "rt", label: "实时识别 (MAI-2-RT)", text: rt)
+                labeledTextRow(id: "rt", label: "实时识别 (\(rtProvider))", text: rt)
             }
             if let batch = entry.batchText, !batch.isEmpty {
-                labeledTextRow(id: "batch", label: "批量转写 (MAI-2.5)", text: batch)
+                labeledTextRow(id: "batch", label: "批量转写 (\(batchProvider))", text: batch)
             }
             if entry.realtimeText == nil && entry.batchText == nil {
                 mutedLine("本次未记录原始语音转写文本。")
@@ -382,6 +387,7 @@ private extension HistoryEntryCard {
 
 private struct HistoryAudioControls: View {
     let durationSeconds: Double?
+    let activeProviderShortName: String
     let isPlaying: Bool
     let isRetrying: Bool
     let isRetryDisabled: Bool
@@ -420,7 +426,7 @@ private struct HistoryAudioControls: View {
             .help(
                 !isRetrying && isRetryDisabled
                     ? "已有 \(SettingsViewModel.maxConcurrentRetries) 条录音正在重跑，请稍候"
-                    : "使用 MAI-2.5 批量模型与大模型重新转写本条录音"
+                    : "使用当前服务商（\(activeProviderShortName)）批量模型与大模型重新转写本条录音"
             )
         }
     }

@@ -2,12 +2,14 @@ import AppKit
 import Foundation
 import QuillCore
 import QuillPlatform
+import QuillSpeechGoogle
 import QuillSpeechMAI
 
 extension AppDelegate {
     static func makeSpeechEngineRegistry() -> SpeechEngineRegistry {
         SpeechEngineRegistry.makeValidated([
-            MAISpeechEngine()
+            MAISpeechEngine(),
+            GoogleSpeechEngine()
         ])
     }
 

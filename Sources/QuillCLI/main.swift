@@ -3,12 +3,14 @@ import AVFoundation
 import Foundation
 import QuillCore
 import QuillPlatform
+import QuillSpeechGoogle
 import QuillSpeechMAI
 
 let paths = QuillPaths.resolve()
 let store = FileLockAndAtomicStore(paths: paths)
 let speechRegistry = SpeechEngineRegistry.makeValidated([
-    MAISpeechEngine()
+    MAISpeechEngine(),
+    GoogleSpeechEngine()
 ])
 let credentialSources = LocalSpeechCredentialSources(isTestMode: paths.isTestMode)
 let diagnostics = SpeechDiagnosticLogger(paths: paths)
@@ -111,6 +113,9 @@ let runner = CLIRunner(
             failureKind: .handshakeTimeout,
             exitCodeValue: CLIExitCode.upstreamOrNetworkError.rawValue
         )
+    },
+    logsHandler: { limit in
+        diagnostics.readPersistedTail(limit: limit)
     },
     isTestMode: paths.isTestMode
 )

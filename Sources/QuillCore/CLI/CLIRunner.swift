@@ -28,6 +28,7 @@ public struct CLIRunner: Sendable {
     private let permissionsProvider: @Sendable () -> PermissionsSnapshot
     private let allowedProviders: Set<SpeechProviderID>?
     private let probeHandler: (@Sendable (QuillConfig) -> SpeechProbeReport)?
+    private let logsHandler: (@Sendable (Int) -> SpeechDiagnosticsSnapshot)?
     private let isTestMode: Bool
 
     public init(
@@ -35,12 +36,14 @@ public struct CLIRunner: Sendable {
         permissionsProvider: @escaping @Sendable () -> PermissionsSnapshot,
         allowedProviders: Set<SpeechProviderID>? = nil,
         probeHandler: (@Sendable (QuillConfig) -> SpeechProbeReport)? = nil,
+        logsHandler: (@Sendable (Int) -> SpeechDiagnosticsSnapshot)? = nil,
         isTestMode: Bool = false
     ) {
         self.configStore = configStore
         self.permissionsProvider = permissionsProvider
         self.allowedProviders = allowedProviders
         self.probeHandler = probeHandler
+        self.logsHandler = logsHandler
         self.isTestMode = isTestMode
     }
 
@@ -63,6 +66,8 @@ public struct CLIRunner: Sendable {
             return runDoctor(strict: parsed.strict, json: parsed.json)
         case "probe":
             return runProbe(json: parsed.json)
+        case "logs":
+            return runLogs(args: Array(parsed.args.dropFirst()), json: parsed.json)
         default:
             return usageError(command: first, message: "Unknown command: \(first)", json: parsed.json)
         }
@@ -94,6 +99,53 @@ public struct CLIRunner: Sendable {
         let line = "probe: provider=\(report.provider.rawValue) origin=\(report.gatewayOrigin)"
             + " key=\(report.maskedKey) rt=\(status) (\(latency))\n"
         return CLIExecutionResult(exitCode: exitCode, stdout: line)
+    }
+
+    private func runLogs(args: [String], json: Bool) -> CLIExecutionResult {
+        var tail = 50
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            if arg == "--tail" {
+                guard index + 1 < args.count,
+                      let parsed = Int(args[index + 1]),
+                      parsed >= 1, parsed <= 500 else {
+                    return usageError(
+                        command: "logs",
+                        message: "Usage: quill logs [--tail <1..500>] [--json]",
+                        json: json
+                    )
+                }
+                tail = parsed
+                index += 2
+            } else {
+                return usageError(command: "logs", message: "Unknown logs option: \(arg)", json: json)
+            }
+        }
+        let snapshot: SpeechDiagnosticsSnapshot = if isTestMode {
+            SpeechDiagnosticsSnapshot(events: [], droppedWriteCount: 0)
+        } else {
+            logsHandler?(tail) ?? SpeechDiagnosticsSnapshot(events: [], droppedWriteCount: 0)
+        }
+        if json {
+            let encoder = makeEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let env = JSONEnvelope(ok: true, command: "logs", data: snapshot, error: nil)
+            return CLIExecutionResult(exitCode: .ok, stdout: encode(env, with: encoder) + "\n")
+        }
+        if snapshot.events.isEmpty {
+            return CLIExecutionResult(exitCode: .ok, stdout: "No speech diagnostic events.\n")
+        }
+        let formatter = ISO8601DateFormatter()
+        let lines = snapshot.events.map { event -> String in
+            let ts = formatter.string(from: event.timestamp)
+            let lat = event.latencyMs.map { " latencyMs=\($0)" } ?? ""
+            let http = event.httpStatus.map { " http=\($0)" } ?? ""
+            let ws = event.wsCloseCode.map { " ws=\($0)" } ?? ""
+            return "\(ts) [\(event.severity.rawValue)] \(event.provider.rawValue)/\(event.stage.rawValue)"
+                + " \(event.kind.rawValue) reason=\(event.reason.rawValue)\(lat)\(http)\(ws)"
+        }
+        return CLIExecutionResult(exitCode: .ok, stdout: lines.joined(separator: "\n") + "\n")
     }
 
     private func runConfig(args: [String], json: Bool) -> CLIExecutionResult {

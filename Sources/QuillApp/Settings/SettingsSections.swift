@@ -107,7 +107,7 @@ struct ProbeButton: View {
         }
         .buttonStyle(QuillButtonStyle(role: .secondary, compact: true, horizontalPadding: 14))
         .disabled(vm.isProbing)
-        .help("测试 Larky RT 连通性")
+        .help("测试 \(vm.activeProviderShortName) 实时语音连通性")
     }
 }
 
