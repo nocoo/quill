@@ -244,6 +244,20 @@ public final class SettingsViewModel {
         applyConfig(key: "speechProvider", value: providerID.rawValue)
     }
 
+    public func selectMicrophoneOption(_ option: MicrophoneQuickOption) {
+        updateConfig { cfg in
+            switch option {
+            case .autoBuiltIn:
+                cfg.microphoneMode = .autoBuiltIn
+            case .systemDefault:
+                cfg.microphoneMode = .systemDefault
+            case .specific(let uid):
+                cfg.microphoneMode = .specific
+                cfg.selectedMicrophoneUID = uid
+            }
+        }
+    }
+
     public func updatePrimaryShortcut(_ spec: ShortcutSpec) {
         updateConfig { $0.primaryShortcut = spec }
     }

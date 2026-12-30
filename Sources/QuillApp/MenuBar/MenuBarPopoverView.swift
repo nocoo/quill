@@ -76,8 +76,10 @@ struct MenuBarPopoverView: View {
             }
             .padding(.horizontal, 4)
             DictationButton(vm: vm, island: island) { perform(.toggleDictation) }
-            EngineSelector(vm: vm, compact: true) { perform(.modeChanged) }
-            providerSwitcherRow
+            VStack(spacing: 9) {
+                providerSwitcherRow
+                microphoneSwitcherRow
+            }
             if let message = vm.statusMessage {
                 Text(message).font(QuillTheme.caption).foregroundStyle(QuillTheme.danger)
             }
@@ -129,6 +131,59 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 6)
     }
 
+    private var microphoneSwitcherRow: some View {
+        let items = MicrophoneQuickMenuBuilder.buildItems(
+            mode: vm.config.microphoneMode,
+            selectedUID: vm.config.selectedMicrophoneUID,
+            devices: vm.availableMicrophones
+        )
+        let current = MicrophoneQuickMenuBuilder.currentSelection(
+            mode: vm.config.microphoneMode,
+            selectedUID: vm.config.selectedMicrophoneUID,
+            devices: vm.availableMicrophones
+        )
+        return HStack(spacing: 8) {
+            Label("麦克风", systemImage: "mic")
+                .font(QuillTheme.caption)
+                .foregroundStyle(QuillTheme.detail)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if vm.permissions.canCaptureRealAudio {
+                QuillSelectMenu(
+                    title: "麦克风",
+                    options: items.map { ($0.option, $0.title) },
+                    selection: Binding(
+                        get: { current },
+                        set: { option in
+                            vm.selectMicrophoneOption(option)
+                            perform(.modeChanged)
+                        }
+                    ),
+                    width: 224,
+                    controlHeight: 32,
+                    fontSize: 12.5
+                )
+            } else {
+                Button {
+                    perform(.settings(.system))
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("待授权 · 前往设置")
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(QuillTheme.caution)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(QuillTheme.caution.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(PressFeedback())
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
     private var accessibilityMenuValue: String {
         if vm.permissions.needsRestartForInsertion { return "建议重启" }
         return vm.permissions.canInsertAtCursor ? "已就绪" : "待授权"
@@ -142,11 +197,11 @@ struct MenuBarPopoverView: View {
     private var details: some View {
         VStack(spacing: 1) {
             MenuDetail(
-                symbol: "mic",
-                name: "麦克风",
-                value: vm.permissions.canCaptureRealAudio ? vm.resolvedMicrophoneName : "待授权",
-                color: vm.permissions.canCaptureRealAudio ? QuillTheme.detail : QuillTheme.caution
-            ) { perform(.settings(vm.permissions.canCaptureRealAudio ? .devices : .system)) }
+                symbol: vm.config.engineMode.symbol,
+                name: "识别模式",
+                value: vm.config.engineMode.title,
+                color: QuillTheme.detail
+            ) { perform(.settings(.overview)) }
             MenuDetail(
                 symbol: "accessibility",
                 name: "辅助功能与文字插入",

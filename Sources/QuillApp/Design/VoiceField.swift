@@ -17,7 +17,7 @@ struct VoiceField: View {
 
     private var hoverLift: CGFloat {
         if reduceMotion || isActive { return 0 }
-        return hovered ? 0.65 : 0
+        return hovered ? 0.45 : 0
     }
 
     private var timelinePaused: Bool {
@@ -44,7 +44,7 @@ struct VoiceField: View {
             } else if !reduceMotion {
                 settling = true
                 settleTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(480))
+                    try? await Task.sleep(for: .milliseconds(560))
                     guard !Task.isCancelled else { return }
                     settling = false
                     motion.resetToRest()
@@ -68,24 +68,24 @@ struct VoiceField: View {
                 endPoint: .bottomTrailing
             )
             GeometryReader { proxy in
-                let width = proxy.size.width * (compact ? 0.52 : 0.68)
-                let center = UnitPoint(x: compact ? 0.90 : 0.77, y: 0.53)
+                let width = proxy.size.width * (compact ? 0.56 : 0.68)
+                let center = UnitPoint(x: compact ? 0.84 : 0.75, y: 0.50)
                 RadialGradient(
                     colors: [
-                        Color.indigo.opacity(0.78 + 0.20 * Double(sample.level)),
-                        Color.blue.opacity(0.24 + 0.16 * Double(sample.low)),
+                        Color.indigo.opacity(0.62 + 0.24 * Double(sample.level)),
+                        Color.blue.opacity(0.18 + 0.16 * Double(sample.low)),
                         .clear
                     ],
                     center: center,
                     startRadius: 0,
-                    endRadius: width * (0.60 + 0.10 * sample.level)
+                    endRadius: width * (0.58 + 0.12 * sample.level)
                 )
-                WaveThreads(sample: sample, hoverLift: hoverLift)
+                SymmetricalVoiceWave(sample: sample, hoverLift: hoverLift)
                     .drawingGroup()
                     .frame(width: width, height: proxy.size.height)
                     .mask {
                         LinearGradient(
-                            colors: [.clear, .black.opacity(0.72), .black, .black],
+                            colors: [.clear, .black.opacity(0.78), .black, .black.opacity(0.86)],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
@@ -93,7 +93,7 @@ struct VoiceField: View {
                     .offset(x: proxy.size.width - width)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.45), value: hoverLift)
             }
-            .opacity(contrast == .increased ? 0.55 : 1)
+            .opacity(contrast == .increased ? 0.6 : 1)
         }
     }
 }
@@ -131,18 +131,18 @@ private final class WaveMotionState {
             lastDate = nil
             return sample
         }
-        let dt = lastDate.map { min(max(now.timeIntervalSince($0), 0), 0.05) } ?? (1.0 / 60.0)
+        let dt = lastDate.map { min(max(now.timeIntervalSince($0), 0), 0.05) } ?? (1.0 / 30.0)
         lastDate = now
 
         let target = targetSample(phase: phase, spectrum: spectrum, noAudio: noAudio)
-        sample.activity = smooth(sample.activity, toward: target.activity, dt: dt, attack: 10, release: 5.5)
-        sample.level = smooth(sample.level, toward: target.level, dt: dt, attack: 18, release: 7.5)
-        sample.low = smooth(sample.low, toward: target.low, dt: dt, attack: 16, release: 7.0)
-        sample.mid = smooth(sample.mid, toward: target.mid, dt: dt, attack: 20, release: 8.5)
-        sample.high = smooth(sample.high, toward: target.high, dt: dt, attack: 24, release: 10.5)
+        sample.activity = smooth(sample.activity, toward: target.activity, dt: dt, attack: 6.5, release: 3.6)
+        sample.level = smooth(sample.level, toward: target.level, dt: dt, attack: 8.0, release: 3.8)
+        sample.low = smooth(sample.low, toward: target.low, dt: dt, attack: 7.5, release: 3.6)
+        sample.mid = smooth(sample.mid, toward: target.mid, dt: dt, attack: 8.5, release: 4.0)
+        sample.high = smooth(sample.high, toward: target.high, dt: dt, attack: 9.0, release: 4.4)
 
-        let speed = 1.15 + Double(sample.level) * 2.5 + Double(sample.high) * 0.9
-        sample.phase += dt * speed * Double(sample.activity)
+        let speed = 0.72 + Double(sample.level) * 1.10
+        sample.phase += dt * speed * max(0.35, Double(sample.activity))
         return sample
     }
 
@@ -152,17 +152,17 @@ private final class WaveMotionState {
         noAudio: Bool
     ) -> WaveSample {
         if phase == .refining {
-            return WaveSample(phase: 0, activity: 0.72, level: 0.30, low: 0.28, mid: 0.24, high: 0.12)
+            return WaveSample(phase: 0, activity: 0.62, level: 0.24, low: 0.22, mid: 0.20, high: 0.14)
         }
         guard phase.isListening else { return .rest }
         guard spectrum.isAudioAlive && !noAudio else {
-            return WaveSample(phase: 0, activity: 0.32, level: 0.04, low: 0.04, mid: 0.03, high: 0.01)
+            return WaveSample(phase: 0, activity: 0.30, level: 0.04, low: 0.04, mid: 0.03, high: 0.02)
         }
         let low = perceptual(average(spectrum.bands, range: 0..<2))
         let mid = perceptual(average(spectrum.bands, range: 2..<5))
         let high = perceptual(average(spectrum.bands, range: 5..<7))
-        let rawLevel = max(Double(spectrum.level) * 1.45, Double(low + mid + high) / 3.0)
-        let level = perceptual(rawLevel)
+        let weighted = Double(low) * 0.30 + Double(mid) * 0.48 + Double(high) * 0.22
+        let level = perceptual(max(Double(spectrum.level) * 0.85, weighted))
         return WaveSample(phase: 0, activity: 1, level: level, low: low, mid: mid, high: high)
     }
 
@@ -175,7 +175,7 @@ private final class WaveMotionState {
 
     private func perceptual(_ value: Double) -> CGFloat {
         let clamped = min(1, max(0, value))
-        return CGFloat(pow(clamped, 0.65))
+        return CGFloat(pow(clamped, 0.78))
     }
 
     private func smooth(
@@ -191,7 +191,7 @@ private final class WaveMotionState {
     }
 }
 
-private struct WaveThreads: View, Animatable {
+private struct SymmetricalVoiceWave: View, Animatable {
     let sample: WaveSample
     var hoverLift: CGFloat
 
@@ -202,63 +202,101 @@ private struct WaveThreads: View, Animatable {
 
     var body: some View {
         Canvas { context, size in
+            let midY = size.height * 0.50
             let spectrum = GraphicsContext.Shading.linearGradient(
-                Gradient(colors: [.cyan, .mint, .cyan, .blue, .indigo, .purple, .pink]),
-                startPoint: .zero,
-                endPoint: CGPoint(x: size.width, y: 0)
+                Gradient(colors: [IslandPalette.ice, IslandPalette.sky, IslandPalette.violet]),
+                startPoint: CGPoint(x: 0, y: midY),
+                endPoint: CGPoint(x: size.width, y: midY)
             )
+            let axisShading = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [.clear, .white.opacity(0.32), .white.opacity(0.46), .clear]),
+                startPoint: CGPoint(x: 0, y: midY),
+                endPoint: CGPoint(x: size.width, y: midY)
+            )
+
+            var axis = Path()
+            axis.move(to: CGPoint(x: 0, y: midY))
+            axis.addLine(to: CGPoint(x: size.width, y: midY))
+            context.stroke(axis, with: axisShading, lineWidth: 0.85)
+
             context.blendMode = .plusLighter
-            for reverse in [false, true] {
-                let spine = curve(in: size, spread: 0, reverse: reverse)
-                context.drawLayer { glow in
-                    glow.addFilter(.blur(radius: 10))
-                    glow.opacity = 0.54 + 0.18 * Double(sample.level)
-                    glow.stroke(spine, with: spectrum, lineWidth: size.height * (0.15 + 0.04 * sample.low))
-                }
-                for strand in 0...10 {
-                    let spread = CGFloat(strand) / 10
-                    let line = curve(in: size, spread: spread, reverse: reverse)
-                    context.opacity = 0.13 + 0.50 * pow(1 - Double(spread), 3.4)
-                    context.stroke(line, with: spectrum, lineWidth: strand == 0 ? 1.7 : 0.78)
-                }
-                context.opacity = 0.85
-                context.stroke(spine, with: .color(.white.opacity(0.72)), lineWidth: 0.68)
+            let outer = envelopePaths(in: size, midY: midY, scale: 1.0, phaseShift: 0)
+            let inner = envelopePaths(in: size, midY: midY, scale: 0.62, phaseShift: 0.72)
+
+            context.drawLayer { glow in
+                glow.addFilter(.blur(radius: 9))
+                glow.opacity = 0.24 + 0.28 * Double(sample.level)
+                glow.fill(outer.filled, with: spectrum)
             }
+
+            context.opacity = 0.14 + 0.16 * Double(sample.level)
+            context.fill(outer.filled, with: spectrum)
+            context.opacity = 0.12 + 0.12 * Double(sample.mid)
+            context.fill(inner.filled, with: spectrum)
+
+            context.opacity = 0.55 + 0.35 * Double(sample.level)
+            context.stroke(outer.upper, with: spectrum, lineWidth: 1.55)
+            context.stroke(outer.lower, with: spectrum, lineWidth: 1.55)
+
+            context.opacity = 0.30 + 0.26 * Double(sample.mid)
+            context.stroke(inner.upper, with: spectrum, lineWidth: 1.0)
+            context.stroke(inner.lower, with: spectrum, lineWidth: 1.0)
+
+            context.opacity = 0.42 + 0.26 * Double(sample.level)
+            context.stroke(outer.upper, with: .color(.white.opacity(0.65)), lineWidth: 0.6)
+            context.stroke(outer.lower, with: .color(.white.opacity(0.65)), lineWidth: 0.6)
         }
     }
 
-    private func curve(in size: CGSize, spread: CGFloat, reverse: Bool) -> Path {
-        let steps = 36
-        let xShift: CGFloat = reverse ? -0.07 : 0
-        let sign: CGFloat = reverse ? -0.84 : 1
-        let revPhase: Double = reverse ? 1.45 : 0
-        let act = Double(sample.activity)
-        let spreadD = Double(spread)
-        let fan = (0.19 + 0.08 * Double(hoverLift) + 0.16 * Double(sample.mid) + 0.08 * Double(sample.level)) * spreadD
+    private struct VoiceWavePaths {
+        let upper: Path
+        let lower: Path
+        let filled: Path
+    }
 
-        var points: [CGPoint] = []
-        points.reserveCapacity(steps + 1)
+    private func envelopePaths(
+        in size: CGSize,
+        midY: CGFloat,
+        scale: Double,
+        phaseShift: Double
+    ) -> VoiceWavePaths {
+        let steps = 48
+        let maxHalf = Double(size.height) * 0.42 * scale
+        let restAmp = 0.10 + 0.08 * Double(hoverLift)
+        let activeBase = 0.08 + 0.76 * Double(sample.level)
+        let overallAmp = restAmp * (1.0 - Double(sample.activity)) + activeBase * Double(sample.activity)
+
+        var upperPoints: [CGPoint] = []
+        var lowerPoints: [CGPoint] = []
+        upperPoints.reserveCapacity(steps + 1)
+        lowerPoints.reserveCapacity(steps + 1)
+
         for step in 0...steps {
             let progress = Double(step) / Double(steps)
-            let env = pow(sin(.pi * progress), 1.15)
-            let restLift = 1.0 + 0.22 * Double(hoverLift)
-            let base = (0.24 * restLift) * sin(2 * .pi * progress - 0.65 + spreadD * 0.42) * (0.42 + 0.58 * env)
-            let primary = (0.045 + 0.23 * Double(sample.low))
-                * sin(2 * .pi * 1.35 * progress - sample.phase * 2.1 + revPhase - spreadD * 0.55)
-            let formant = (0.022 + 0.16 * Double(sample.mid))
-                * sin(2 * .pi * 2.55 * progress - sample.phase * 3.4 - revPhase * 0.65 + spreadD * 0.95)
-            let flutter = (0.008 + 0.085 * Double(sample.high))
-                * sin(2 * .pi * 4.5 * progress + sample.phase * 5.2 + spreadD * 2.1)
-            let fanOffset = fan * cos(.pi * progress * 1.15 - 0.35 + sample.phase * 0.6 * act)
-            let wave = act * env * (primary + formant + flutter)
-            let rawY = (base * (1.0 - 0.22 * act) + wave + fanOffset) * Double(sign)
-            let boundedY = 0.42 * tanh(rawY / 0.42)
-            points.append(CGPoint(
-                x: size.width * (CGFloat(progress) * 1.12 + xShift),
-                y: size.height * (0.52 + CGFloat(boundedY))
-            ))
+            let x = size.width * CGFloat(progress)
+            let window = pow(sin(.pi * progress), 1.45)
+
+            // Gentle, calm symmetrical breathing + smooth low/mid voice shaping around midY.
+            let body = 0.62 + 0.22 * cos(2.0 * .pi * (progress - 0.5) * 1.15)
+            let slowDrift = 0.16 * (0.35 + 0.65 * Double(sample.mid))
+                * sin(2.0 * .pi * 1.65 * progress - sample.phase * 1.45 + phaseShift)
+            let softHarmonic = 0.08 * Double(sample.high)
+                * sin(2.0 * .pi * 2.85 * progress + sample.phase * 1.9 - phaseShift)
+            let modulation = max(0.22, body + Double(sample.activity) * (slowDrift + softHarmonic))
+            let displacement = CGFloat(min(maxHalf, maxHalf * overallAmp * window * modulation))
+
+            upperPoints.append(CGPoint(x: x, y: midY - displacement))
+            lowerPoints.append(CGPoint(x: x, y: midY + displacement))
         }
-        return smoothPath(through: points)
+
+        let upper = smoothPath(through: upperPoints)
+        let lower = smoothPath(through: lowerPoints)
+        var filled = upper
+        for point in lowerPoints.reversed() {
+            filled.addLine(to: point)
+        }
+        filled.closeSubpath()
+        return VoiceWavePaths(upper: upper, lower: lower, filled: filled)
     }
 
     private func smoothPath(through points: [CGPoint]) -> Path {

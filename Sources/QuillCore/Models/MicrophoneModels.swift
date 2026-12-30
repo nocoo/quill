@@ -144,3 +144,86 @@ public enum MicrophoneSelectionResolver {
         return hogPenalty + base + defaultBonus
     }
 }
+
+public enum MicrophoneQuickOption: Hashable, Sendable, Equatable {
+    case autoBuiltIn
+    case systemDefault
+    case specific(uid: String)
+}
+
+public struct MicrophoneQuickMenuItem: Sendable, Equatable {
+    public let option: MicrophoneQuickOption
+    public let title: String
+
+    public init(option: MicrophoneQuickOption, title: String) {
+        self.option = option
+        self.title = title
+    }
+}
+
+public enum MicrophoneQuickMenuBuilder {
+    public static func currentSelection(
+        mode: MicrophoneMode,
+        selectedUID: String?,
+        devices: [AudioInputDeviceInfo]
+    ) -> MicrophoneQuickOption {
+        switch mode {
+        case .autoBuiltIn:
+            return .autoBuiltIn
+        case .systemDefault:
+            return .systemDefault
+        case .specific:
+            let trimmed = selectedUID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                return .specific(uid: trimmed)
+            }
+            if let fallbackUID = MicrophoneSelectionResolver.resolve(
+                mode: .autoBuiltIn,
+                selectedUID: nil,
+                devices: devices
+            ).device?.uid {
+                return .specific(uid: fallbackUID)
+            }
+            return .autoBuiltIn
+        }
+    }
+
+    public static func buildItems(
+        mode: MicrophoneMode,
+        selectedUID: String?,
+        devices: [AudioInputDeviceInfo]
+    ) -> [MicrophoneQuickMenuItem] {
+        var items: [MicrophoneQuickMenuItem] = [
+            MicrophoneQuickMenuItem(option: .autoBuiltIn, title: "自动优先内建"),
+            MicrophoneQuickMenuItem(option: .systemDefault, title: "跟随系统默认")
+        ]
+        var seenUIDs = Set<String>()
+        for device in devices where seenUIDs.insert(device.uid).inserted {
+            var tags: [String] = []
+            if device.isRemoteBLE {
+                tags.append(device.isAlive ? "BLE" : "未连接")
+            } else {
+                if device.isBuiltIn { tags.append("内建") }
+                if device.isDefault { tags.append("默认") }
+            }
+            let suffix = tags.isEmpty ? "" : " · \(tags.joined(separator: "/"))"
+            items.append(MicrophoneQuickMenuItem(
+                option: .specific(uid: device.uid),
+                title: "\(device.name)\(suffix)"
+            ))
+        }
+        if mode == .specific,
+           let saved = selectedUID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !saved.isEmpty,
+           !seenUIDs.contains(saved) {
+            items.insert(
+                MicrophoneQuickMenuItem(
+                    option: .specific(uid: saved),
+                    title: "未连接 · \(saved.prefix(16))"
+                ),
+                at: 2
+            )
+        }
+        return items
+    }
+}

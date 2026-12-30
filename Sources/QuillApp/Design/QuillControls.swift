@@ -152,6 +152,8 @@ struct QuillSelectMenu<Value: Hashable>: View {
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     var width: CGFloat?
+    var controlHeight: CGFloat = QuillTheme.controlHeight
+    var fontSize: CGFloat = 13.5
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
@@ -166,7 +168,7 @@ struct QuillSelectMenu<Value: Hashable>: View {
         Button(action: presentNativeMenu) {
             HStack(spacing: 8) {
                 Text(currentTitle)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: fontSize, weight: .medium))
                     .foregroundStyle(enabled ? Color.primary : QuillTheme.detail.opacity(0.62))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -175,8 +177,8 @@ struct QuillSelectMenu<Value: Hashable>: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(isOpen ? QuillTheme.accent : QuillTheme.detail)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: width ?? .infinity, minHeight: QuillTheme.controlHeight)
+            .padding(.horizontal, controlHeight < 36 ? 11 : 14)
+            .frame(maxWidth: width ?? .infinity, minHeight: controlHeight)
             .background(
                 QuillTheme.surface.opacity(enabled ? (hovered || isOpen ? 1.0 : 0.9) : 0.55),
                 in: .rect(cornerRadius: 12, style: .continuous)

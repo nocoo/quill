@@ -12,6 +12,9 @@ final class MenuBarPanelController: NSObject {
     private var localMonitor: Any?
     private var waveTimer: DispatchSourceTimer?
     private var lastWaveKey = -1
+    private var smoothedLevel: Double = 0
+    private var smoothedMid: Double = 0
+    private var smoothedOuter: Double = 0
 
     init(island: IslandViewModel, content: @escaping () -> MenuBarPopoverView?) {
         self.island = island
@@ -37,22 +40,63 @@ final class MenuBarPanelController: NSObject {
         guard active, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             waveTimer?.cancel()
             waveTimer = nil
+            smoothedLevel = 0
+            smoothedMid = 0
+            smoothedOuter = 0
             lastWaveKey = active ? -2 : -1
             item.button?.image = StatusWave.image(active: active)
             return
         }
         guard waveTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(160), leeway: .milliseconds(30))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(120), leeway: .milliseconds(25))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let bucket = StatusWave.quantizedBucket(bands: self.island.spectrum.bands)
+            let bucket = self.nextSmoothedWaveBucket()
             guard bucket != self.lastWaveKey else { return }
             self.lastWaveKey = bucket
             self.item.button?.image = StatusWave.cachedActiveImage(bucket: bucket)
         }
         waveTimer = timer
         timer.resume()
+    }
+
+    private func nextSmoothedWaveBucket() -> Int {
+        let spectrum = island.spectrum
+        let isRefining = island.phase == .refining
+        let targetLevel: Double
+        let targetMid: Double
+        let targetOuter: Double
+        if isRefining {
+            let breath = 0.34 + 0.14 * sin(ProcessInfo.processInfo.systemUptime * 2.4)
+            targetLevel = breath
+            targetMid = breath * 0.82
+            targetOuter = breath * 0.55
+        } else if spectrum.isAudioAlive && !island.noAudioWarning {
+            let bands = spectrum.bands
+            let bandVal: (Int) -> Double = { idx in
+                bands.indices.contains(idx) ? min(1, max(0, Double(bands[idx]))) : 0
+            }
+            let outerRaw = (bandVal(0) + bandVal(1) + bandVal(5) + bandVal(6)) * 0.25
+            let midRaw = (bandVal(2) + bandVal(4)) * 0.5
+            let centerRaw = max(Double(spectrum.level), bandVal(3))
+            targetLevel = pow(min(1, max(0, centerRaw)), 0.72)
+            targetMid = pow(min(1, max(0, max(midRaw, centerRaw * 0.75))), 0.75)
+            targetOuter = pow(min(1, max(0, max(outerRaw, centerRaw * 0.45))), 0.78)
+        } else {
+            targetLevel = 0
+            targetMid = 0
+            targetOuter = 0
+        }
+        smoothedLevel = smoothStep(smoothedLevel, toward: targetLevel)
+        smoothedMid = smoothStep(smoothedMid, toward: targetMid)
+        smoothedOuter = smoothStep(smoothedOuter, toward: targetOuter)
+        return StatusWave.quantizedBucket(center: smoothedLevel, mid: smoothedMid, outer: smoothedOuter)
+    }
+
+    private func smoothStep(_ current: Double, toward target: Double) -> Double {
+        let alpha = target > current ? 0.46 : 0.26
+        return current + (target - current) * alpha
     }
 
     @objc private func toggle() {
@@ -110,8 +154,11 @@ final class MenuBarPanelController: NSObject {
                     self.dismiss()
                     return nil
                 }
-            } else if event.window !== self.panel && event.window !== self.item.button?.window {
-                self.dismiss()
+            } else {
+                let isPopupMenu = (event.window?.level.rawValue ?? 0) >= NSWindow.Level.popUpMenu.rawValue
+                if !isPopupMenu && event.window !== self.panel && event.window !== self.item.button?.window {
+                    self.dismiss()
+                }
             }
             return event
         }
@@ -162,58 +209,63 @@ private final class MenuPanel: NSPanel {
 
 @MainActor
 private enum StatusWave {
-    private static let idleImage = render(active: false, level: 0, phaseIndex: 0)
-    private static let activeStaticImage = render(active: true, level: 0.5, phaseIndex: 0)
+    private static let idleImage = render(active: false, center: 0, mid: 0, outer: 0)
+    private static let activeStaticImage = render(active: true, center: 0.65, mid: 0.50, outer: 0.35)
     private static var activeCache: [Int: NSImage] = [:]
 
     static func image(active: Bool = false) -> NSImage {
         active ? activeStaticImage : idleImage
     }
 
-    static func quantizedBucket(bands: [Float]) -> Int {
-        let peak = bands.max() ?? 0
-        let level = min(7, max(0, Int(round(Double(peak) * 7.0))))
-        let phaseIndex = Int(ProcessInfo.processInfo.systemUptime * 6.0) % 8
-        return level * 8 + phaseIndex
+    static func quantizedBucket(center: Double, mid: Double, outer: Double) -> Int {
+        let centerIdx = min(9, max(0, Int(round(center * 9.0))))
+        let midIdx = min(5, max(0, Int(round(mid * 5.0))))
+        let outerIdx = min(3, max(0, Int(round(outer * 3.0))))
+        return (centerIdx * 6 + midIdx) * 4 + outerIdx
     }
 
     static func cachedActiveImage(bucket: Int) -> NSImage {
         if let existing = activeCache[bucket] {
             return existing
         }
-        let level = Double(bucket / 8) / 7.0
-        let phaseIndex = bucket % 8
-        let built = render(active: true, level: level, phaseIndex: phaseIndex)
+        let outerLevel = Double(bucket % 4) / 3.0
+        let midLevel = Double((bucket / 4) % 6) / 5.0
+        let centerLevel = Double(bucket / 24) / 9.0
+        let built = render(active: true, center: centerLevel, mid: midLevel, outer: outerLevel)
         activeCache[bucket] = built
         return built
     }
 
-    private static func render(active: Bool, level: Double, phaseIndex: Int) -> NSImage {
-        let base: [CGFloat] = active ? [7, 12, 16, 12, 7] : [5, 10, 15, 10, 5]
-        let phase = Double(phaseIndex) * (.pi / 4.0)
+    private static func render(active: Bool, center: Double, mid: Double, outer: Double) -> NSImage {
+        let heights: [CGFloat] = if active {
+            [
+                3.0 + CGFloat(outer) * 7.0,
+                4.2 + CGFloat(mid) * 10.6,
+                5.4 + CGFloat(center) * 12.2,
+                4.2 + CGFloat(mid) * 10.6,
+                3.0 + CGFloat(outer) * 7.0
+            ]
+        } else {
+            [4.5, 8.5, 13.0, 8.5, 4.5]
+        }
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            if active {
+                NSColor.black.withAlphaComponent(0.35).setFill()
+                NSBezierPath(roundedRect: NSRect(x: 0.8, y: 8.5, width: 16.4, height: 1.0), xRadius: 0.5, yRadius: 0.5)
+                    .fill()
+            }
             NSColor.black.setFill()
-            for (index, height) in base.enumerated() {
-                var extent = height
-                if active {
-                    let pulse = sin(phase - Double(index) * 0.85) * 0.28 + 0.62
-                    extent = min(17, max(3.5, 3 + max(height * pulse, 14 * level * pulse)))
-                }
-                let center = 1.6 + CGFloat(index) * 3.7
-                let path = NSBezierPath()
-                let tip = NSPoint(x: center, y: 9 + extent / 2)
-                path.move(to: tip)
-                path.curve(
-                    to: NSPoint(x: center, y: 9 - extent / 2),
-                    controlPoint1: NSPoint(x: center + 1.8, y: 9 + extent / 5),
-                    controlPoint2: NSPoint(x: center + 1.8, y: 9 - extent / 5)
+            let barWidth: CGFloat = active ? 2.2 : 2.0
+            for (index, rawHeight) in heights.enumerated() {
+                let extent = min(17.6, max(2.6, rawHeight))
+                let xCenter = 2.0 + CGFloat(index) * 3.5
+                let rect = NSRect(
+                    x: xCenter - barWidth * 0.5,
+                    y: 9.0 - extent * 0.5,
+                    width: barWidth,
+                    height: extent
                 )
-                path.curve(
-                    to: tip,
-                    controlPoint1: NSPoint(x: center - 1.8, y: 9 - extent / 5),
-                    controlPoint2: NSPoint(x: center - 1.8, y: 9 + extent / 5)
-                )
-                path.fill()
+                NSBezierPath(roundedRect: rect, xRadius: barWidth * 0.5, yRadius: barWidth * 0.5).fill()
             }
             return true
         }

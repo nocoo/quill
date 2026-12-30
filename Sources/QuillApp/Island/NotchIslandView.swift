@@ -46,7 +46,7 @@ struct NotchIslandView: View {
         if !open { return notchWidth + 2 * shoulder }
         if compact { return notched ? notchWidth + 208 : 348 }
         if vm.islandAction == .copy {
-            return min(556, max(480, notchWidth + 320))
+            return min(568, max(504, notchWidth + 340))
         }
         if withPreview {
             return min(520, max(448, notchWidth + 284))
@@ -140,6 +140,8 @@ struct NotchIslandView: View {
             Label(title, systemImage: symbol)
                 .font(.system(size: 12.5, weight: vm.isWarningAlert ? .bold : .semibold))
                 .foregroundStyle(fg)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .contentTransition(.symbolEffect(.replace))
                 .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.3), value: copied)
         } else {
@@ -192,6 +194,8 @@ struct NotchIslandView: View {
                     .accessibilityLabel("关闭悬浮提示")
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
         case .insertPreview:
             Label("立即上屏", systemImage: "return")
                 .font(.system(size: 11.5, weight: .semibold))
