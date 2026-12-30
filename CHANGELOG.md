@@ -3,6 +3,26 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.6.2] - 2026-12-30
+
+Patch release introducing a decoupled multi-provider speech architecture with Google Gemini (`gemini-transcribe-live-1` + `gemini-transcribe-1`) alongside default Microsoft MAI, structured speech diagnostics (`quill logs`), Google Live streaming optimizations, Return-to-commit skip-wait, and `⌘C` quick-copy on insertion-failure alerts.
+
+### Added
+
+- **Decoupled Multi-Provider Speech Architecture & Google Gemini Provider**: Extracted provider-agnostic speech contracts, unified warm connection pool (`SpeechWarmConnectionPool`), outbound PCM pump, and user-facing error presentation into `QuillCore`, isolating `QuillSpeechMAI` (default) and `QuillSpeechGoogle` (`gemini-transcribe-live-1` realtime + `gemini-transcribe-1` batch) as independent SwiftPM modules with zero cross-provider dependencies. Added manual provider switching in Menu Bar, Settings, and CLI (`quill config set speechProvider <mai|google>`), read-only Google key reuse from `~/.config/magpie/providers.json` (`google.key` → `GEMINI_API_KEY`), and redacted diagnostics (`quill logs [--tail N] [--json]`).
+- **Return Skip-Wait During Refinement**: Enabled main Return and Keypad Enter during `.refining` whenever a committable realtime preview is visible (for all users, not only connected remotes), swallowing paired key-down/key-up events to insert live text immediately without leaking stray newlines.
+- **`⌘C` Quick-Copy on Insertion-Failure Alerts**: Added global `⌘C` interception while persistent failure alerts (such as the yellow focus-lost warning dialog) are displayed, triggering clipboard copy, a spring morph animation to「已复制」, a confirmation sound cue (`cue-copy.wav`), and automatic dismissal.
+
+### Fixed
+
+- **Google Gemini Live Streaming & Warm Pool**: Coalesced outbound PCM to 100 ms frames (3,200 bytes) inside `GoogleRealtimeStreamClient`, passed bilingual BCP-47 `languageCodes` hints (`["cmn-Hans-CN", "en-US"]` for auto/Chinese, `["en-US"]` for English) to both Live and Batch requests, normalized CJK interim spacing and deduplicated identical preview frames, extended post-`ACTIVITY_END` finalization grace with partial interim salvage, and prevented mid-recording warm pool invalidation and duplicate `warmPoolPrewarmed` logs.
+- **Spoken Language Directive False Triggers**: Restricted `MagpieCleanupClient` spoken language directives to standalone leading/trailing clauses so mid-sentence Chinese references (such as mentioning English formatting) no longer trigger unintended translation.
+- **CLI Diagnostic Log Flushing**: Flushed asynchronous `SpeechDiagnosticLogger` writes before short-lived `quill` CLI commands exit.
+
+### Chore
+
+- **CI**: Switched macOS quality jobs to `mini-m4` self-hosted runners.
+
 ## [0.6.1] - 2026-12-24
 
 Patch release isolating `CGEventTap` on a dedicated high-priority RunLoop thread and eliminating silent mid-dictation cancellation under heavy macOS WindowServer contention.
