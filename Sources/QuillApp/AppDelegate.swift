@@ -256,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.cancelActiveSession()
             hotkeyAdapter.setEscapeActive(false)
             hotkeyAdapter.setConfirmStopActive(false)
+            hotkeyAdapter.setCopyShortcutActive(false)
             refreshMenuBarIcon()
             islandController.scheduleCollapse(after: 0.02)
             prewarmRealtimeIfNeeded()

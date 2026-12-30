@@ -36,6 +36,7 @@ public final class IslandViewModel {
     public var outputLanguageBadge: String?
     public var pendingCopyText: String?
     public var isPersistentFeedback = false
+    public var hasCopiedPendingText = false
     public var elapsedSeconds = 0
     public var recordingTimeLimitSeconds: Int?
     public var spectrum: AudioSpectrumFrame = .silence
@@ -113,6 +114,7 @@ public final class IslandViewModel {
         self.outputLanguageBadge = nil
         self.pendingCopyText = nil
         self.isPersistentFeedback = false
+        self.hasCopiedPendingText = false
         self.elapsedSeconds = 0
         self.recordingTimeLimitSeconds = nil
         self.preview = RealtimeTranscriptPreview()
@@ -143,7 +145,20 @@ public final class IslandViewModel {
         let normalizedCopy = copyableText.flatMap { $0.isEmpty ? nil : $0 }
         self.pendingCopyText = normalizedCopy
         self.isPersistentFeedback = persistent && normalizedCopy != nil
+        self.hasCopiedPendingText = false
         return toastGeneration
+    }
+
+    @discardableResult
+    public func markPendingTextCopied() -> Bool {
+        guard case .feedback = phase,
+              let text = pendingCopyText,
+              !text.isEmpty,
+              !hasCopiedPendingText else {
+            return false
+        }
+        hasCopiedPendingText = true
+        return true
     }
 
     public func dismissFeedback() {
@@ -153,6 +168,7 @@ public final class IslandViewModel {
         phase = .hidden
         pendingCopyText = nil
         isPersistentFeedback = false
+        hasCopiedPendingText = false
     }
 
     public func beginCollapse() -> UInt64 {
@@ -176,6 +192,7 @@ public final class IslandViewModel {
         outputLanguageBadge = nil
         pendingCopyText = nil
         isPersistentFeedback = false
+        hasCopiedPendingText = false
         recordingTimeLimitSeconds = nil
         spectrum = .silence
         preview = RealtimeTranscriptPreview()
@@ -189,6 +206,7 @@ public final class IslandViewModel {
         phase = .hidden
         pendingCopyText = nil
         isPersistentFeedback = false
+        hasCopiedPendingText = false
         return true
     }
 }

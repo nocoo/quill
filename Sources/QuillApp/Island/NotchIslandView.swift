@@ -46,7 +46,7 @@ struct NotchIslandView: View {
         if !open { return notchWidth + 2 * shoulder }
         if compact { return notched ? notchWidth + 208 : 348 }
         if vm.islandAction == .copy {
-            return min(536, max(464, notchWidth + 300))
+            return min(556, max(480, notchWidth + 320))
         }
         if withPreview {
             return min(520, max(448, notchWidth + 284))
@@ -133,11 +133,15 @@ struct NotchIslandView: View {
     @ViewBuilder
     private var leadingWing: some View {
         if case .feedback(_, let tone) = vm.phase {
-            let title = vm.isWarningAlert ? "未能上屏" : tone.title
-            let fg = vm.isWarningAlert ? IslandPalette.warningInk : tone.color
-            Label(title, systemImage: tone.symbol)
+            let copied = vm.hasCopiedPendingText
+            let title = copied ? "已复制" : (vm.isWarningAlert ? "未能上屏" : tone.title)
+            let symbol = copied ? "checkmark.circle.fill" : tone.symbol
+            let fg = vm.isWarningAlert ? IslandPalette.warningInk : (copied ? IslandPalette.mint : tone.color)
+            Label(title, systemImage: symbol)
                 .font(.system(size: 12.5, weight: vm.isWarningAlert ? .bold : .semibold))
                 .foregroundStyle(fg)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.3), value: copied)
         } else {
             IslandSpectrum(vm: vm)
             if withPreview, let count = vm.selectedTextCount {
@@ -169,7 +173,9 @@ struct NotchIslandView: View {
         case .copy:
             HStack(spacing: 6) {
                 IslandCopyButton(
-                    label: vm.isPersistentFeedback ? "一键复制" : "复制",
+                    label: "复制",
+                    shortcutHint: vm.isPersistentFeedback ? "⌘C" : nil,
+                    isCopied: vm.hasCopiedPendingText,
                     warningStyle: vm.isWarningAlert,
                     action: onCopyTapped
                 )
@@ -192,7 +198,7 @@ struct NotchIslandView: View {
                 .padding(.horizontal, 10)
                 .frame(height: 24)
                 .islandControl()
-                .help("点击灵动岛或再按一次快捷键，立即插入实时文本")
+                .help("点击灵动岛、按回车或再按一次快捷键，立即插入实时文本")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { onStopTapped() }
         case .stop, nil:
@@ -229,12 +235,17 @@ struct NotchIslandView: View {
 
     private func feedbackTray(message: String) -> some View {
         let isWarn = vm.isWarningAlert
+        let copied = vm.hasCopiedPendingText
         let primaryFG: Color = isWarn ? IslandPalette.warningInk : .white
         let secondaryFG: Color = isWarn ? IslandPalette.warningInk.opacity(0.92) : .white.opacity(0.88)
-        let cardBG: Color = isWarn ? IslandPalette.warningInk.opacity(0.10) : Color.white.opacity(0.08)
-        let cardStroke: Color = isWarn ? IslandPalette.warningInk.opacity(0.18) : Color.white.opacity(0.12)
+        let cardBG: Color = isWarn
+            ? IslandPalette.warningInk.opacity(copied ? 0.16 : 0.10)
+            : Color.white.opacity(copied ? 0.14 : 0.08)
+        let cardStroke: Color = copied
+            ? (isWarn ? IslandPalette.warningInk.opacity(0.45) : IslandPalette.mint.opacity(0.65))
+            : (isWarn ? IslandPalette.warningInk.opacity(0.18) : Color.white.opacity(0.12))
         return VStack(alignment: .leading, spacing: 8) {
-            Text(message)
+            Text(copied ? "文本已复制到剪贴板" : message)
                 .font(.system(size: 13.5, weight: isWarn ? .semibold : .medium))
                 .foregroundStyle(primaryFG)
             if let copyText = vm.pendingCopyText {
@@ -249,10 +260,12 @@ struct NotchIslandView: View {
                     .background(cardBG, in: .rect(cornerRadius: 10, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(cardStroke, lineWidth: 0.75)
+                            .strokeBorder(cardStroke, lineWidth: copied ? 1.4 : 0.75)
                     }
+                    .scaleEffect(copied && !reduceMotion ? 0.985 : 1.0)
             }
         }
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.32), value: copied)
         .lineSpacing(3)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)

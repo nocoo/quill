@@ -6,19 +6,22 @@ public struct EventTapHeldState: Sendable, Equatable {
     public var isCommandModifierPressed: Bool
     public var pressedCommandKeyCode: Int?
     public var suppressedConfirmKeyCode: Int?
+    public var suppressedCopyKeyCode: Int?
 
     public init(
         isPrimaryModifierPressed: Bool = false,
         pressedPrimaryKeyCode: Int? = nil,
         isCommandModifierPressed: Bool = false,
         pressedCommandKeyCode: Int? = nil,
-        suppressedConfirmKeyCode: Int? = nil
+        suppressedConfirmKeyCode: Int? = nil,
+        suppressedCopyKeyCode: Int? = nil
     ) {
         self.isPrimaryModifierPressed = isPrimaryModifierPressed
         self.pressedPrimaryKeyCode = pressedPrimaryKeyCode
         self.isCommandModifierPressed = isCommandModifierPressed
         self.pressedCommandKeyCode = pressedCommandKeyCode
         self.suppressedConfirmKeyCode = suppressedConfirmKeyCode
+        self.suppressedCopyKeyCode = suppressedCopyKeyCode
     }
 
     public var hasTrackedKeys: Bool {
@@ -27,6 +30,7 @@ public struct EventTapHeldState: Sendable, Equatable {
             || isCommandModifierPressed
             || pressedCommandKeyCode != nil
             || suppressedConfirmKeyCode != nil
+            || suppressedCopyKeyCode != nil
     }
 }
 
@@ -36,19 +40,22 @@ public struct EventTapHardwareProbe: Sendable, Equatable {
     public var isCommandModifierDown: Bool
     public var isCommandKeyDown: Bool
     public var isSuppressedConfirmKeyDown: Bool
+    public var isSuppressedCopyKeyDown: Bool
 
     public init(
         isPrimaryModifierDown: Bool = false,
         isPrimaryKeyDown: Bool = false,
         isCommandModifierDown: Bool = false,
         isCommandKeyDown: Bool = false,
-        isSuppressedConfirmKeyDown: Bool = false
+        isSuppressedConfirmKeyDown: Bool = false,
+        isSuppressedCopyKeyDown: Bool = false
     ) {
         self.isPrimaryModifierDown = isPrimaryModifierDown
         self.isPrimaryKeyDown = isPrimaryKeyDown
         self.isCommandModifierDown = isCommandModifierDown
         self.isCommandKeyDown = isCommandKeyDown
         self.isSuppressedConfirmKeyDown = isSuppressedConfirmKeyDown
+        self.isSuppressedCopyKeyDown = isSuppressedCopyKeyDown
     }
 }
 
@@ -82,6 +89,9 @@ public enum EventTapTimeoutRecovery {
         }
         if tracked.suppressedConfirmKeyCode != nil, !hardware.isSuppressedConfirmKeyDown {
             next.suppressedConfirmKeyCode = nil
+        }
+        if tracked.suppressedCopyKeyCode != nil, !hardware.isSuppressedCopyKeyDown {
+            next.suppressedCopyKeyCode = nil
         }
 
         return EventTapTimeoutRecoveryResult(state: next, events: events)

@@ -12,6 +12,8 @@ extension AppDelegate {
         stopTimers()
         audioMuteAdapter.restoreIfNeeded()
         hotkeyAdapter.setEscapeActive(false)
+        hotkeyAdapter.setConfirmStopActive(false)
+        hotkeyAdapter.setCopyShortcutActive(false)
         guard let pending = coordinator.takePendingSkipWaitCommit() else { return }
         coordinator.beginPendingInsertion()
         Task { @MainActor in
@@ -33,6 +35,8 @@ extension AppDelegate {
         } else if coordinator.currentShortcutState == .idle {
             hotkeyAdapter.setEscapeActive(false)
         }
+        syncConfirmKeyInterception()
+        syncFeedbackCopyShortcut()
         islandController.presentIfNeeded()
         islandController.scheduleToastDismiss(toastGeneration: coordinator.islandVM.toastGeneration)
     }
@@ -42,6 +46,7 @@ extension AppDelegate {
         activeSettingsVM?.refreshPermissions()
         refreshMenuBarIcon()
         syncConfirmKeyInterception()
+        syncFeedbackCopyShortcut()
         if case .feedback(_, let tone) = coordinator.islandVM.phase {
             applyFeedbackPresentation(tone: tone)
             return

@@ -210,12 +210,26 @@ struct DictationHistoryCoordinatorTests {
         #expect(oAuth == .authorizedDictationPasteChannelB)
 
         let island = IslandViewModel()
+        #expect(!island.markPendingTextCopied())
         _ = island.showFeedback(message: "no copy", tone: .info, geometry: nil, copyableText: nil, persistent: true)
-        #expect(!island.isPersistentFeedback)
-        _ = island.showFeedback(message: "fail", tone: .warning, geometry: nil, copyableText: "keep", persistent: true)
-        #expect(island.isPersistentFeedback && island.pendingCopyText == "keep")
+        #expect(!island.isPersistentFeedback && !island.markPendingTextCopied())
+        let copyToastGen = island.showFeedback(
+            message: "fail", tone: .warning, geometry: nil, copyableText: "keep", persistent: true
+        )
+        #expect(island.isPersistentFeedback && island.pendingCopyText == "keep" && !island.hasCopiedPendingText)
+        #expect(island.markPendingTextCopied())
+        #expect(island.hasCopiedPendingText && !island.markPendingTextCopied())
+        #expect(island.finalizeToastIfCurrent(toastGeneration: copyToastGen))
+        #expect(island.phase == .hidden && !island.hasCopiedPendingText && island.pendingCopyText == nil)
+        _ = island.showFeedback(
+            message: "fail2", tone: .warning, geometry: nil, copyableText: "keep2", persistent: true
+        )
+        #expect(island.markPendingTextCopied())
         island.dismissFeedback()
-        #expect(island.phase == .hidden && !island.isPersistentFeedback && island.pendingCopyText == nil)
+        #expect(
+            island.phase == .hidden && !island.isPersistentFeedback
+                && !island.hasCopiedPendingText && island.pendingCopyText == nil
+        )
     }
 
     @Test("coordinator attaches audio to history including failed cloud ASR and excludes securityBlocked")

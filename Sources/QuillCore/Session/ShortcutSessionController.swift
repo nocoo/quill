@@ -22,6 +22,7 @@ public enum ShortcutEvent: Sendable, Equatable {
     case uiStartTap
     case uiStopTap
     case escapeDown(isAutoRepeat: Bool)
+    case copyFeedbackShortcutDown(isAutoRepeat: Bool)
     case sessionFinished
 }
 

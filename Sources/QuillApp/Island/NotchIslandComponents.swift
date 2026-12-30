@@ -228,24 +228,48 @@ enum IslandControlStyle {
 
 struct IslandCopyButton: View {
     var label = "复制"
+    var shortcutHint: String?
+    var isCopied = false
     var warningStyle = false
     let action: () -> Void
-    @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var copyBounce = false
 
     var body: some View {
-        Button {
-            action()
-            copied = true
-        } label: {
-            Label(copied ? "已复制" : label, systemImage: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(copied ? IslandPalette.mint : .white)
-                .padding(.horizontal, 9)
-                .frame(minWidth: 70, minHeight: 24)
-                .islandControl(style: warningStyle ? .warningPrimary : .normal)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(isCopied ? "已复制" : label)
+                    .font(.system(size: 11.5, weight: .semibold))
+                if !isCopied, let hint = shortcutHint {
+                    Text(hint)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            }
+            .foregroundStyle(isCopied ? IslandPalette.mint : .white)
+            .padding(.horizontal, 9)
+            .frame(minWidth: 70, minHeight: 24)
+            .islandControl(style: warningStyle ? .warningPrimary : .normal)
+            .scaleEffect(copyBounce && !reduceMotion ? 1.09 : 1.0)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(copied ? "已复制" : "复制识别结果")
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.36), value: isCopied)
+        .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0.45), value: copyBounce)
+        .onChange(of: isCopied) { _, copied in
+            guard copied, !reduceMotion else { return }
+            copyBounce = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                copyBounce = false
+            }
+        }
+        .help(shortcutHint.map { "点击复制或按 \($0)" } ?? "复制识别结果")
+        .accessibilityLabel(isCopied ? "已复制" : "复制识别结果")
     }
 }
 

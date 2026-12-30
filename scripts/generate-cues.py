@@ -76,6 +76,30 @@ def render_warning_cue() -> list[int]:
     return first + gap + second
 
 
+def render_copy_cue() -> list[int]:
+    # Crisp ascending two-note confirmation chime (G5 -> C6) for clipboard copy.
+    first = render_cue(
+        duration_ms=48.0,
+        freq_start=783.99,
+        freq_end=800.0,
+        peak_dbfs=-14.5,
+        attack_ms=3.5,
+        decay_tau_ms=18.0,
+        fifth_gain=0.10,
+    )
+    gap = [0] * int(SAMPLE_RATE * 20.0 / 1_000.0)
+    second = render_cue(
+        duration_ms=92.0,
+        freq_start=1046.50,
+        freq_end=1052.0,
+        peak_dbfs=-13.0,
+        attack_ms=4.0,
+        decay_tau_ms=32.0,
+        fifth_gain=0.12,
+    )
+    return first + gap + second
+
+
 def write_wav(path: str, pcm: list[int]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with wave.open(path, "wb") as wf:
@@ -111,11 +135,13 @@ def main() -> None:
     )
 
     warning_pcm = render_warning_cue()
+    copy_pcm = render_copy_cue()
 
     write_wav(os.path.join(out_dir, "cue-start.wav"), start_pcm)
     write_wav(os.path.join(out_dir, "cue-stop.wav"), stop_pcm)
     write_wav(os.path.join(out_dir, "cue-warning.wav"), warning_pcm)
-    for name in ("cue-start.wav", "cue-stop.wav", "cue-warning.wav"):
+    write_wav(os.path.join(out_dir, "cue-copy.wav"), copy_pcm)
+    for name in ("cue-start.wav", "cue-stop.wav", "cue-warning.wav", "cue-copy.wav"):
         full = os.path.join(out_dir, name)
         print(f"{name}: {os.path.getsize(full)} bytes")
 

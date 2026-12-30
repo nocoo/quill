@@ -317,7 +317,7 @@ struct RemoteControlTests {
 }
 
 extension RemoteControlTests {
-    @Test("RemoteConfirmStopPolicy intercepts Return only while remote is active and dictating")
+    @Test("RemoteConfirmStopPolicy intercepts Return on refining preview for all users and on listening for remote")
     func confirmStopPolicy() {
         let check = { (enabled: Bool, connected: Bool, state: ShortcutSessionState, preview: Bool) in
             RemoteConfirmStopPolicy.shouldInterceptReturn(
@@ -329,13 +329,51 @@ extension RemoteControlTests {
         }
         #expect(!check(false, true, .latchedListening, false))
         #expect(!check(true, false, .latchedListening, false))
+        #expect(!check(false, false, .holdListening(isCommand: false), true))
         #expect(!check(true, true, .idle, false))
         #expect(!check(true, true, .holdPendingChord, false))
         #expect(!check(true, true, .awaitDoubleTap, false))
         #expect(check(true, true, .latchedListening, false))
         #expect(check(true, true, .holdListening(isCommand: false), false))
+        #expect(check(false, false, .refining(isCommand: false), true))
         #expect(check(true, true, .refining(isCommand: false), true))
+        #expect(!check(false, false, .refining(isCommand: false), false))
         #expect(!check(true, true, .refining(isCommand: false), false))
+        #expect(!check(false, false, .refining(isCommand: true), true))
         #expect(!check(true, true, .refining(isCommand: true), true))
+    }
+
+    @Test("FeedbackCopyShortcutPolicy intercepts Command+C only on idle uncopied persistent feedback")
+    func feedbackCopyPolicy() {
+        #expect(FeedbackCopyShortcutPolicy.shouldInterceptCommandC(
+            shortcutState: .idle,
+            isPersistentFeedback: true,
+            hasCopyableText: true,
+            hasCopied: false
+        ))
+        #expect(!FeedbackCopyShortcutPolicy.shouldInterceptCommandC(
+            shortcutState: .latchedListening,
+            isPersistentFeedback: true,
+            hasCopyableText: true,
+            hasCopied: false
+        ))
+        #expect(!FeedbackCopyShortcutPolicy.shouldInterceptCommandC(
+            shortcutState: .idle,
+            isPersistentFeedback: false,
+            hasCopyableText: true,
+            hasCopied: false
+        ))
+        #expect(!FeedbackCopyShortcutPolicy.shouldInterceptCommandC(
+            shortcutState: .idle,
+            isPersistentFeedback: true,
+            hasCopyableText: false,
+            hasCopied: false
+        ))
+        #expect(!FeedbackCopyShortcutPolicy.shouldInterceptCommandC(
+            shortcutState: .idle,
+            isPersistentFeedback: true,
+            hasCopyableText: true,
+            hasCopied: true
+        ))
     }
 }

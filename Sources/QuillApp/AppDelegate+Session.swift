@@ -30,6 +30,7 @@ extension AppDelegate {
             islandController.updateMousePassthrough()
             refreshMenuBarIcon()
             syncConfirmKeyInterception()
+            syncFeedbackCopyShortcut()
         }
     }
 
@@ -37,20 +38,16 @@ extension AppDelegate {
         let cache = snapshotCache
         let actions = IslandControllerActions(
             onStopTapped: { [weak self] in self?.handleShortcut(.uiStopTap) },
-            onCopyTapped: { [weak self] in
-                guard let self, let text = self.coordinator.islandVM.pendingCopyText else { return }
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-                let toastGen = self.coordinator.islandVM.toastGeneration
-                self.islandController.scheduleToastDismiss(toastGeneration: toastGen, after: 0.75)
-            },
+            onCopyTapped: { [weak self] in self?.performPendingCopy() },
             onDismissTapped: { [weak self] in
                 self?.islandController.dismissFeedbackNow()
             },
             onFeedbackDismissed: { [weak self] in
-                guard let self, self.coordinator.currentShortcutState == .idle else { return }
-                self.hotkeyAdapter.setEscapeActive(false)
+                guard let self else { return }
+                self.syncFeedbackCopyShortcut()
+                if self.coordinator.currentShortcutState == .idle {
+                    self.hotkeyAdapter.setEscapeActive(false)
+                }
             }
         )
         return NotchIslandController(
@@ -137,7 +134,7 @@ extension AppDelegate {
                 remoteEnabled: self.snapshotCache.config().remoteControlEnabled,
                 remoteConnected: true,
                 shortcutState: self.coordinator.currentShortcutState,
-                hasCommitablePreview: self.coordinator.islandVM.islandAction == .insertPreview
+                hasCommitablePreview: self.coordinator.hasCommitablePreview
             )
         }
         remoteControlManager.onStatusChanged = { [weak self] status in
@@ -170,19 +167,6 @@ extension AppDelegate {
         hotkeyAdapter.updateRemoteTriggerKeyCode(resolved?.directTriggerKeyCode)
         remoteControlManager.updateConfiguration(cfg)
         syncConfirmKeyInterception()
-    }
-
-    func syncConfirmKeyInterception() {
-        let cfg = snapshotCache.config()
-        let connected = remoteControlManager.status.isDeviceConnected
-            || audioAdapter.currentActiveDeviceUID() == AudioInputDeviceInfo.xiaomiRemoteBLEUID
-        let active = RemoteConfirmStopPolicy.shouldInterceptReturn(
-            remoteEnabled: cfg.remoteControlEnabled,
-            remoteConnected: connected,
-            shortcutState: coordinator.currentShortcutState,
-            hasCommitablePreview: coordinator.islandVM.islandAction == .insertPreview
-        )
-        hotkeyAdapter.setConfirmStopActive(active)
     }
 
     func attachSystemHooks(to vm: SettingsViewModel) {
@@ -268,20 +252,9 @@ extension AppDelegate {
         }
     }
 
-    private func handleIdleFeedbackEscape(_ event: ShortcutEvent) -> Bool {
-        guard case .escapeDown(let isAutoRepeat) = event,
-              coordinator.currentShortcutState == .idle,
-              case .feedback = coordinator.islandVM.phase else {
-            return false
-        }
-        if !isAutoRepeat {
-            islandController.dismissFeedbackNow()
-        }
-        return true
-    }
-
     func handleShortcut(_ event: ShortcutEvent) {
         if handleIdleFeedbackEscape(event) { return }
+        if handleIdleFeedbackCopy(event) { return }
         let effectiveEvent = enrichCommandEventIfNeeded(event)
         let wasIdle = coordinator.currentShortcutState == .idle
         let action = coordinator.handleShortcutEvent(effectiveEvent)
@@ -291,6 +264,7 @@ extension AppDelegate {
         }
         applyShortcutAction(action)
         syncConfirmKeyInterception()
+        syncFeedbackCopyShortcut()
     }
 
     private func applyShortcutAction(_ action: ShortcutAction) {
@@ -332,6 +306,7 @@ extension AppDelegate {
         pendingPCMFrames.removeAll(keepingCapacity: true)
         hotkeyAdapter.setEscapeActive(false)
         hotkeyAdapter.setConfirmStopActive(false)
+        hotkeyAdapter.setCopyShortcutActive(false)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioAdapter.abort()
@@ -348,6 +323,7 @@ extension AppDelegate {
         pendingPCMFrames.removeAll(keepingCapacity: true)
         hotkeyAdapter.setEscapeActive(false)
         hotkeyAdapter.setConfirmStopActive(false)
+        hotkeyAdapter.setCopyShortcutActive(false)
         deferredMuteTask?.cancel()
         deferredMuteTask = nil
         audioAdapter.abort()

@@ -177,7 +177,8 @@ struct ShortcutSessionControllerTests {
             pressedPrimaryKeyCode: 80,
             isCommandModifierPressed: true,
             pressedCommandKeyCode: 49,
-            suppressedConfirmKeyCode: 36
+            suppressedConfirmKeyCode: 36,
+            suppressedCopyKeyCode: 8
         )
         let allReleased = EventTapTimeoutRecovery.reconcile(
             tracked: mixed,
@@ -191,11 +192,15 @@ struct ShortcutSessionControllerTests {
         ])
 
         let confirmStillDown = EventTapTimeoutRecovery.reconcile(
-            tracked: EventTapHeldState(suppressedConfirmKeyCode: 36),
-            hardware: EventTapHardwareProbe(isSuppressedConfirmKeyDown: true),
+            tracked: EventTapHeldState(suppressedConfirmKeyCode: 36, suppressedCopyKeyCode: 8),
+            hardware: EventTapHardwareProbe(isSuppressedConfirmKeyDown: true, isSuppressedCopyKeyDown: true),
             nowMs: 21_000
         )
         #expect(confirmStillDown.state.suppressedConfirmKeyCode == 36)
+        #expect(confirmStillDown.state.suppressedCopyKeyCode == 8)
         #expect(confirmStillDown.events.isEmpty)
+
+        var idleCtrl = ShortcutSessionController()
+        #expect(idleCtrl.handle(.copyFeedbackShortcutDown(isAutoRepeat: false)) == .none)
     }
 }

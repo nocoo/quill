@@ -71,6 +71,7 @@ extension DictationSessionCoordinator {
         await flushOutboundQueueAndStop()
         guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
+        onPhaseChanged?()
         let result = await client.finish()
         if case .failed(let failure) = result {
             recordSessionFailure(failure, forToken: token)
@@ -231,6 +232,7 @@ extension DictationSessionCoordinator {
             return .deniedNoWrite(.cancelled)
         }
         islandVM.phase = .refining
+        onPhaseChanged?()
         let start = Date()
         if activeCommandContext != nil {
             let batchResult = await batchClient.transcribe(wavData: wavData)
@@ -296,6 +298,7 @@ extension DictationSessionCoordinator {
         await flushOutboundQueueAndStop()
         guard token == realtimeSessionToken, !Task.isCancelled else { return .deniedNoWrite(.cancelled) }
         islandVM.phase = .refining
+        onPhaseChanged?()
         let turnSnapshot = snapshot(forToken: token)
         let batchClient = turnSnapshot.flatMap { makeBatchClient(for: $0, token: token) }
         let start = Date()

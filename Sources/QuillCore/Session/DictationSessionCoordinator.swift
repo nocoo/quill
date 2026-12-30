@@ -129,6 +129,10 @@ public final class DictationSessionCoordinator {
     public var isCloudSessionActive: Bool {
         activeEngineMode == .rtOnly || activeEngineMode == .batchOnly || activeEngineMode == .hybrid
     }
+    public var hasCommitablePreview: Bool {
+        activeCommandContext == nil
+            && !TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined).isEmpty
+    }
 
     public func updateSpectrum(_ frame: AudioSpectrumFrame, at timestamp: TimeInterval? = nil) {
         if case .listeningCompact = islandVM.phase {
@@ -239,8 +243,7 @@ extension DictationSessionCoordinator {
         } else {
             effectiveEvent = event
         }
-        let hasPreview = activeCommandContext == nil
-            && !TextNormalizer.cleanRealtimeOutput(islandVM.preview.combined).isEmpty
+        let hasPreview = hasCommitablePreview
         if shouldIgnoreSkipWait(event: effectiveEvent, hasPreview: hasPreview) {
             return .none
         }

@@ -175,14 +175,24 @@ public enum RemoteConfirmStopPolicy {
         shortcutState: ShortcutSessionState,
         hasCommitablePreview: Bool
     ) -> Bool {
-        guard remoteEnabled && remoteConnected else { return false }
         switch shortcutState {
-        case .holdListening, .latchedListening:
-            return true
         case .refining(let isCommand):
             return !isCommand && hasCommitablePreview
+        case .holdListening, .latchedListening:
+            return remoteEnabled && remoteConnected
         case .idle, .holdPendingChord, .awaitDoubleTap:
             return false
         }
+    }
+}
+
+public enum FeedbackCopyShortcutPolicy {
+    public static func shouldInterceptCommandC(
+        shortcutState: ShortcutSessionState,
+        isPersistentFeedback: Bool,
+        hasCopyableText: Bool,
+        hasCopied: Bool
+    ) -> Bool {
+        shortcutState == .idle && isPersistentFeedback && hasCopyableText && !hasCopied
     }
 }

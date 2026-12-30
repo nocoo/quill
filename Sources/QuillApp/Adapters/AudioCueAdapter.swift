@@ -7,12 +7,14 @@ final class AudioCueAdapter {
         case start
         case stop
         case warning
+        case copy
     }
 
     private let isTestMode: Bool
     private var startSound: NSSound?
     private var stopSound: NSSound?
     private var warningSound: NSSound?
+    private var copySound: NSSound?
     private var didLoad = false
     private var previewTask: Task<Void, Never>?
 
@@ -35,11 +37,13 @@ final class AudioCueAdapter {
         startSound?.stop()
         stopSound?.stop()
         warningSound?.stop()
+        copySound?.stop()
         let sound: NSSound?
         switch cue {
         case .start: sound = startSound
         case .stop: sound = stopSound
         case .warning: sound = warningSound
+        case .copy: sound = copySound
         }
         sound?.currentTime = 0
         sound?.play()
@@ -62,6 +66,7 @@ final class AudioCueAdapter {
         startSound?.stop()
         stopSound?.stop()
         warningSound?.stop()
+        copySound?.stop()
     }
 
     private func loadIfNeeded() {
@@ -71,5 +76,6 @@ final class AudioCueAdapter {
         startSound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-start.wav"), byReference: true)
         stopSound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-stop.wav"), byReference: true)
         warningSound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-warning.wav"), byReference: true)
+        copySound = NSSound(contentsOf: resourceURL.appendingPathComponent("cue-copy.wav"), byReference: true)
     }
 }
