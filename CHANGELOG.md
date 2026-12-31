@@ -3,6 +3,23 @@
 All notable changes to Quill are documented in this file.
 Versioning follows `X.Y.Z` with root `VERSION` as the single source of truth.
 
+## [0.6.3] - 2026-12-31
+
+Patch release introducing unified Glacier Ivory segmented waveforms across the Dynamic Island and Menu Bar panel, direct microphone switching in the Menu Bar popover, complete single-line rendering for the `复制 ⌘C` failure-dialog button, and a static Menu Bar status icon with zero WindowServer fence overhead.
+
+### Added
+
+- **Menu Bar Direct Microphone Switcher**: Replaced the `实时 / 批量 / 双引擎` engine selector in `MenuBarPopoverView` with a compact microphone picker (`自动优先内建`, `跟随系统默认`, and detected input devices including built-in, default, wired, and Xiaomi Remote BLE microphones via `MicrophoneQuickMenuBuilder` and `SettingsViewModel.selectMicrophoneOption(_:)`) and moved the engine mode readout to the bottom details section. Guarded `MenuBarPanelController` local mouse dismissal so clicking items inside an open `NSMenu` popup no longer dismisses the popover prematurely.
+
+### Changed
+
+- **Unified Glacier Ivory Segmented Waveforms**: Introduced `GlacierWaveformEngine` (`GlacierWaveformMotion` + `GlacierWaveformCanvas`) shared by `VoiceField` (19×8 segments) and `IslandSpectrum` (9×5 segments), replacing continuous curves with high-contrast, volume-responsive, center-axis symmetrical micro-ticks featuring a 5-stop Glacier Ivory luminance gradient (`#2658E8` → `#389DFF` → `#7CE2FF` → `#DBF7FF` → `#FFFFFF`), noise-floor gating, and soft frost-white peak-hold caps.
+- **Static Menu Bar Status Icon**: Restored the original static 5-spindle template icon in `MenuBarPanelController` and removed the recording timer redraw loop to eliminate macOS `NSSceneStatusItem` WindowServer fence contention during dictation.
+
+### Fixed
+
+- **Yellow Warning Dialog `复制 ⌘C` Button Clipping**: Added single-line non-wrapping layout constraints to `IslandCopyButton` and widened the `.copy` Dynamic Island header in `NotchIslandView` so the `复制 ⌘C` label and shortcut badge render cleanly without truncation or wrapping.
+
 ## [0.6.2] - 2026-12-30
 
 Patch release introducing a decoupled multi-provider speech architecture with Google Gemini (`gemini-transcribe-live-1` + `gemini-transcribe-1`) alongside default Microsoft MAI, structured speech diagnostics (`quill logs`), Google Live streaming optimizations, Return-to-commit skip-wait, and `⌘C` quick-copy on insertion-failure alerts.
