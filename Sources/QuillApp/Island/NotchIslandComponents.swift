@@ -4,7 +4,7 @@ import SwiftUI
 struct IslandSpectrum: View {
     let vm: IslandViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var motion = IslandWaveMotionState()
+    @State private var motion = GlacierWaveformMotion(columns: GlacierWaveformStyle.island.columns)
 
     private var alive: Bool { vm.phase == .refining || (vm.spectrum.isAudioAlive && !vm.noAudioWarning) }
     private var isActive: Bool { vm.phase.isListening || vm.phase == .refining }
@@ -14,201 +14,23 @@ struct IslandSpectrum: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isActive)) { ctx in
-            let frame = motion.advance(
+            let snapshot = motion.advance(
                 to: ctx.date,
                 phase: vm.phase,
                 spectrum: vm.spectrum,
                 alive: alive,
                 reduceMotion: reduceMotion
             )
-            IslandSymmetricalWaveCanvas(frame: frame, alive: alive, alertTint: alertTint)
+            GlacierWaveformCanvas(
+                snapshot: snapshot,
+                style: .island,
+                alertTint: alive ? nil : alertTint
+            )
         }
-        .frame(width: 52, height: 24)
+        .frame(width: 62, height: 26)
         .onDisappear { motion.reset() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(alive ? "听写波形" : "麦克风无信号")
-    }
-}
-
-private struct IslandWaveFrame {
-    var phase: Double
-    var level: CGFloat
-    var bands: [CGFloat]
-
-    static let rest = IslandWaveFrame(phase: 0, level: 0, bands: Array(repeating: 0, count: 7))
-}
-
-@MainActor
-private final class IslandWaveMotionState {
-    private var lastDate: Date?
-    private var state = IslandWaveFrame.rest
-
-    func reset() {
-        lastDate = nil
-        state = .rest
-    }
-
-    func advance(
-        to now: Date,
-        phase: IslandPhase,
-        spectrum: AudioSpectrumFrame,
-        alive: Bool,
-        reduceMotion: Bool
-    ) -> IslandWaveFrame {
-        guard !reduceMotion else {
-            let staticLevel: CGFloat = alive ? 0.35 : 0
-            return IslandWaveFrame(
-                phase: 0,
-                level: staticLevel,
-                bands: Array(repeating: staticLevel, count: 7)
-            )
-        }
-        let dt = lastDate.map { min(max(now.timeIntervalSince($0), 0), 0.05) } ?? (1.0 / 30.0)
-        lastDate = now
-
-        let targets = targetValues(phase: phase, spectrum: spectrum, alive: alive)
-        state.level = smooth(state.level, toward: targets.level, dt: dt, attack: 8.5, release: 4.0)
-        for idx in 0..<7 {
-            state.bands[idx] = smooth(state.bands[idx], toward: targets.bands[idx], dt: dt, attack: 9.0, release: 4.2)
-        }
-        let speed = 0.85 + Double(state.level) * 1.15
-        state.phase += dt * speed
-        return state
-    }
-
-    private func targetValues(
-        phase: IslandPhase,
-        spectrum: AudioSpectrumFrame,
-        alive: Bool
-    ) -> (level: CGFloat, bands: [CGFloat]) {
-        guard alive else { return (0, Array(repeating: 0, count: 7)) }
-        if phase == .refining {
-            let breathe = CGFloat(0.28 + 0.12 * sin(state.phase * 2.2))
-            return (breathe, Array(repeating: breathe, count: 7))
-        }
-        let bands = (0..<7).map { idx -> CGFloat in
-            let raw = spectrum.bands.indices.contains(idx) ? Double(spectrum.bands[idx]) : 0
-            return CGFloat(pow(min(1, max(0, raw)), 0.72))
-        }
-        let avg = bands.reduce(0, +) / CGFloat(bands.count)
-        let level = max(CGFloat(pow(min(1, max(0, Double(spectrum.level))), 0.72)), avg)
-        return (level, bands)
-    }
-
-    private func smooth(
-        _ current: CGFloat,
-        toward target: CGFloat,
-        dt: Double,
-        attack: Double,
-        release: Double
-    ) -> CGFloat {
-        let rate = target > current ? attack : release
-        let alpha = CGFloat(min(1, dt * rate))
-        return current + (target - current) * alpha
-    }
-}
-
-private struct IslandSymmetricalWaveCanvas: View {
-    let frame: IslandWaveFrame
-    let alive: Bool
-    let alertTint: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let midY = size.height * 0.5
-            let shading: GraphicsContext.Shading = alive
-                ? .linearGradient(
-                    Gradient(colors: [IslandPalette.ice, IslandPalette.sky, IslandPalette.violet]),
-                    startPoint: CGPoint(x: 0, y: midY),
-                    endPoint: CGPoint(x: size.width, y: midY)
-                )
-                : .color(alertTint)
-
-            var axis = Path()
-            axis.move(to: CGPoint(x: 1, y: midY))
-            axis.addLine(to: CGPoint(x: size.width - 1, y: midY))
-            context.stroke(
-                axis,
-                with: alive ? .color(.white.opacity(0.32)) : .color(alertTint.opacity(0.45)),
-                lineWidth: 0.85
-            )
-
-            guard alive else { return }
-            let paths = mirroredPaths(in: size, midY: midY)
-            context.blendMode = .plusLighter
-            context.opacity = 0.24 + 0.24 * Double(frame.level)
-            context.fill(paths.filled, with: shading)
-            context.opacity = 0.88
-            context.stroke(paths.upper, with: shading, lineWidth: 1.5)
-            context.stroke(paths.lower, with: shading, lineWidth: 1.5)
-            context.opacity = 0.52
-            context.stroke(paths.upper, with: .color(.white.opacity(0.7)), lineWidth: 0.55)
-            context.stroke(paths.lower, with: .color(.white.opacity(0.7)), lineWidth: 0.55)
-        }
-        .shadow(color: (alive ? IslandPalette.sky : alertTint).opacity(0.5), radius: 3.5, y: 1)
-    }
-
-    private struct IslandWavePaths {
-        let upper: Path
-        let lower: Path
-        let filled: Path
-    }
-
-    private func mirroredPaths(in size: CGSize, midY: CGFloat) -> IslandWavePaths {
-        let steps = 28
-        let maxHalf = Double(size.height) * 0.46
-        var upperPts: [CGPoint] = []
-        var lowerPts: [CGPoint] = []
-        upperPts.reserveCapacity(steps + 1)
-        lowerPts.reserveCapacity(steps + 1)
-
-        for step in 0...steps {
-            let progress = Double(step) / Double(steps)
-            let x = 1 + (size.width - 2) * CGFloat(progress)
-            let window = pow(sin(.pi * progress), 1.25)
-            let bandEnergy = sampledBandEnergy(at: progress)
-            let base = 0.14 + 0.86 * bandEnergy
-            let gentleMotion = 0.90 + 0.10 * sin(2.0 * .pi * 1.5 * progress - frame.phase * 1.8)
-            let half = CGFloat(min(maxHalf, maxHalf * window * base * gentleMotion))
-            upperPts.append(CGPoint(x: x, y: midY - half))
-            lowerPts.append(CGPoint(x: x, y: midY + half))
-        }
-
-        let upper = smooth(upperPts)
-        let lower = smooth(lowerPts)
-        var filled = upper
-        for pt in lowerPts.reversed() { filled.addLine(to: pt) }
-        filled.closeSubpath()
-        return IslandWavePaths(upper: upper, lower: lower, filled: filled)
-    }
-
-    private func sampledBandEnergy(at progress: Double) -> Double {
-        let symU = 1.0 - abs(progress * 2.0 - 1.0)
-        let pos = symU * 3.0
-        let lo = min(3, max(0, Int(floor(pos))))
-        let hi = min(3, lo + 1)
-        let frac = pos - Double(lo)
-        let folded: [Double] = [
-            Double(frame.bands[0] + frame.bands[6]) * 0.5,
-            Double(frame.bands[1] + frame.bands[5]) * 0.5,
-            Double(frame.bands[2] + frame.bands[4]) * 0.5,
-            Double(frame.bands[3])
-        ]
-        let bandVal = folded[lo] + (folded[hi] - folded[lo]) * frac
-        return max(Double(frame.level) * 0.72, bandVal)
-    }
-
-    private func smooth(_ points: [CGPoint]) -> Path {
-        var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        for idx in 1..<(points.count - 1) {
-            let cur = points[idx]
-            let next = points[idx + 1]
-            path.addQuadCurve(to: CGPoint(x: (cur.x + next.x) * 0.5, y: (cur.y + next.y) * 0.5), control: cur)
-        }
-        if let last = points.last { path.addLine(to: last) }
-        return path
     }
 }
 
