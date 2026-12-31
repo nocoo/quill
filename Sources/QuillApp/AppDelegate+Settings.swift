@@ -67,7 +67,7 @@ extension AppDelegate {
     }
 
     func setupStatusBarItem() {
-        menuBarController = MenuBarPanelController(island: coordinator.islandVM) { [weak self] in
+        menuBarController = MenuBarPanelController { [weak self] in
             guard let self else { return nil }
             return MenuBarPopoverView(
                 vm: self.makePopulatedSettingsVM(),
